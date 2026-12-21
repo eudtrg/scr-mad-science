@@ -354,7 +354,7 @@
   "cimage-00": {
    "id": "cimage-00",
    "name": "prev",
-   "ko": "",
+   "ko": "앞 이미지",
    "address": "0x52F568",
    "kind": "eud"
   },
@@ -1012,7 +1012,7 @@
   "cunit-130": {
    "id": "cunit-130",
    "name": "Bullet Behavior 3x3 Attack",
-   "ko": "",
+   "ko": "3×3 공격 위치 번호",
    "address": "0x59CDD8",
    "kind": "eud"
   },
@@ -1467,21 +1467,21 @@
   "cunit-88": {
    "id": "cunit-88",
    "name": "Previous Unit Type",
-   "ko": "",
+   "ko": "변신 전 유닛 종류",
    "address": "0x59CD30",
    "kind": "eud"
   },
   "cunit-8a": {
    "id": "cunit-8a",
    "name": "Last Event Timer",
-   "ko": "",
+   "ko": "미니맵 강조 시간",
    "address": "0x59CD32",
    "kind": "eud"
   },
   "cunit-8b": {
    "id": "cunit-8b",
    "name": "Last Event Color",
-   "ko": "",
+   "ko": "미니맵 강조 색",
    "address": "0x59CD33",
    "kind": "eud"
   },
@@ -1523,7 +1523,7 @@
   "cunit-92": {
    "id": "cunit-92",
    "name": "AI Action Flag",
-   "ko": "",
+   "ko": "AI 오더 대상 표시",
    "address": "0x59CD3A",
    "kind": "eud"
   },
@@ -1649,7 +1649,7 @@
   "cunit-ae": {
    "id": "cunit-ae",
    "name": "Previous HP",
-   "ko": "앞 체력",
+   "ko": "변신 전 체력",
    "address": "0x59CD56",
    "kind": "eud"
   },
@@ -1726,7 +1726,7 @@
   "cunit-c4": {
    "id": "cunit-c4",
    "name": "Building - Addon Building Type",
-   "ko": "",
+   "ko": "건물 - 애드온 종류",
    "address": "0x59CD6C",
    "kind": "eud"
   },
@@ -1754,14 +1754,14 @@
   "cunit-ca": {
    "id": "cunit-ca",
    "name": "Building - Larva Spawn Timer",
-   "ko": "",
+   "ko": "건물 - 라바 생성 타이머",
    "address": "0x59CD72",
    "kind": "eud"
   },
   "cunit-cb": {
    "id": "cunit-cb",
    "name": "Building - Landing Timer",
-   "ko": "",
+   "ko": "건물 - 착륙 중",
    "address": "0x59CD73",
    "kind": "eud"
   },
@@ -1915,14 +1915,14 @@
   "cunit-f0": {
    "id": "cunit-f0",
    "name": "Previous Burrowed Unit",
-   "ko": "앞 잠복 유닛",
+   "ko": "이전 은폐 유닛",
    "address": "0x59CD98",
    "kind": "eud"
   },
   "cunit-f4": {
    "id": "cunit-f4",
    "name": "Next Burrowed Unit",
-   "ko": "다음 잠복 유닛",
+   "ko": "다음 은폐 유닛",
    "address": "0x59CD9C",
    "kind": "eud"
   },
@@ -2160,7 +2160,7 @@
   "eud-4ff900": {
    "id": "eud-4ff900",
    "name": "Filename for Lastreplay",
-   "ko": "",
+   "ko": "마지막 리플레이 파일명",
    "address": "0x4FF900",
    "kind": "eud"
   },
@@ -2188,14 +2188,14 @@
   "eud-512678": {
    "id": "eud-512678",
    "name": "Active Nation ID",
-   "ko": "",
+   "ko": "명령 실행 진영 번호",
    "address": "0x512678",
    "kind": "eud"
   },
   "eud-51267c": {
    "id": "eud-51267c",
    "name": "Active Human ID",
-   "ko": "",
+   "ko": "명령 실행 플레이어 번호",
    "address": "0x51267C",
    "kind": "eud"
   },
@@ -2209,7 +2209,7 @@
   "eud-512688": {
    "id": "eud-512688",
    "name": "Local Human ID",
-   "ko": "",
+   "ko": "내 플레이어 번호",
    "address": "0x512688",
    "kind": "eud"
   },
@@ -2384,7 +2384,7 @@
   "eud-515b84": {
    "id": "eud-515b84",
    "name": "Damage type/factor multipliers vs unit size",
-   "ko": "",
+   "ko": "공격 유형별 크기 피해 배율",
    "address": "0x515B84",
    "kind": "eud"
   },
@@ -3105,14 +3105,14 @@
   "eud-59cc78": {
    "id": "eud-59cc78",
    "name": "Last Time for Drop Window",
-   "ko": "",
+   "ko": "마지막 드롭 창 종료 시각",
    "address": "0x59CC78",
    "kind": "eud"
   },
   "eud-59cc80": {
    "id": "eud-59cc80",
    "name": "Drop Timer",
-   "ko": "",
+   "ko": "드롭 대기 시간",
    "address": "0x59CC80",
    "kind": "eud"
   },
@@ -3440,7 +3440,7 @@
   },
   "eud-6509b0": {
    "id": "eud-6509b0",
-   "name": "Trigger Current Player aka CP Trick",
+   "name": "Trigger Current Player",
    "ko": "현재 플레이어 (CP)",
    "address": "0x6509B0",
    "kind": "eud"
@@ -3889,7 +3889,7 @@
   "eud-6573e8": {
    "id": "eud-6573e8",
    "name": "Weapons.dat - Special Attack",
-   "ko": "",
+   "ko": "특수 공격 값",
    "address": "0x6573E8",
    "kind": "eud"
   },
@@ -4511,7 +4511,7 @@
   },
   "eud-664a40": {
    "id": "eud-664a40",
-   "name": "Orders.dat - Unknown 4",
+   "name": "Orders.dat - Apply to Subunit",
    "ko": "서브유닛에도 적용",
    "address": "0x664A40",
    "kind": "eud"
@@ -4532,7 +4532,7 @@
   },
   "eud-664c80": {
    "id": "eud-664c80",
-   "name": "Orders.dat - Unknown 11",
+   "name": "Orders.dat - Can Flee When Attacked",
    "ko": "반격 못 하면 도망",
    "address": "0x664C80",
    "kind": "eud"
@@ -4567,14 +4567,14 @@
   },
   "eud-665100": {
    "id": "eud-665100",
-   "name": "Orders.dat - Unknown 7",
-   "ko": "도착 정지 건너뜀",
+   "name": "Orders.dat - Stop on Arrival",
+   "ko": "도착 시 정지",
    "address": "0x665100",
    "kind": "eud"
   },
   "eud-6651c0": {
    "id": "eud-6651c0",
-   "name": "Orders.dat - Unknown 9",
+   "name": "Orders.dat - Keep Target When Disabled",
    "ko": "행동 불가 때 대상 유지",
    "address": "0x6651C0",
    "kind": "eud"
@@ -4680,7 +4680,7 @@
   "eud-666570": {
    "id": "eud-666570",
    "name": "Sprites.dat - Unknown",
-   "ko": "",
+   "ko": "스프라이트 플래그",
    "address": "0x666570",
    "kind": "eud"
   },
@@ -5198,21 +5198,21 @@
   "eud-6d0f37": {
    "id": "eud-6d0f37",
    "name": "Replay Header - Command ID",
-   "ko": "",
+   "ko": "게임 시작 명령 번호",
    "address": "0x6D0F37",
    "kind": "eud"
   },
   "eud-6d0f38": {
    "id": "eud-6d0f38",
    "name": "Replay Header - Rand Seed",
-   "ko": "",
+   "ko": "시작 난수 시드",
    "address": "0x6D0F38",
    "kind": "eud"
   },
   "eud-6d0f3c": {
    "id": "eud-6d0f3c",
    "name": "Replay Header - Player Bytes",
-   "ko": "",
+   "ko": "시작 플레이어 배정",
    "address": "0x6D0F3C",
    "kind": "eud"
   },
@@ -5240,7 +5240,7 @@
   "eud-6d0f64": {
    "id": "eud-6d0f64",
    "name": "Replay Header - MapSize",
-   "ko": "",
+   "ko": "맵 크기",
    "address": "0x6D0F64",
    "kind": "eud"
   },
@@ -5254,14 +5254,14 @@
   "eud-6d0f69": {
    "id": "eud-6d0f69",
    "name": "Replay Header - Available Slots",
-   "ko": "",
+   "ko": "최대 플레이어 수",
    "address": "0x6D0F69",
    "kind": "eud"
   },
   "eud-6d0f6a": {
    "id": "eud-6d0f6a",
    "name": "Replay Header - Game Speed",
-   "ko": "",
+   "ko": "시작 게임 속도",
    "address": "0x6D0F6A",
    "kind": "eud"
   },
@@ -5275,7 +5275,7 @@
   "eud-6d0f6c": {
    "id": "eud-6d0f6c",
    "name": "Replay Header - Game Type",
-   "ko": "",
+   "ko": "게임 유형",
    "address": "0x6D0F6C",
    "kind": "eud"
   },
@@ -5289,7 +5289,7 @@
   "eud-6d0f6e": {
    "id": "eud-6d0f6e",
    "name": "Replay Header - Game Subtype",
-   "ko": "",
+   "ko": "세부 게임 유형",
    "address": "0x6D0F6E",
    "kind": "eud"
   },
@@ -5303,7 +5303,7 @@
   "eud-6d0f74": {
    "id": "eud-6d0f74",
    "name": "Replay Header - Tileset",
-   "ko": "",
+   "ko": "맵 타일셋",
    "address": "0x6D0F74",
    "kind": "eud"
   },
@@ -5331,7 +5331,7 @@
   "eud-6d0f91": {
    "id": "eud-6d0f91",
    "name": "Replay Header - Map Name",
-   "ko": "",
+   "ko": "맵 이름",
    "address": "0x6D0F91",
    "kind": "eud"
   },
@@ -5345,7 +5345,7 @@
   "eud-6d0fb1": {
    "id": "eud-6d0fb1",
    "name": "Replay Header - GameTemplate - Game Type",
-   "ko": "",
+   "ko": "템플릿 게임 유형",
    "address": "0x6D0FB1",
    "kind": "eud"
   },
@@ -5359,7 +5359,7 @@
   "eud-6d0fb3": {
    "id": "eud-6d0fb3",
    "name": "Replay Header - GameTemplate - Subtype",
-   "ko": "",
+   "ko": "템플릿 세부 유형",
    "address": "0x6D0FB3",
    "kind": "eud"
   },
@@ -5380,112 +5380,112 @@
   "eud-6d0fb9": {
    "id": "eud-6d0fb9",
    "name": "Replay Header - GameTemplate - Victory Condition",
-   "ko": "",
+   "ko": "승리 조건",
    "address": "0x6D0FB9",
    "kind": "eud"
   },
   "eud-6d0fba": {
    "id": "eud-6d0fba",
    "name": "Replay Header - GameTemplate - Resource Type",
-   "ko": "",
+   "ko": "시작 자원 방식",
    "address": "0x6D0FBA",
    "kind": "eud"
   },
   "eud-6d0fbb": {
    "id": "eud-6d0fbb",
    "name": "Replay Header - GameTemplate - Use Standard Units",
-   "ko": "",
+   "ko": "유닛 능력치 설정",
    "address": "0x6D0FBB",
    "kind": "eud"
   },
   "eud-6d0fbc": {
    "id": "eud-6d0fbc",
    "name": "Replay Header - GameTemplate - Fog of War (Unused)",
-   "ko": "",
+   "ko": "전장의 안개 설정",
    "address": "0x6D0FBC",
    "kind": "eud"
   },
   "eud-6d0fbd": {
    "id": "eud-6d0fbd",
    "name": "Replay Header - GameTemplate - Starting Units",
-   "ko": "",
+   "ko": "시작 유닛",
    "address": "0x6D0FBD",
    "kind": "eud"
   },
   "eud-6d0fbe": {
    "id": "eud-6d0fbe",
    "name": "Replay Header - GameTemplate - Use Fixed Positions",
-   "ko": "",
+   "ko": "시작 위치 고정",
    "address": "0x6D0FBE",
    "kind": "eud"
   },
   "eud-6d0fbf": {
    "id": "eud-6d0fbf",
    "name": "Replay Header - GameTemplate - Usage Restriction Flags",
-   "ko": "",
+   "ko": "플레이어 구성 설정",
    "address": "0x6D0FBF",
    "kind": "eud"
   },
   "eud-6d0fc0": {
    "id": "eud-6d0fc0",
    "name": "Replay Header - GameTemplate - Allies Allowed",
-   "ko": "",
+   "ko": "동맹 허용",
    "address": "0x6D0FC0",
    "kind": "eud"
   },
   "eud-6d0fc1": {
    "id": "eud-6d0fc1",
    "name": "Replay Header - GameTemplate - Teams",
-   "ko": "",
+   "ko": "팀 수",
    "address": "0x6D0FC1",
    "kind": "eud"
   },
   "eud-6d0fc2": {
    "id": "eud-6d0fc2",
    "name": "Replay Header - GameTemplate - Cheats",
-   "ko": "",
+   "ko": "치트 허용",
    "address": "0x6D0FC2",
    "kind": "eud"
   },
   "eud-6d0fc3": {
    "id": "eud-6d0fc3",
    "name": "Replay Header - GameTemplate - Tournament Mode",
-   "ko": "",
+   "ko": "대회 설정",
    "address": "0x6D0FC3",
    "kind": "eud"
   },
   "eud-6d0fc4": {
    "id": "eud-6d0fc4",
    "name": "Replay Header - GameTemplate - Victory Condition Value",
-   "ko": "",
+   "ko": "승리 조건 설정값",
    "address": "0x6D0FC4",
    "kind": "eud"
   },
   "eud-6d0fc8": {
    "id": "eud-6d0fc8",
    "name": "Replay Header - GameTemplate - Resources Value",
-   "ko": "",
+   "ko": "시작 미네랄량",
    "address": "0x6D0FC8",
    "kind": "eud"
   },
   "eud-6d0fcc": {
    "id": "eud-6d0fcc",
    "name": "Replay Header - GameTemplate - Unused value",
-   "ko": "",
+   "ko": "템플릿 끝 4바이트",
    "address": "0x6D0FCC",
    "kind": "eud"
   },
   "eud-6d0fd0": {
    "id": "eud-6d0fd0",
    "name": "Replay Header - GameTemplate - Extra",
-   "ko": "",
+   "ko": "템플릿 마지막 바이트",
    "address": "0x6D0FD0",
    "kind": "eud"
   },
   "eud-6d0fd1": {
    "id": "eud-6d0fd1",
    "name": "Replay Header - Player Entries",
-   "ko": "",
+   "ko": "시작 플레이어 정보",
    "address": "0x6D0FD1",
    "kind": "eud"
   },
@@ -5604,7 +5604,7 @@
   "game-10140": {
    "id": "game-10140",
    "name": "BW Tech Research In Progress",
-   "ko": "",
+   "ko": "기술 연구 진행 비트",
    "address": "0x58F230",
    "kind": "eud"
   },
@@ -5632,7 +5632,7 @@
   "game-10350": {
    "id": "game-10350",
    "name": "Is Expansion",
-   "ko": "",
+   "ko": "확장팩 여부",
    "address": "0x58F440",
    "kind": "eud"
   },
@@ -5652,21 +5652,21 @@
   },
   "game-1035a": {
    "id": "game-1035a",
-   "name": "BWGame \"Literally Unused\"",
+   "name": "Saved Player Colors (Head)",
    "ko": "",
    "address": "0x58F44A",
    "kind": "eud"
   },
   "game-1035c": {
    "id": "game-1035c",
-   "name": "BWGame \"Literally Unused\"",
+   "name": "Saved Player Colors",
    "ko": "",
    "address": "0x58F44C",
    "kind": "eud"
   },
   "game-1037a": {
    "id": "game-1037a",
-   "name": "BWGame \"Literally Unused\"",
+   "name": "BWGame Reserved (16B)",
    "ko": "",
    "address": "0x58F46A",
    "kind": "eud"
@@ -5680,7 +5680,7 @@
   },
   "game-10396": {
    "id": "game-10396",
-   "name": "BWGame \"Literally Unused\"",
+   "name": "BWGame Unused Region",
    "ko": "",
    "address": "0x58F486",
    "kind": "eud"
@@ -5709,14 +5709,14 @@
   "game-154": {
    "id": "game-154",
    "name": "Campaign Index",
-   "ko": "",
+   "ko": "캠페인 임무 번호",
    "address": "0x57F244",
    "kind": "eud"
   },
   "game-156": {
    "id": "game-156",
    "name": "Next Scenario name",
-   "ko": "",
+   "ko": "다음 시나리오 이름",
    "address": "0x57F246",
    "kind": "eud"
   },
@@ -5772,7 +5772,7 @@
   "game-2c70": {
    "id": "game-2c70",
    "name": "Default Message Filter",
-   "ko": "",
+   "ko": "기본 채팅 대상",
    "address": "0x581D60",
    "kind": "eud"
   },
@@ -5891,14 +5891,14 @@
   "game-2ed4": {
    "id": "game-2ed4",
    "name": "Number of Buildings Lost",
-   "ko": "",
+   "ko": "잃은 건물 수",
    "address": "0x581FC4",
    "kind": "eud"
   },
   "game-2f04": {
    "id": "game-2f04",
    "name": "Number of Buildings Razed",
-   "ko": "",
+   "ko": "파괴한 건물 수",
    "address": "0x581FF4",
    "kind": "eud"
   },
@@ -5933,7 +5933,7 @@
   "game-2ff4": {
    "id": "game-2ff4",
    "name": "Number of Factories Lost",
-   "ko": "",
+   "ko": "잃은 생산 건물 수",
    "address": "0x5820E4",
    "kind": "eud"
   },
@@ -5947,7 +5947,7 @@
   "game-3024": {
    "id": "game-3024",
    "name": "Number of Factories Razed",
-   "ko": "",
+   "ko": "파괴한 생산 건물 수",
    "address": "0x582114",
    "kind": "eud"
   },
@@ -6038,7 +6038,7 @@
   "game-60": {
    "id": "game-60",
    "name": "Player Total Gas Harvested",
-   "ko": "",
+   "ko": "누적 가스",
    "address": "0x57F150",
    "kind": "eud"
   },
@@ -6052,7 +6052,7 @@
   "game-90": {
    "id": "game-90",
    "name": "Player Total Minerals Harvested",
-   "ko": "",
+   "ko": "누적 미네랄",
    "address": "0x57F180",
    "kind": "eud"
   },
@@ -6170,7 +6170,7 @@
   },
   "game-e3e8": {
    "id": "game-e3e8",
-   "name": "SC Upgrade in Progress Lvl 1 (Unused?)",
+   "name": "SC Upgrade in Progress",
    "ko": "",
    "address": "0x58D4D8",
    "kind": "eud"
@@ -6184,8 +6184,8 @@
   },
   "game-e430": {
    "id": "game-e430",
-   "name": "SC Upgrade in Progress Lvl 2 (Unused?)",
-   "ko": "",
+   "name": "Unused Upgrade Region",
+   "ko": "미사용 업그레이드 영역",
    "address": "0x58D520",
    "kind": "eud"
   },
@@ -6227,7 +6227,7 @@
   "game-e5d4": {
    "id": "game-e5d4",
    "name": "Mission Objectives Index",
-   "ko": "",
+   "ko": "임무 목표 문자열 번호",
    "address": "0x58D6C4",
    "kind": "eud"
   },
@@ -6304,7 +6304,7 @@
   "game-e628": {
    "id": "game-e628",
    "name": "#'s of Game Pauses",
-   "ko": "",
+   "ko": "남은 일시정지 횟수",
    "address": "0x58D718",
    "kind": "eud"
   },
@@ -6367,14 +6367,14 @@
   "game-f1": {
    "id": "game-f1",
    "name": "Active Player Count",
-   "ko": "",
+   "ko": "네트워크 참가자 수",
    "address": "0x57F1E1",
    "kind": "eud"
   },
   "game-f2": {
    "id": "game-f2",
    "name": "Console Index",
-   "ko": "",
+   "ko": "콘솔 종족",
    "address": "0x57F1E2",
    "kind": "eud"
   },

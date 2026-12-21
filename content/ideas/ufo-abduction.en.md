@@ -29,7 +29,7 @@ Set the worker bit `0x08` in the carrier type's [Units.dat - Advanced Flags](ref
 
 The abducted unit's carry graphic is image number type `+ 177` (`958` for `128`, `959` for `129`). Setting that image's [Images.dat - Use Full Iscript](ref:eud-66d4d8) to `0` keeps the carrier's movement and attack animations from spreading to it.
 
-Workers run away when hit while idle. To stop that, set the values of [Guard (Normal)](ref:dat-orders-2) and [Guard (Player)](ref:dat-orders-3) to `0` in [Orders.dat - Unknown 11](ref:eud-664c80).
+Workers run away when hit while idle. To stop that, set the values of [Guard (Normal)](ref:dat-orders-2) and [Guard (Player)](ref:dat-orders-3) to `0` in [Orders.dat - Can Flee When Attacked](ref:eud-664c80).
 
 ### ② Abduction order — the target gets itself picked up
 → Concept card: [Temporary unit type swap](../../concepts/type-swap.md)

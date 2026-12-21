@@ -69,10 +69,6 @@
       "category": "01-render-visual"
     },
     {
-      "slug": "f5-hd-sd-dual-reality",
-      "category": "01-render-visual"
-    },
-    {
       "slug": "floating-turret-frame-oob-invis",
       "category": "01-render-visual"
     },
@@ -146,10 +142,6 @@
     },
     {
       "slug": "terrain-video",
-      "category": "01-render-visual"
-    },
-    {
-      "slug": "warp-color-frame-control",
       "category": "01-render-visual"
     },
     {
@@ -269,10 +261,6 @@
       "category": "02-combat-weapon"
     },
     {
-      "slug": "orbital-blade",
-      "category": "02-combat-weapon"
-    },
-    {
       "slug": "orbital-scanner-strike-beacon",
       "category": "02-combat-weapon"
     },
@@ -318,6 +306,10 @@
     },
     {
       "slug": "scarab-machinegun-carrier",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "scarab-speed",
       "category": "02-combat-weapon"
     },
     {
@@ -437,6 +429,10 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "carrierless-dogfight",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "chk-ownr04-rescueactive-hidden-force-order-immune-bodyguard",
       "category": "03-unit-order"
     },
@@ -498,6 +494,10 @@
     },
     {
       "slug": "human-order96-auto-airlift-taxi",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "inertia-drift-reverse",
       "category": "03-unit-order"
     },
     {
