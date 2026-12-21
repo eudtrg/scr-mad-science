@@ -1,0 +1,13 @@
+# Internal work notes and review artifacts (never publish)
+.work/
+
+# Build output (deployed separately to GitHub Pages)
+dist/
+files/
+index.html
+
+# Python & OS junk
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

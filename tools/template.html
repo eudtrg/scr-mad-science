@@ -1,0 +1,658 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mad Science Facility</title>
+<!--POSTERS-->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23a3e635' d='M10 2h12v3h-2v7l10 16H2l10-16V5h-2zm5 3v8l-3 5h8l-3-5V5z' fill-rule='evenodd'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#111317; --surface:#181b21; --surface2:#20242d; --border:#2a303c; --border-strong:#3a4252;
+  --text:#f0f2f5; --text2:#d1d5db; --muted:#8e98a8; --accent:#60a5fa; --accent-soft:rgba(96,165,250,.12);
+  --lab:#a3e635; --lab-soft:rgba(163,230,53,.12);
+  --code-bg:#12151b; --code-border:#282e3a; --warn:#fbbf24;
+  --shadow-lg:0 24px 60px rgba(0,0,0,.55);
+  --font:"Pretendard","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;
+  --mono:"D2Coding","JetBrains Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.65 var(--font)}
+a{color:var(--accent)}
+button{font:inherit;color:inherit}
+
+/* header */
+.top{padding:36px 32px 18px;max-width:1280px;margin:0 auto}
+.brand{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+.brand .links{margin-left:auto;display:flex;gap:10px;align-items:center}
+.brand .links a{font-size:14px;color:var(--text2);text-decoration:none;border:1px solid var(--border);border-radius:999px;padding:4px 12px}
+.brand .links a:hover{border-color:var(--accent);color:var(--accent)}
+.lang{display:inline-flex;border:1px solid var(--border);border-radius:999px;overflow:hidden}
+.lang button{background:none;border:0;padding:4px 11px;font-size:13px;color:var(--muted);cursor:pointer;font-family:var(--mono)}
+.lang button.on{background:var(--lab-soft);color:var(--lab)}
+.brand h1{margin:0;font-size:30px;letter-spacing:-.5px}
+.brand .en{font-family:var(--mono);color:var(--lab);font-size:15px;letter-spacing:1px;text-transform:uppercase}
+.tagline{color:var(--muted);margin:4px 0 20px}
+.tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.search{flex:1 1 260px;max-width:420px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:9px 14px;color:var(--text)}
+.search:focus{outline:none;border-color:var(--lab)}
+.chip{background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:6px 13px;cursor:pointer;color:var(--text2);font-size:13px}
+.chip.on{background:var(--lab-soft);border-color:var(--lab);color:var(--lab)}
+
+/* grid */
+.grid{max-width:1280px;margin:0 auto;padding:8px 32px 40px;display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:18px}
+.card[hidden]{display:none}
+.card{content-visibility:auto;contain-intrinsic-size:auto 290px auto 300px;background:var(--surface);border:1px solid var(--border);border-radius:14px;overflow:hidden;cursor:pointer;text-align:left;padding:0;display:flex;flex-direction:column;transition:border-color .15s,transform .15s}
+.card:hover{border-color:var(--lab);transform:translateY(-2px)}
+.media{position:relative;width:100%;aspect-ratio:16/10;flex:none;background:#000;pointer-events:none}
+.media img,.hover-vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.hover-vid{opacity:0;transition:opacity .16s}
+.hover-vid.playing{opacity:1}
+.card .b{padding:12px 14px 14px}
+.card .cat{font-size:12px;color:var(--lab)}
+.card h3{margin:2px 0 4px;font-size:16px;line-height:1.35}
+.card p{margin:0;color:var(--muted);font-size:13px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.card .stub{font-size:11px;color:var(--muted);border:1px dashed var(--border-strong);border-radius:6px;padding:0 6px;margin-left:6px}
+.foot{max-width:1280px;margin:0 auto;padding:0 32px 40px;color:var(--muted);font-size:12px}
+
+/* modal */
+.mbg{position:fixed;inset:0;background:rgba(5,6,8,.72);display:none;align-items:center;justify-content:center;padding:24px;z-index:10}
+.mbg.open{display:flex}
+.modal{width:min(1440px,100%);height:min(92vh,1100px);background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;overflow:hidden}
+.mhead{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--border)}
+.mhead .cat{font-size:12px;color:var(--lab);border:1px solid var(--lab);border-radius:999px;padding:1px 9px}
+.mhead .t{font-weight:700;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.x{background:none;border:0;font-size:24px;line-height:1;cursor:pointer;color:var(--muted);padding:2px 6px}
+.x:hover{color:var(--text)}
+.mbody{flex:1;display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);min-height:0}
+.doc{overflow:auto;padding:26px 34px 40px;border-right:1px solid var(--border)}
+.side{overflow:auto;display:flex;flex-direction:column;min-height:0;background:var(--surface2)}
+.shead{position:sticky;top:0;display:flex;align-items:center;gap:10px;padding:12px 18px;background:var(--surface2);border-bottom:1px solid var(--border);z-index:1}
+.shead .t{font-weight:700;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.back{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:3px 10px;cursor:pointer;font-size:13px}
+.back[disabled]{opacity:.35;cursor:default}
+.sclose{display:none}
+.sbody{padding:18px 22px 40px}
+
+/* document typography */
+.doc h2{font-size:19px;margin:30px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--border)}
+.doc h3{font-size:16px;margin:24px 0 6px}
+.doc blockquote{margin:0 0 14px;padding:10px 16px;border-left:3px solid var(--lab);background:var(--lab-soft);border-radius:0 8px 8px 0;color:var(--text2)}
+.doc blockquote p{margin:0}
+.doc p{margin:8px 0}
+.doc ul{margin:6px 0;padding-left:20px}
+.doc li{margin:3px 0}
+.doc hr{border:0;border-top:1px solid var(--border);margin:30px 0 14px}
+.doc>:is(h2,h3,p,ul,blockquote,pre,.codebox,.attach){content-visibility:auto;contain-intrinsic-block-size:auto 80px}
+.doc>:is(pre,.codebox){contain-intrinsic-block-size:auto 220px}
+.doc video.demo{display:block;aspect-ratio:auto 4/3;width:100%;border-radius:10px;border:1px solid var(--border);margin:6px 0 4px;background:#000}
+code{font-family:var(--mono);font-size:.9em;background:var(--code-bg);border:1px solid var(--code-border);border-radius:5px;padding:0 5px}
+pre.diagram{background:var(--code-bg);border:1px solid var(--code-border);border-radius:10px;padding:14px 16px;overflow:auto;line-height:1.5}
+pre.diagram code{background:none;border:0;padding:0;font-size:13px}
+.codebox{border:1px solid var(--code-border);border-radius:10px;overflow:hidden;margin:10px 0;background:var(--code-bg)}
+.codebar{display:flex;align-items:center;justify-content:space-between;padding:5px 10px 5px 14px;background:var(--surface2);border-bottom:1px solid var(--border);font-family:var(--mono);font-size:12px;color:var(--muted)}
+.codebar .cp{font-family:var(--mono);font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text2);cursor:pointer}
+.codebar .cp:hover{border-color:var(--accent);color:var(--text)}
+pre.code{margin:0;padding:12px 14px;overflow:auto;line-height:1.55;font-size:12.5px}
+pre.code code{background:none;border:0;padding:0;font-size:inherit}
+.srcpre{margin:0;padding:10px 0;overflow:auto;font-family:var(--mono);font-size:12.5px;line-height:1.55;counter-reset:ln}
+.srcpre .ln{display:block;padding:0 14px 0 46px;position:relative;white-space:pre}
+.srcpre .ln::before{counter-increment:ln;content:counter(ln);position:absolute;left:0;width:36px;text-align:right;color:var(--muted);opacity:.55;user-select:none}
+.attach .files a.srcfile{color:var(--accent);text-decoration:none;border-bottom:1px dashed currentColor;cursor:pointer}
+.attach .files a.srcfile:hover{border-bottom-style:solid}
+.idx li a.srcfile{border-left:3px solid var(--accent)}
+table{border-collapse:collapse;margin:10px 0;font-size:14px}
+th,td{border:1px solid var(--border);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:var(--surface2)}
+a.ref,a.concept{text-decoration:none;border-bottom:1px dashed currentColor;cursor:pointer}
+a.concept{color:var(--lab)}
+a.ref.on,a.concept.on{background:var(--accent-soft);border-bottom-style:solid}
+a.concept.on{background:var(--lab-soft)}
+.attach{font-size:14px}
+.attach .dl{display:inline-block;font-family:var(--mono);font-size:13px;cursor:pointer;background:none;border:1px solid var(--lab);color:var(--lab);border-radius:9px;padding:6px 14px}
+.attach .dl:hover{background:var(--lab);color:#111}
+.attach .dl[disabled]{opacity:.6;cursor:progress}
+.attach .size{color:var(--muted);font-size:12px;margin-left:6px}
+.attach .files{color:var(--muted);font-family:var(--mono);font-size:12px;margin-top:8px}
+
+/* side contents */
+.idx h4{margin:4px 0 8px;font-size:13px;color:var(--muted);font-weight:600}
+.idx ul{list-style:none;padding:0;margin:0 0 20px}
+.idx li{margin:0 0 6px}
+.idx li a{display:block;padding:8px 12px;background:var(--surface);border:1px solid var(--border);border-radius:9px;text-decoration:none;color:var(--text)}
+.idx li a:hover{border-color:var(--accent)}
+.idx li a small{display:block;color:var(--muted);font-size:12px}
+.idx li a.concept{border-left:3px solid var(--lab)}
+.rmeta{color:var(--muted);font-size:13px;font-family:var(--mono);margin:0 0 10px}
+.rko{color:var(--text2);margin:0 0 2px}
+.rnote{font-size:13px;color:var(--warn);background:rgba(251,191,36,.08);border-radius:8px;padding:6px 10px;margin:8px 0}
+.sbody h4{margin:18px 0 6px;font-size:13px;color:var(--muted)}
+.sbody ul{margin:0;padding-left:18px}
+.sbody li{margin:4px 0}
+.rel li{list-style:none;margin-left:-18px}
+.rel small{color:var(--muted)}
+.dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:10px 0}
+.dl dt{color:var(--muted);font-size:13px}
+.dl dd{margin:0}
+.empty{color:var(--muted)}
+.cardview h2{font-size:16px;margin:22px 0 8px}
+.cardview h3{font-size:15px;margin:18px 0 6px}
+.cardview blockquote{margin:0 0 12px;padding:8px 14px;border-left:3px solid var(--lab);background:var(--lab-soft);border-radius:0 8px 8px 0}
+.cardview blockquote p{margin:0}
+
+@media (max-width:900px){
+  .top,.grid,.foot{padding-left:16px;padding-right:16px}
+  .mbg{padding:0}
+  .modal{height:100vh;border-radius:0}
+  .mbody{grid-template-columns:1fr}
+  .doc{border-right:0;padding:18px 18px 60px}
+  .side{position:fixed;left:0;right:0;bottom:0;height:62vh;border-top:1px solid var(--border-strong);border-radius:16px 16px 0 0;transform:translateY(100%);transition:transform .2s;z-index:11;box-shadow:var(--shadow-lg)}
+  .side.open{transform:none}
+  .side:not(.open) .sbody{content-visibility:hidden}
+  .sclose{display:inline-block}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><h1 id="siteTitle"></h1><span class="en" id="siteEn"></span><nav class="links" id="links"></nav></div>
+  <p class="tagline" id="tagline"></p>
+  <div class="tools">
+    <input class="search" id="q" type="search" placeholder="">
+    <div id="chips" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+  </div>
+</header>
+<main class="grid" id="grid"></main>
+
+<div class="mbg" id="mbg">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="mhead"><span class="cat" id="mCat"></span><span class="t" id="mTitle"></span><span class="lang" id="mLang"></span><button class="x" id="mClose" aria-label="닫기">×</button></div>
+    <div class="mbody">
+      <article class="doc" id="doc"></article>
+      <aside class="side" id="side">
+        <div class="shead"><button class="back" id="sBack">←</button><span class="t" id="sTitle"></span><button class="x sclose" id="sClose" aria-label="닫기">×</button></div>
+        <div class="sbody" id="sBody"></div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+const STR = {
+  ko: { search: "제목으로 찾기", all: "전체", stub: "목업: 본문 없음", noBody: "목업: 이 항목은 아직 새 꼴로 옮기지 않았다.",
+        index: "이 글에 나오는 것", sources: "소스 파일", concept: "개념 카드", refs: "사전 항목", noIndex: "목업: 본문이 없어 나오는 것이 없다.",
+        missing: "목업에서는 이 개념 카드를 아직 안 썼다.", related: "관련", close: "닫기", noUrl: "주소 미정",
+        loading: "불러오는 중…", loadFail: "파일을 불러오지 못했다: ", copy: "복사", copied: "복사됨",
+        srcHint: { "tech.eps": "핵심 기법 코드", "main.eps": "진입점", "stage.eps": "시연 무대", "build.eds": "빌드 설정" },
+        fileOnly: "zip은 웹 서버로 열었을 때만 만들 수 있다 (python -m http.server)", zipFail: "zip을 만들지 못했다: " },
+  en: { search: "Search titles", all: "All", stub: "Mockup: no article", noBody: "Mockup: this entry has not been rewritten yet.",
+        index: "In this article", sources: "Source files", concept: "Concept cards", refs: "Reference entries", noIndex: "Mockup: no article, nothing listed.",
+        missing: "This concept card is not written in the mockup yet.", related: "Related", close: "Close", noUrl: "URL not set",
+        loading: "Loading…", loadFail: "Could not load file: ", copy: "Copy", copied: "Copied",
+        srcHint: { "tech.eps": "Core technique code", "main.eps": "Entry point", "stage.eps": "Demo stage", "build.eds": "Build config" },
+        fileOnly: "The zip can only be made when opened through a web server (python -m http.server)", zipFail: "Could not make the zip: " },
+};
+
+let lang = new URLSearchParams(location.search).get("lang");
+if (!lang) {
+  try { lang = localStorage.getItem("msf-lang"); } catch { /* Storage may be disabled. */ }
+}
+if (lang !== "ko" && lang !== "en") lang = navigator.language?.startsWith("ko") ? "ko" : "en";
+let D;
+const bySlug = new Map();
+const cards = [];
+const cache = new Map();
+let cat = "", cur = null, article = null, stack = [];
+let filterFrame = 0, hoverTimer = 0, preview = null;
+let modalReqId = 0, sideReqId = 0;
+const T = () => STR[lang];
+const L = () => D.labels[lang];
+const txt = (rec) => rec[lang];
+const catLabel = (c) => (D.site.categories[c] || [c, c])[lang === "ko" ? 0 : 1];
+
+async function init() {
+  if (typeof DecompressionStream === "undefined") {
+    $("tagline").textContent = lang === "ko" ? "최신 브라우저에서 열어 주세요." : "Please open this gallery in an up-to-date browser.";
+    return;
+  }
+  const binary = atob("/*CATALOG*/");
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  const stream = new Response(bytes).body.pipeThrough(new DecompressionStream("gzip"));
+  D = await new Response(stream).json();
+  for (const item of D.items) bySlug.set(item.slug, item);
+
+  $("chips").onclick = (e) => {
+    const b = e.target.closest(".chip"); if (!b) return;
+    stopPreview();
+    cat = b.dataset.c;
+    for (const chip of $("chips").children) chip.classList.toggle("on", chip === b);
+    filterGrid();
+  };
+  $("q").oninput = () => {
+    stopPreview();
+    if (!filterFrame) filterFrame = requestAnimationFrame(filterGrid);
+  };
+  $("grid").onclick = (e) => {
+    const card = e.target.closest(".card");
+    if (card) openItem(card.dataset.s);
+  };
+  $("grid").onpointerover = (e) => {
+    const card = e.target.closest(".card");
+    if (!card || e.pointerType === "touch" || card.contains(e.relatedTarget) || cur) return;
+    stopPreview();
+    hoverTimer = setTimeout(() => startPreview(card), 120);
+  };
+  $("grid").onpointerout = (e) => {
+    const card = e.target.closest(".card");
+    if (card && !card.contains(e.relatedTarget)) stopPreview();
+  };
+  window.addEventListener("scroll", stopPreview, { passive: true });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopPreview(); });
+  $("links").onclick = $("mLang").onclick = (e) => {
+    const b = e.target.closest("button[data-lang]");
+    if (b) setLang(b.dataset.lang);
+  };
+  $("mClose").onclick = closeModal;
+  $("mbg").onclick = (e) => { if (e.target === $("mbg")) closeModal(); };
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+  $("sBack").onclick = () => { if (stack.length > 1) { $("side").scrollTop = 0; stack.pop(); renderSide(); } };
+  $("sClose").onclick = () => $("side").classList.remove("open");
+  $("doc").onclick = onDocClick;
+  $("sBody").onclick = linkTarget;
+  renderChrome();
+  buildGrid();
+  window.addEventListener("hashchange", openHash);
+  openHash();
+}
+
+function openHash() {
+  let hash;
+  try { hash = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+  if (!hash) return closeModal();
+  const [slug, view] = hash.split("/");
+  if (!bySlug.has(slug)) return;
+  const parts = /^(ref|concept|src):([\w.-]+)$/.exec(view);
+  const views = [{ type: "index" }];
+  if (parts) views.push({ type: parts[1], key: parts[2] });
+  openItem(slug, views);
+}
+
+function updateHash() {
+  const v = stack.at(-1);
+  const hash = cur ? "#" + cur.slug + (v.type === "index" ? "" : "/" + v.type + ":" + v.key) : "";
+  if (location.hash !== hash) history.replaceState(null, "", location.pathname + location.search + hash);
+}
+
+function setLang(l) {
+  if (l === lang) return;
+  stopPreview();
+  lang = l;
+  try { localStorage.setItem("msf-lang", l); } catch { /* Keep the in-page selection. */ }
+  const url = new URL(location.href);
+  if (url.searchParams.has("lang")) {
+    url.searchParams.set("lang", l);
+    history.replaceState(null, "", url);
+  }
+  if (cur) openItem(cur.slug, stack, $("side").classList.contains("open"));
+  renderChrome();
+  for (const { card, item } of cards) {
+    const { title, summary } = txt(item);
+    card.querySelector(".cat").firstChild.nodeValue = catLabel(item.category);
+    if (!item.full) card.querySelector(".stub").textContent = T().stub;
+    card.querySelector("h3").textContent = title;
+    card.querySelector("p").textContent = summary;
+    card.querySelector("img").alt = title;
+  }
+  filterGrid();
+}
+
+function renderChrome() {
+  document.documentElement.lang = lang;
+  document.title = D.site.title + " · " + D.site.title_en;
+  $("siteTitle").textContent = lang === "ko" ? D.site.title : D.site.title_en;
+  $("siteEn").textContent = lang === "ko" ? D.site.title_en : "";
+  $("tagline").textContent = lang === "ko" ? D.site.tagline : D.site.tagline_en;
+  $("q").placeholder = T().search;
+  $("mClose").setAttribute("aria-label", T().close);
+  $("sClose").setAttribute("aria-label", T().close);
+  const toggle = `<button data-lang="ko" class="${lang === "ko" ? "on" : ""}">KOR</button><button data-lang="en" class="${lang === "en" ? "on" : ""}">ENG</button>`;
+  $("mLang").innerHTML = toggle;
+  $("links").innerHTML = `<span class="lang">${toggle}</span>` +
+    (D.site.links || []).map((l) => l.url
+      ? `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`
+      : `<a title="${T().noUrl}">${esc(l.label)} ↗</a>`).join("");
+  const cats = ["", ...new Set(D.items.map((i) => i.category))];
+  $("chips").innerHTML = cats.map((c) =>
+    `<button class="chip ${cat === c ? "on" : ""}" data-c="${c}">${c ? esc(catLabel(c)) : T().all}</button>`).join("");
+}
+
+function buildGrid() {
+  const grid = $("grid");
+  grid.innerHTML = D.items.map((i, n) => {
+    const { title, summary } = txt(i);
+    const loading = n < 8 ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"';
+    return `<button class="card" data-s="${i.slug}">
+      <div class="media"><img src="files/${i.slug}/thumb.webp" alt="${esc(title)}" width="480" height="300" ${loading} decoding="async"></div>
+      <div class="b"><div class="cat">${esc(catLabel(i.category))}${i.full ? "" : `<span class="stub">${T().stub}</span>`}</div>
+      <h3>${esc(title)}</h3><p>${esc(summary)}</p></div></button>`;
+  }).join("");
+  const search = (t) => (t.title + "\n" + t.summary).toLowerCase();
+  D.items.forEach((item, i) => cards.push({ item, card: grid.children[i], ko: search(item.ko), en: search(item.en) }));
+  if ($("q").value) filterGrid();
+}
+
+function filterGrid() {
+  if (filterFrame) cancelAnimationFrame(filterFrame);
+  filterFrame = 0;
+  const q = $("q").value.trim().toLowerCase();
+  for (const row of cards) {
+    const hide = !!((cat && row.item.category !== cat) || (q && !row[lang].includes(q)));
+    if (row.card.hidden !== hide) row.card.hidden = hide;
+  }
+}
+
+function releaseVideo(v) {
+  v.pause();
+  v.removeAttribute("src");
+  v.load();
+  v.remove();
+}
+
+function stopPreview() {
+  clearTimeout(hoverTimer);
+  if (preview) releaseVideo(preview);
+  preview = null;
+}
+
+function startPreview(card) {
+  if (card.hidden || document.hidden || cur) return;
+  const v = document.createElement("video");
+  preview = v;
+  v.className = "hover-vid";
+  v.muted = v.loop = v.playsInline = true;
+  v.preload = "metadata";
+  v.onplaying = () => v.classList.add("playing");
+  v.src = "files/" + card.dataset.s + "/video.mp4";
+  card.querySelector(".media").append(v);
+  v.play().catch(() => {});
+}
+
+// Cache in-flight requests too. A failed request can be retried.
+function load(path, text = false) {
+  if (!cache.has(path)) {
+    cache.set(path, fetch(path).then((r) => {
+      if (!r.ok) throw new Error(path + " " + r.status);
+      return text ? r.text() : r.json();
+    }).catch((err) => { cache.delete(path); throw err; }));
+  }
+  return cache.get(path);
+}
+
+async function openItem(slug, views = [{ type: "index" }], drawer = views.length > 1) {
+  stopPreview();
+  const req = ++modalReqId;
+  ++sideReqId;
+  cur = bySlug.get(slug);
+  stack = views;
+  article = null;
+  updateHash();
+  // Reset existing scroll positions before replacing the document. Forcing
+  // layout after inserting the new article would delay the side index.
+  if ($("mbg").classList.contains("open")) {
+    $("doc").scrollTop = 0;
+    $("side").scrollTop = 0;
+  }
+  $("doc").querySelectorAll("video").forEach(releaseVideo);
+  $("doc").replaceChildren();
+  $("sBody").replaceChildren();
+  $("sTitle").textContent = "";
+  $("sBack").disabled = true;
+  $("mCat").textContent = catLabel(cur.category);
+  $("mTitle").textContent = txt(cur).title;
+  $("side").classList.toggle("open", drawer);
+  function show() {
+    $("mbg").classList.add("open");
+    document.body.style.overflow = "hidden";
+  }
+  const loading = setTimeout(() => {
+    if (req === modalReqId) {
+      $("doc").textContent = T().loading;
+      show();
+    }
+  }, 120);
+  try {
+    const data = cur.full ? await load(`data/items/${slug}.${lang}.json`) : {
+      html: `<video class="demo" src="files/${slug}/video.mp4" controls autoplay muted loop playsinline preload="metadata"></video>
+        <p class="empty">${T().noBody}</p>`, sources: [], refs: [], concepts: []
+    };
+    if (req !== modalReqId) return;
+    article = data;
+    $("doc").innerHTML = data.html;
+    renderSide();
+  } catch (err) {
+    if (req === modalReqId) $("doc").textContent = T().loadFail + err.message;
+  } finally {
+    clearTimeout(loading);
+    if (req === modalReqId) show();
+  }
+}
+
+function closeModal() {
+  if (!cur) return;
+  ++modalReqId;
+  ++sideReqId;
+  $("doc").scrollTop = 0;
+  $("side").scrollTop = 0;
+  cur = article = null;
+  stack = [];
+  $("doc").querySelectorAll("video").forEach(releaseVideo);
+  $("mbg").classList.remove("open");
+  $("side").classList.remove("open");
+  document.body.style.overflow = "";
+  updateHash();
+}
+
+function linkTarget(e) {
+  const cp = e.target.closest("button.cp");
+  if (cp) {
+    const box = cp.closest(".codebox");
+    const txtCode = box ? (box.dataset.raw ?? box.querySelector("code,pre").textContent) : "";
+    navigator.clipboard?.writeText(txtCode).then(() => {
+      const prev = cp.textContent; cp.textContent = T().copied;
+      setTimeout(() => { cp.textContent = prev; }, 1200);
+    }).catch(() => {});
+    return;
+  }
+  const a = e.target.closest("a"); if (!a || !article) return;
+  if (a.classList.contains("ref")) { e.preventDefault(); push({ type: "ref", key: a.dataset.ref }); }
+  else if (a.classList.contains("concept")) { e.preventDefault(); push({ type: "concept", key: a.dataset.concept }); }
+  else if (a.classList.contains("srcfile")) { e.preventDefault(); push({ type: "src", key: a.dataset.file }); }
+  else if (a.classList.contains("idea")) { e.preventDefault(); openItem(a.dataset.slug); }
+}
+
+function onDocClick(e) {
+  const dl = e.target.closest("button.dl");
+  if (dl) { downloadZip(dl); return; }
+  linkTarget(e);
+}
+
+function push(view) {
+  $("side").scrollTop = 0;
+  const top = stack.at(-1);
+  if (top.type !== view.type || top.key !== view.key) stack.push(view);
+  renderSide();
+  $("side").classList.add("open");
+}
+
+function renderSrcBox(fname, text) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  const body = lines.map((l) => `<span class="ln">${esc(l)}</span>`).join("");
+  const div = document.createElement("div");
+  div.className = "codebox";
+  div.dataset.raw = text;
+  div.innerHTML = `<div class="codebar"><span>${esc(fname)} · ${lines.length}L</span><button class="cp" type="button">${T().copy}</button></div><pre class="srcpre">${body}</pre>`;
+  return div;
+}
+
+function indexView() {
+  if (!cur.full) return `<p class="empty">${T().noIndex}</p>`;
+  const section = (title, links) => links.length ? `<h4>${title}</h4><ul>${links.join("")}</ul>` : "";
+  const sources = article.sources.map((f) => {
+    const hint = T().srcHint[f] || (f.endsWith(".py") ? "Plugin" : "");
+    return `<li><a href="#" class="srcfile" data-file="${esc(f)}">${esc(f)}${hint ? `<small>${esc(hint)}</small>` : ""}</a></li>`;
+  });
+  const concepts = article.concepts.map((c) =>
+    `<li><a href="#" class="concept" data-concept="${c.name}">${esc(c.title)}<small>${T().concept}</small></a></li>`);
+  const refs = article.refs.map((r) =>
+    `<li><a href="#" class="ref" data-ref="${r.id}">${esc(r.name)}<small>${esc(r.sub)}</small></a></li>`);
+  return `<div class="idx">${section(T().sources, sources)}${section(T().concept, concepts)}${section(T().refs, refs)}</div>`;
+}
+
+function conceptView(c) {
+  if (c.missing) return `<p class="empty">${T().missing}</p>`;
+  const used = c.usedIn.map((s) =>
+    `<li><a href="#" class="idea" data-slug="${s}">${esc(txt(bySlug.get(s)).title)}</a></li>`).join("");
+  return `<div class="cardview">${c.html}${used ? `<h2>${L().usedIn}</h2><ul>${used}</ul>` : ""}</div>`;
+}
+
+function refId(key) {
+  if (!/^eud-[a-f\d]+$/.test(key) || article.refs.some((r) => r.id === key)) return key;
+  const addr = parseInt(key.slice(4), 16);
+  const block = article.refs.find((r) => {
+    const start = parseInt(r.id.slice(4), 16);
+    return r.size && addr > start && addr < start + r.size;
+  });
+  return block?.id || key;
+}
+
+async function renderSide() {
+  // Sources, concepts and refs share a single pane and invalidation counter.
+  const req = ++sideReqId;
+  const { type, key } = stack.at(-1);
+  const id = type === "ref" ? refId(key) : key;
+  updateHash();
+  $("sBack").disabled = stack.length < 2;
+  $("doc").querySelectorAll("a.ref,a.concept").forEach((a) =>
+    a.classList.toggle("on", (type === "ref" && a.dataset.ref === id) || (type === "concept" && a.dataset.concept === id)));
+  if (type === "index") {
+    $("sTitle").textContent = T().index;
+    $("sBody").innerHTML = indexView();
+    return;
+  }
+  $("sTitle").textContent = type === "src" ? key : T().loading;
+  $("sBody").innerHTML = `<p class="empty">${T().loading}</p>`;
+  try {
+    if (type === "src") {
+      if (!article.sources.includes(key)) throw new Error(key);
+      const text = await load(`files/${cur.slug}/${encodeURIComponent(key)}`, true);
+      if (req === sideReqId) $("sBody").replaceChildren(renderSrcBox(key, text));
+      return;
+    }
+    const data = await load(`data/${type}s/${encodeURIComponent(id)}.${lang}.json`);
+    if (req !== sideReqId) return;
+    if (type === "concept") {
+      $("sTitle").textContent = data.title;
+      $("sBody").innerHTML = conceptView(data);
+    } else {
+      const address = id !== key ? " · 0x" + key.slice(4).toUpperCase() : "";
+      $("sTitle").textContent = data.name + address;
+      $("sBody").innerHTML = data.kind === "eud" ? eudView(data) : datView(data);
+    }
+  } catch (err) {
+    if (req !== sideReqId) return;
+    $("sTitle").textContent = key;
+    $("sBody").textContent = T().loadFail + err.message;
+  }
+}
+
+function list(t, xs) { return xs && xs.length ? `<h4>${t}</h4><ul>${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""; }
+
+function eudView(r) {
+  const size = r.size ? `${r.size}B${r.count > 1 ? " × " + r.count : ""}` : "";
+  const rel = r.related.length ? `<h4>${T().related}</h4><ul class="rel">${r.related.map((x) =>
+      `<li><a href="#" class="ref" data-ref="${x.id}">${esc(x.name)}</a> <small>${esc(x.note)}</small></li>`).join("")}</ul>` : "";
+  return `${r.ko ? `<p class="rko">${esc(r.ko)}</p>` : ""}
+    <p class="rmeta">${[r.address, size, r.perm].filter(Boolean).map(esc).join(" · ")}</p>
+    ${r.writeNote ? `<div class="rnote">${esc(r.writeNote)}</div>` : ""}
+    ${r.summary ? `<p>${esc(r.summary)}</p>` : ""}
+    ${list(L().behavior, r.behavior)}${list(L().caveats, r.caveats)}${list(L().uses, r.uses)}${rel}`;
+}
+
+function datView(r) {
+  return `<p class="rmeta">${esc(r.table)}.dat · ${r.index}</p>
+    ${r.does ? `<dl class="dl"><dt>${L().does}</dt><dd>${esc(r.does)}</dd><dt>${L().ends}</dt><dd>${esc(r.ends)}</dd><dt>${L().runs}</dt><dd>${esc(r.runs)}</dd></dl>` : ""}`;
+}
+
+// ZIP-BEGIN: zip files/<slug>/* in the browser (needs http(s); file:// blocks fetch)
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+async function deflateRaw(u8) {
+  if (typeof CompressionStream !== "function") return null;
+  try { return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer()); }
+  catch (e) { return null; }
+}
+async function makeZip(files) {
+  const enc = new TextEncoder(), parts = [], central = [];
+  let off = 0;
+  for (const f of files) {
+    const name = enc.encode(f.path), crc = crc32(f.data);
+    let body = await deflateRaw(f.data), method = 8;
+    if (!body || body.length >= f.data.length) { body = f.data; method = 0; }
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, method, true);
+    h.setUint16(12, 0x21, true); h.setUint32(14, crc, true); h.setUint32(18, body.length, true); h.setUint32(22, f.data.length, true);
+    h.setUint16(26, name.length, true);
+    parts.push(h.buffer, name, body);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, method, true);
+    c.setUint16(14, 0x21, true); c.setUint32(16, crc, true); c.setUint32(20, body.length, true); c.setUint32(24, f.data.length, true);
+    c.setUint16(28, name.length, true); c.setUint32(42, off, true);
+    central.push(c.buffer, name);
+    off += 30 + name.length + body.length;
+  }
+  const cdSize = central.reduce((s, b) => s + b.byteLength, 0);
+  const e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+  e.setUint32(12, cdSize, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...central, e.buffer], { type: "application/zip" });
+}
+// ZIP-END
+
+async function fetchFiles(slug, pairs) {
+  return Promise.all(pairs.map(async ([site, zpath]) => {
+    const r = await fetch("files/" + encodeURIComponent(slug) + "/" + site.split("/").map(encodeURIComponent).join("/"));
+    if (!r.ok) throw new Error(site + " " + r.status);
+    return { path: slug + "/" + zpath, data: new Uint8Array(await r.arrayBuffer()) };
+  }));
+}
+
+async function downloadZip(btn) {
+  const slug = btn.dataset.zip, label = btn.textContent;
+  const files = article.files;
+  btn.disabled = true; btn.textContent = "…";
+  try {
+    const blob = await makeZip(await fetchFiles(slug, files));
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = slug + ".zip";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (err) {
+    alert(location.protocol === "file:" ? T().fileOnly : T().zipFail + err.message);
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
+}
+
+init();
+</script>
+</body>
+</html>
