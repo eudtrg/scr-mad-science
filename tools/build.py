@@ -428,6 +428,8 @@ def main() -> None:
         if d.is_dir() and d.name not in wanted_slugs:
             shutil.rmtree(d)
 
+    outputs: dict[Path, str] = {}
+    keep_files: set[Path] = set()
     data_items = []
     raw: dict[str, dict] = {}          # slug -> lang -> markdown body (full items)
     for it in site["items"]:
@@ -435,11 +437,12 @@ def main() -> None:
         for filename in ("video.mp4", "thumb.webp"):
             src = ITEMS / slug / filename
             if filename in directory_files(src.parent):
-                copy_if_changed(src, FILES / slug / filename)
+                dst = FILES / slug / filename
+                copy_if_changed(src, dst)
+                keep_files.add(dst)
         rec = {"slug": slug, "category": cat, "full": f"{slug}.md" in directory_files(CONTENT / "ideas")}
         data_items.append(rec)
 
-    outputs: dict[Path, str] = {}
     version = ""
     out_ref: dict[str, dict] = {}
     concepts_out: dict[str, dict] = {}
@@ -528,6 +531,8 @@ def main() -> None:
         card = {k: rec[k] for k in ("slug", "category", "full")}
         catalog.append(card)
         shared = write_shared(slug, ITEMS / slug) if rec["full"] else []
+        for rel, _ in shared:
+            keep_files.add(FILES / slug / rel)
         sources = sorted(
             [zpath for _, zpath in shared if zpath.endswith((".eps", ".eds", ".py"))],
             key=lambda n: (src_order.get(n, 9), n),
@@ -545,6 +550,24 @@ def main() -> None:
                 })
 
     write_outputs(outputs)
+    keep_files.update(outputs.keys())
+    for sub in (DATA / "items", DATA / "concepts", DATA / "refs"):
+        if sub.is_dir():
+            for p in sub.iterdir():
+                if p.is_file() and p not in outputs:
+                    p.unlink()
+    for slug in wanted_slugs:
+        sdir = FILES / slug
+        if not sdir.is_dir():
+            continue
+        for p in list(sdir.rglob("*")):
+            if p.is_file() and p not in keep_files:
+                p.unlink()
+        for p in sorted((d for d in sdir.rglob("*") if d.is_dir()), reverse=True):
+            try:
+                p.rmdir()
+            except OSError:
+                pass
     data = {"site": {k: v for k, v in site.items() if k != "items"}, "items": catalog,
             "labels": {l: {k: v for k, v in LABELS[l].items() if k != "runsVal"} for l in LANGS}}
     tpl = (Path(__file__).parent / "template.html").read_text(encoding="utf-8")
