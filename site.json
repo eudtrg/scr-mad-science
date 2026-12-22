@@ -37,10 +37,6 @@
   },
   "items": [
     {
-      "slug": "air-order26-low-shadow",
-      "category": "01-render-visual"
-    },
-    {
       "slug": "charon-sprol505-projectile-fx-split",
       "category": "01-render-visual"
     },
@@ -97,10 +93,6 @@
       "category": "01-render-visual"
     },
     {
-      "slug": "optical-camo",
-      "category": "01-render-visual"
-    },
-    {
       "slug": "order118-live-ring-hpbar-morph",
       "category": "01-render-visual"
     },
@@ -110,10 +102,6 @@
     },
     {
       "slug": "order169-runtime-32layer-elevation",
-      "category": "01-render-visual"
-    },
-    {
-      "slug": "order74-ground-42px-levitation",
       "category": "01-render-visual"
     },
     {
@@ -130,6 +118,10 @@
     },
     {
       "slug": "selcircle-iscript-pulse-reticle-and-pool-guard",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "shadow-height-control",
       "category": "01-render-visual"
     },
     {
@@ -178,6 +170,10 @@
     },
     {
       "slug": "carrier-halt-range-leash-overdrive",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "chain-death-domino",
       "category": "02-combat-weapon"
     },
     {
@@ -230,6 +226,10 @@
     },
     {
       "slug": "hallucination-bullet-spell-bypass-and-invincible-purge",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "homing-shot-return",
       "category": "02-combat-weapon"
     },
     {
@@ -338,6 +338,10 @@
     },
     {
       "slug": "universal-squad-stimpack",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "useweapon-harvest",
       "category": "02-combat-weapon"
     },
     {
@@ -589,11 +593,7 @@
       "category": "03-unit-order"
     },
     {
-      "slug": "p9-p11-full-roster-spells-turrets-lurker-scarab",
-      "category": "03-unit-order"
-    },
-    {
-      "slug": "p9-p11-functional-combat-cpu",
+      "slug": "p9-p11-combat-ai",
       "category": "03-unit-order"
     },
     {
@@ -893,6 +893,10 @@
       "category": "06-engine-meta"
     },
     {
+      "slug": "aiscript-zero-loc-spawn",
+      "category": "06-engine-meta"
+    },
+    {
       "slug": "chk-forc-ff-shadow-force-zero-multi-hidden-ai",
       "category": "06-engine-meta"
     },
@@ -962,10 +966,6 @@
     },
     {
       "slug": "turn-weight-packet-recalc",
-      "category": "06-engine-meta"
-    },
-    {
-      "slug": "ums-solo-start-ownr-pve-lobby-config",
       "category": "06-engine-meta"
     }
   ]
