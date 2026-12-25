@@ -5,7 +5,7 @@
 ![Demo video](result/video.mp4)
 
 ## What the video shows
-- Scene 1: The 0-shield Zealot on the left dies to one 500-damage shell. The 1-shield Zealot on the right takes 500-damage Siege Tank shells one after another and stays at 100 health. The on-screen text is the hit count and remaining health.
+- Scene 1: The 0-shield Zealot on the left is the baseline target and dies to one 500-damage shell at the stock 1× multiplier. The 1-shield Zealot on the right takes three 500-damage Siege Tank shells in a row at a 0 multiplier and stays at 100 health. The on-screen text shows the multiplier, shields, hit count and remaining health.
 - Scene 2: A 10-damage Marine fires. The Zealot on the left, which still has shields, loses no health; the 0-shield Zealot on the right loses 180 per shot and dies in three.
 
 ## Concepts
