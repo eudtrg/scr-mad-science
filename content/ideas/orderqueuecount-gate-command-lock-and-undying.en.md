@@ -62,6 +62,6 @@ For round cleanup, walk from [First Unit Pointer](ref:eud-628430) along [Next Un
 
 ## Caveats
 - **Use a lock value of 16 or more; `20` is recommended.** If the unit already has up to 8 Shift-queued orders, the count drops as they are popped and must still stay at `8` or more.
-- **Always unlock before killing or removing.** Calling `KillUnit` or `RemoveUnit` while the value is `8` or more rejects the death order, and instead of dying normally the unit is left hidden as a ghost. Write `0` right before.
+- **Always unlock before killing or removing.** While the value is `8` or more, calling `KillUnit` rejects the death order and leaves the unit alive and visible, and calling `RemoveUnit` leaves the unit hidden as a ghost. Write `0` right before.
 - **Do not use `HP > 0` to check whether a unit exists.** A zero-HP undying unit has [HP](ref:cunit-08) `0` and would be judged dead. Check that [Main Order ID](ref:cunit-4d) and [Sprite](ref:cunit-0c) are both nonzero instead.
 - **Change only the count.** Do not read or write the actual queue ([Order Queue Head](ref:cunit-74)), [AI Data](ref:cunit-134), or the sprite's [Elevation Level](ref:csprite-0d) and [Draw Flags](ref:csprite-0e).

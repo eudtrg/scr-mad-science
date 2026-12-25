@@ -25,7 +25,7 @@
 → 개념 카드: [요구 조건 표](../../concepts/unit-reqs.md)
 
 메딕 대기([Idle (Medic)](ref:dat-orders-175)), 치료([Use Ability (Heal)](ref:dat-orders-176)), 힐 무브([Move (Medic)](ref:dat-orders-177)), 고정 치료([Hold Position&Heal (Medic)](ref:dat-orders-178))와 치료 본체에는 시전자가 메딕인지 보는 분기가 없다. 시전자를 거르는 곳은 힐링(기술 `34`)의 사용 조건 검사 하나다.
-- 플레이어 p의 힐링 연구는 전역 [BW Technologies Researched (24-43)](ref:game-10050) 표 안의 고정 칸 `0x58F140 + p*20 + 10`에 `1`을 쓴다.
+- 힐링(기술 `34`)은 연구 여부를 보지 않는다. 플레이어의 기술 사용 가능 칸만 켜져 있으면 된다.
 - 힐링의 사용 조건은 [Techdata.dat - Dat Requirement Offset](ref:eud-6562f8)이 가리키는 [Tech Use Req Data](ref:eud-514a48) 위치에 있다. 원판은 `0xFF02 0x0022`(현재 유닛이 메딕)다.
 - 이 두 칸을 `0xFF21`(브루드워면 통과), `0xFFFF`(끝)로 바꾸면 모든 유닛이 검사를 통과한다.
 - 시작 위치 표는 게임을 불러올 때 `0xFFFF`로 비어 있다가 첫 조건 검사 때 채워진다. 그래서 먼저 고스트 같은 힐러 하나에 메딕 대기 오더를 걸어 표를 채우게 하고, 값이 들어온 것을 본 뒤에 덮어쓴다.
@@ -63,7 +63,7 @@ function setHealerOrder(u, ord) {
 ### ③ 생체 비트 — 기계·프로토스 유닛을 치료 대상으로
 → 개념 카드: [유닛 상태와 특성 플래그](../../concepts/unit-flags.md)
 
-치료 대상 판정은 다음만 본다: 건물이 아님, 공중이 아님([Status Flags](ref:cunit-dc)의 `0x04`), 자기 자신이 아님, 양쪽 소유자가 P1~P8, 동맹, 체력이 최대보다 낮음, 그리고 [Units.dat - Advanced Flags](ref:eud-664080)의 생체 비트 `0x10000`.
+치료 대상 판정은 다음을 본다: 건물이 아님, 공중이 아님([Status Flags](ref:cunit-dc)의 `0x04`), 자기 자신이 아님, 양쪽 소유자가 P1~P8, 동맹, 체력이 최대보다 낮음, 환상이 아님, 락다운·스테이시스·마엘스트롬이나 행동 불가 비트 `0x400`에 걸리지 않음, 그리고 [Units.dat - Advanced Flags](ref:eud-664080)의 생체 비트 `0x10000`.
 - 치료할 기계·프로토스 지상 유닛 종류에 `0x10000`을 켜면 메딕과 똑같은 속도로 체력이 찬다.
 - 체력이 오르면서 테란 기계 유닛의 불과 연기도 저절로 꺼진다.
 

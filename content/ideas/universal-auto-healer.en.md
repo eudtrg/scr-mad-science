@@ -25,7 +25,7 @@
 → Concept card: [Requirement table](../../concepts/unit-reqs.md)
 
 Medic idle ([Idle (Medic)](ref:dat-orders-175)), heal ([Use Ability (Heal)](ref:dat-orders-176)), heal-move ([Move (Medic)](ref:dat-orders-177)), hold-heal ([Hold Position&Heal (Medic)](ref:dat-orders-178)) and the healing core have no branch that checks whether the caster is a Medic. The only caster filter is the use requirement check for Healing (tech `34`).
-- Player p's Healing research is set by writing `1` to the fixed cell `0x58F140 + p*20 + 10` inside the global [BW Technologies Researched (24-43)](ref:game-10050) table.
+- Healing (tech `34`) does not check whether it is researched. Only the player's tech availability cell needs to be on.
 - Healing's use requirement sits in [Tech Use Req Data](ref:eud-514a48) at the position given by [Techdata.dat - Dat Requirement Offset](ref:eud-6562f8). The stock value is `0xFF02 0x0022` (current unit is a Medic).
 - Changing those two cells to `0xFF21` (pass if Brood War) and `0xFFFF` (end) lets every unit pass the check.
 - The start position table is empty (`0xFFFF`) when the game loads and is filled on the first requirement check. So first give one healer, such as a Ghost, the Medic idle order to fill the table, and overwrite only after a value appears.
@@ -63,7 +63,7 @@ function setHealerOrder(u, ord) {
 ### ③ Organic bit — makes mechanical and Protoss units heal targets
 → Concept card: [Unit status and advanced flags](../../concepts/unit-flags.md)
 
-The heal target check looks only at these: not a building, not in the air (`0x04` in [Status Flags](ref:cunit-dc)), not the healer itself, both owners in P1–P8, allied, health below maximum, and the organic bit `0x10000` in [Units.dat - Advanced Flags](ref:eud-664080).
+The heal target check looks at these: not a building, not in the air (`0x04` in [Status Flags](ref:cunit-dc)), not the healer itself, both owners in P1–P8, allied, health below maximum, not a hallucination, not under Lockdown, Stasis, Maelstrom or the disabled bit `0x400`, and the organic bit `0x10000` in [Units.dat - Advanced Flags](ref:eud-664080).
 - Setting `0x10000` on the mechanical and Protoss ground types to heal makes their health fill at exactly the Medic's rate.
 - As health rises, the fire and smoke on Terran mechanical units go out on their own.
 
