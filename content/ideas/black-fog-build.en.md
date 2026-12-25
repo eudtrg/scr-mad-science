@@ -16,7 +16,7 @@ One SCV stands next to black fog that has not been explored yet.
  ① One slot-type byte  ── Player Type 2 (Human) → 7 (Neutral)
         │
         ▼ building placement preview and construction check
- ② Fog check skipped   ── all four fog checks first ask "is this a human slot?"
+ ② Fog check skipped   ── all five fog checks first ask "is this a human slot?"
         │                  if not, they zero the explored/visible conditions or skip the check entirely
         ▼
  ③ Why only 7 is safe  ── triggers keep running, and the player does not turn into computer AI or a rescuable
@@ -44,8 +44,8 @@ function enableBlackFogBuild(playerId) {
 ```
 
 ### ② Fog check skipped — only human slots are checked
-The placement preview and the construction check call four fog checks: the normal tile grid, unit collision and current vision, the unexplored check for gas geysers, and Zerg creep buildings.
-- All four first check whether the slot type is `2` (Human).
+The placement preview and the construction check call five fog checks: the normal tile grid, unit collision and current vision, the unexplored check for gas geysers, Zerg creep buildings, and Nydus Canal exit placement.
+- All five first check whether the slot type is `2` (Human).
 - If it is not, they set the explored mask (`1 << (p + 8)`) and current-vision mask (`1 << p`) to `0`, or skip the unexplored-tile loop entirely. So the spot turns green even on black fog and the build order is accepted.
 
 ### ③ Why only 7 is safe — triggers and manual control keep running
