@@ -61,7 +61,7 @@ The synergy card's six buttons are move, stop, attack, hold (2-or-more condition
 ### ③ Tech requirement table — Marine/Medic checks and start offsets
 → Concept card: [Requirement table](../../concepts/unit-reqs.md)
 - Lay out three entries near the end of [Tech Use Req Data](ref:eud-514a48) (`0x22C` bytes from the table start). Tech 23 has no conditions and is always true, tech 21 is "current unit is Marine" (`0xFF02 0`), tech 22 is "current unit is Medic" (`0xFF02 34`), followed by an end `0xFFFF`.
-- Fill all 44 entries of [Techdata.dat - Dat Requirement Offset](ref:eud-6562f8) with no `0xFFFF` left (tech 21 `281`, 22 `285`, 23 `279`, 24 `143`, the rest at stock positions). When the queried tech's start offset is `0xFFFF`, the tech requirement check rescans the table and overwrites the offsets. Prefilling blocks both the overwrite at initial load and the mismatch in multiplayer when windows hover the button at different times.
+- Fill all 44 entries of [Techdata.dat - Dat Requirement Offset](ref:eud-6562f8) with no `0xFFFF` left (tech 21 `281`, 22 `285`, 23 `279`, 24 `143`, the rest at stock positions). When the queried tech's start offset is `0xFFFF`, the tech requirement check rescans the table and overwrites the offsets. Prefilling blocks both the overwrite when a tech is first checked and the mismatch in multiplayer when windows hover the button at different times.
 - Turn on the per-player tech tables: Stim Pack (0) and check techs 21, 22, 23 in [SC Technologies Available (0-23)](ref:game-dd34), Stim Pack in [SC Technologies Researched (0-23)](ref:game-de54), and Restoration (tech 24) in [BW Technologies Available (24-43)](ref:game-ff60) and [BW Technologies Researched (24-43)](ref:game-10050), all set to `1`.
 
 ```eps
@@ -84,5 +84,4 @@ The Restoration button finds a Medic with enough energy among the 12 selection s
 - **Run setup and linking in every window on the same frame.** The s_button rows, button array, tech requirement table, tech start offsets and the hub's Advanced Flags are shared by every unit of that type and every player; the four tech tables are synced per-player values. [Current Button Set](ref:eud-68c14c) is this window's UI value, so never mix what you read from it into synced branches. → Concept card: [Local branches and multiplayer sync](../../concepts/local-vs-sync.md)
 - **Without the hub in the selection it falls back to the default mixed card.** Selecting only the Medic and the Marine shows the `0xF4` card.
 - **Give the hub its own button array.** Stock Marine and Firebat share one array, and editing it changes the members' solo cards too.
-- **Write the requirement tables on the 2nd tick.** The engine overwrites them with initial values on frames 0–1.
 - **Restoration casts on any non-building ally, even at full health.** Stim Pack uses `[T]` and Restoration `[R]`, so they do not clash with the demo keys `[J]`, `[K]` and `[L]`.
