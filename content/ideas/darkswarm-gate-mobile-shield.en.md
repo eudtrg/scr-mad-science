@@ -68,8 +68,8 @@ function patrolSwarm(u, dstX, dstY) {
 
 Write the turning point to [Order Target X](ref:cunit-58) and [Y](ref:cunit-5a), write `0` to [Order Target Unit](ref:cunit-5c), [Main Order State](ref:cunit-4e), [Main Order Timer](ref:cunit-54) and [Order Queue Timer](ref:cunit-85), and set [Main Order ID](ref:cunit-4d) to `152`.
 
-### The shield cannot be enlarged
-The Dark Swarm search clips its window to the largest unit size computed at map load (160×160 pixels). Unlike the Disruption Web, making [Units.dat - Unit Dimensions](ref:eud-6617c8) larger than 160×160 does not widen the covered area. Only shrinking it works.
+### The shield can be widened up to 256 pixels
+The Dark Swarm search clips its window to 256×160 pixels, the largest width and height computed at map load. Changing [Units.dat - Unit Dimensions](ref:eud-6617c8) before creating the cloud widens it up to 256 pixels horizontally (1.6×), while height still stops at 160 pixels. Unlike the Disruption Web, going beyond that does not widen the shield and instead shifts the covered area toward the lower right of the box.
 
 ## Caveats
 - **The changed tables apply to every player's Dark Swarm.** P12 Dark Swarms cast by stock Defilers also become airborne and destructible. On top of that, the engine raises and lowers the switch cell every time a P12 cloud appears or disappears. Use it on maps without Defilers, or keep the invincible bit `0x04000000` in [Status Flags](ref:cunit-dc) on P12 clouds.

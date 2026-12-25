@@ -68,8 +68,8 @@ function patrolSwarm(u, dstX, dstY) {
 
 [Order Target X](ref:cunit-58)·[Y](ref:cunit-5a)에 반환점을, [Order Target Unit](ref:cunit-5c)·[Main Order State](ref:cunit-4e)·[Main Order Timer](ref:cunit-54)·[Order Queue Timer](ref:cunit-85)에 `0`을 쓰고 [Main Order ID](ref:cunit-4d)를 `152`로 바꾼다.
 
-### 방어막 크기는 늘릴 수 없다
-다크 스웜 탐색은 맵 로드 때 계산한 최대 유닛 크기(160×160픽셀)로 탐색 창을 자른다. 디스럽션 웹과 달리 [Units.dat - Unit Dimensions](ref:eud-6617c8)를 160×160보다 키워도 덮는 범위는 넓어지지 않는다. 줄이는 것만 먹힌다.
+### 방어막 크기는 가로 256픽셀까지 늘릴 수 있다
+다크 스웜 탐색은 맵 로드 때 구한 최대 폭과 높이인 256×160픽셀로 탐색 창을 자른다. 구름을 만들기 전에 [Units.dat - Unit Dimensions](ref:eud-6617c8)를 바꾸면 가로는 256픽셀(1.6배)까지 넓어지고, 세로는 160픽셀에서 막힌다. 디스럽션 웹과 달리 그보다 더 키우면 넓어지지 않고 덮는 범위가 상자의 오른쪽 아래로 밀린다.
 
 ## 주의 사항
 - **바꾼 표는 모든 플레이어의 다크 스웜에 적용된다.** 원판 디파일러가 거는 P12 다크 스웜도 함께 공중·파괴 가능으로 바뀐다. 게다가 P12 구름이 생기고 사라질 때마다 엔진이 스위치 칸을 올리고 내린다. 디파일러를 쓰지 않는 맵에서 쓰거나, P12 구름에는 [Status Flags](ref:cunit-dc)의 무적 비트 `0x04000000`을 따로 켜 둔다.

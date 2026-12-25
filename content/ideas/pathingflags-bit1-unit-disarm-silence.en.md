@@ -5,7 +5,7 @@
 ![Demo video](result/video.mp4)
 
 ## What the video shows
-- `[J]` A High Templar, a Battlecruiser, a Photon Cannon and a Siege Tank try to attack, cast Psionic Storm and fire the Yamato Gun at enemies, but nothing comes out and no energy is spent. Meanwhile all four move back and forth freely.
+- `[J]` A High Templar, a Battlecruiser, a Photon Cannon and a Siege Tank try to attack, cast Psionic Storm and fire the Yamato Gun at enemies, but nothing comes out and no energy is spent. The Photon Cannon stays in place while the other three move back and forth freely.
 - `[K]` Twelve Marines pass through a narrow Pylon choke without jittering and fire not a single shot at the enemy Archons right next to them.
 - `[L]` Clearing the bit brings back the Photon Cannon, the Siege Tank turret, the Yamato Gun, Psionic Storm and Marine fire all at once.
 
@@ -26,9 +26,10 @@
 ### ① Two firing gates — one bit stops attacks and spells
 → Concept card: [Current order](../../concepts/current-order.md)
 
-The engine's "can this unit attack now" check returns 0 when bit 1 (`0x02`) of [Pathing Flags](ref:cunit-105) is set. Exactly two places call that check.
+The "can this unit attack now" check returns 0 when bit 1 (`0x02`) of [Pathing Flags](ref:cunit-105) is set. Two paths go through that check.
 - Basic attack firing: [Attack Unit (Normal)](ref:dat-orders-10), [Attack In Range](ref:dat-orders-11), the interceptor's [Move&Attack (Interceptor)](ref:dat-orders-64) and the turret's [Attack (Subunit)](ref:dat-orders-22).
 - Shared spell firing, for 16 spells: Yamato Gun, Lockdown, Dark Swarm, Parasite, Broodlings, EMP, Psionic Storm, Irradiate, Plague, Consume, Ensnare, Stasis, Restoration, Disruption Web, Optical Flare and Maelstrom.
+- Units on Hold Position (except turreted Siege Tanks and Goliaths) and automatic attacks from Photon Cannons, Sunken Colonies, Missile Turrets and Bunkers still fire with this bit set. In the demo, the Photon Cannon is blocked because a trigger gives it the [Attack In Range](ref:dat-orders-11) order. Units on Hold Position are blocked by switching their order to `2` (guard).
 
 When the check returns 0, only the shot returns early. The order in [Main Order ID](ref:cunit-4d) is not cancelled, and neither the energy cost nor the cast-time movement lock happens. So the unit just walks around after an attack or cast command, and move, kite and retreat commands work as usual. No global table is touched, so other units of the same type are unaffected.
 

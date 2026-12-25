@@ -19,7 +19,7 @@ A one-tile-wide space chasm runs vertically through the middle, with a Valkyrie 
  ② Lay over the chasm, hover  ── terrain check off · mine becomes a cloaked flyer · Guard instead of burrowing
         │  when an enemy air unit enters seek range
         ▼
- ③ Ram and detonate           ── attack order = Infested Terran charge → fires cast weapon W6 within 64 pixels
+ ③ Ram and detonate           ── attack order = Infested Terran charge → fires cast weapon W6 after closing in
                                  changing only W6's effect gives a different spell warhead
 ```
 
@@ -54,12 +54,12 @@ function loadSkyMineMagazine(u, count) {
 The check that keeps cloaked units from auto-attacking only looks at Ghost-type units. So a permanently cloaked mine still acquires enemy air units by itself as long as it has an air weapon and a seek range.
 - **Acquire**: set the mine's [Units.dat - Air Weapon](ref:eud-6616e0) to `6` (the Spider Mines weapon), [Units.dat - Seek Range](ref:eud-662db8) and [Units.dat - Sight Range](ref:eud-663238) to `6` tiles, and widen weapon 6's [Weapons.dat - Target Flags](ref:eud-657998) to `3` (air and ground).
 - **Charge**: set the mine's [Units.dat - Attack Unit Order](ref:eud-663320) to `134` ([Attack Unit (Infested Terran)](ref:dat-orders-134)). This field alone is enough for the mine to seek out and charge enemies on its own. To let a player order the mine to attack directly, replace the Infested Terran (`0x0032`) cell with the Spider Mine (`0x000D`) in the order 134 entry of [Order Req Data](ref:eud-514cf8). The mine charges at its own flight speed (16 pixels/frame).
-- **Detonate**: once the target is within 64 pixels, the detonation animation fires the current order's cast weapon. Set order 134's [Orders.dat - Targeting](ref:eud-665880) to `6`, and set [Weapons.dat - Splash Outer Radius](ref:eud-657780) of weapon 54 (Infested Terran suicide), which the charge reads as its trigger range, to `64`.
+- **Detonate**: once the mine closes in on the target (within a 4-pixel gap), the detonation animation fires the current order's cast weapon. Set order 134's [Orders.dat - Targeting](ref:eud-665880) to `6`. Leave [Weapons.dat - Splash Outer Radius](ref:eud-657780) of weapon 54 (Infested Terran suicide) at its stock value `60`.
 - **Warhead**: changing only weapon 6's [Weapons.dat - Effect](ref:eud-6566f8) makes the same mine detonate differently: `12` Stasis, `8` EMP, `10` Ensnare, `22` Maelstrom, `3` enemy splash. It can be changed at any time during the game.
 
 ## Caveats
 - **The changed tables are shared by every player.** All fields for the Spider Mine, weapon 6 and orders 132/134 are global, so mines laid by Vultures also become cloaked air mines and detonate with the same warhead. The Hero Vulture (Jim Raynor) drops out of the mine button requirement.
-- **If the order 134 entry is changed, Infested Terrans can no longer be ordered to charge directly.** Weapon 54's outer splash radius also becomes 64 pixels.
+- **If the order 134 entry is changed, Infested Terrans can no longer be ordered to charge directly.**
 - **Use only the five chosen warheads.** `19`, `20`, `23` and `25` or above crash the game the moment the mine detonates, so `setSkyMineWarhead()` rejects them. Enemy splash (`3`) is explosive 125 damage, so small units (Mutalisk) take half and large units (Wraith) go down in one hit. Maelstrom only affects biological units.
 - **Finish the type swap for reading or writing the magazine inside one trigger.** `loadSkyMineMagazine()` returns `0` for anything that is not a Valkyrie.
 - Mines vanish the moment they detonate. Being permanently cloaked, they cannot be seen or attacked without a detector.

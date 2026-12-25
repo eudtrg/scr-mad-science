@@ -53,7 +53,7 @@ bwrite(WEP_ATK_ANGLE + w, 8);                          // face the target before
   - `12` (Stasis Field): lands at the target coordinate. The moment it bursts behind, the area around the front target freezes, while units at the burst spot behind do not. Other units around the front target freeze too. Check it with a non-zero [Stasis Timer](ref:cunit-119).
   - `15` (Yamato Gun): goes straight into the target unit. With D = 0 it bursts at the shooter's feet at once, and the damage lands on the front target however far away it is, making a snipe.
 - Set damage with [Weapons.dat - Damage Amount](ref:eud-656eb0) (the video uses `120` for the backblast, `0` for Stasis and `140` for the snipe).
-- The recheck happens only if the target is alive at the moment of bursting. If the target dies or disappears mid-flight, the reference point for remote effects like Stasis stays at the bullet's spot behind the shooter.
+- The recheck happens only if the target is alive at the moment of bursting. If the target dies or disappears mid-flight, remote effects like Stasis land at the target's last position.
 
 ### ③ Launch rules — one frame before departure, and the firing angle
 → Concept card: [Flingy](../../concepts/flingy.md)
