@@ -1,6 +1,6 @@
 # 스캐럽을 연사하는 캐리어
 
-> 캐리어 격납고에 인터셉터 40기나 리버의 유도 스캐럽 30기를 싣는다. 스캐럽을 실은 캐리어는 7프레임마다 지상 목표에 스캐럽을 쏜다.
+> 캐리어 격납고에 인터셉터 40기나 리버의 유도 스캐럽 30기를 싣는다. 스캐럽을 실은 캐리어는 9프레임마다 지상 목표에 스캐럽을 쏜다.
 
 ![시연 영상](result/video.mp4)
 
@@ -50,7 +50,7 @@ function loadScarabsIntoCarrier(carrier, count, owner, loc) {
 ```
 
 ### ③ 출격 오더 바꾸기 — 꺼낸 자식이 스캐럽 공격을 한다
-캐리어의 교전 오더 [Attack Unit (Carrier)](ref:dat-orders-56)는 동시 출격 상한 없이 7프레임마다 격납고에서 하나를 꺼내, 인터셉터 종류의 [Units.dat - Attack Unit Order](ref:eud-663320) 오더를 준다.
+캐리어의 교전 오더 [Attack Unit (Carrier)](ref:dat-orders-56)는 동시 출격 상한 없이 9프레임마다 격납고에서 하나를 꺼내, 인터셉터 종류의 [Units.dat - Attack Unit Order](ref:eud-663320) 오더를 준다.
 - 인터셉터(`73`) 줄을 [Move&Attack (Interceptor)](ref:dat-orders-64)에서 [Move&Attack (Scarab)](ref:dat-orders-65)로 바꾼다. 꺼낸 스캐럽이 스캐럽 공격을 한다.
 
 ### ④ 정리 — 섞여 있어도 깨끗이 치운다
@@ -61,5 +61,5 @@ function loadScarabsIntoCarrier(carrier, count, owner, loc) {
 
 ## 주의 사항
 - **[Unit Reqs data](ref:eud-514178)와 [Units.dat - Attack Unit Order](ref:eud-663320)는 맵 전체에 적용된다.** 인터셉터 줄이 스캐럽 공격인 동안 일반 인터셉터 캐리어가 교전하면, 인터셉터에 없는 애니메이션이 불려 맵에 바위(고인돌)가 영구로 생긴다. 일반 캐리어는 인터셉터를 모두 거둔 뒤 500픽셀 밖에 두고, 다시 교전하기 전에 인터셉터 줄을 [Move&Attack (Interceptor)](ref:dat-orders-64)로 되돌린다.
-- **평지 위에서 싸운다.** 스캐럽은 지상 길찾기를 써서 막힌 곳에서는 일찍 터진다.
+- **발사 뒤 90프레임 안에 닿아야 터진다.** 캐리어가 쏜 스캐럽은 공중으로 움직여 유닛과 지형에 막히지 않고 표적으로 곧게 간다. 90프레임 안에 닿지 못하면 피해 없이 사라진다.
 - **격납고의 자식도 유닛 칸을 하나씩 쓴다.** 맵 전체 유닛 1700칸 안에서 센다.
