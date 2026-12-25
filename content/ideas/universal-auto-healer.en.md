@@ -11,7 +11,7 @@
 
 ## Concepts
 ```
- ① Unlock the tech use check ── change the Healing use requirement's two cells to "pass if Brood War unit"
+ ① Unlock the tech use check ── change the Healing use requirement's first cell to 0xFFFF (end) so any unit passes
         │                       Medic orders 175–178 have no other place that checks whether the caster is a Medic
         ▼
  ② Prepare the healer        ── give the energy bit, energy and return order; issue auto (175), heal-move (177) or hold (178)
@@ -27,7 +27,7 @@
 Medic idle ([Idle (Medic)](ref:dat-orders-175)), heal ([Use Ability (Heal)](ref:dat-orders-176)), heal-move ([Move (Medic)](ref:dat-orders-177)), hold-heal ([Hold Position&Heal (Medic)](ref:dat-orders-178)) and the healing core have no branch that checks whether the caster is a Medic. The only caster filter is the use requirement check for Healing (tech `34`).
 - Healing (tech `34`) does not check whether it is researched. Only the player's tech availability cell needs to be on.
 - Healing's use requirement sits in [Tech Use Req Data](ref:eud-514a48) at the position given by [Techdata.dat - Dat Requirement Offset](ref:eud-6562f8). The stock value is `0xFF02 0x0022` (current unit is a Medic).
-- Changing those two cells to `0xFF21` (pass if Brood War) and `0xFFFF` (end) lets every unit pass the check.
+- Changing just the first cell to `0xFFFF` (end) lets every unit pass the check.
 - The start position table is empty (`0xFFFF`) when the game loads and is filled on the first requirement check. So first give one healer, such as a Ghost, the Medic idle order to fill the table, and overwrite only after a value appears.
 
 ```eps
@@ -35,8 +35,7 @@ function pollUnlockTech34(triggerHealer) {
     if (reqPatched != 0) return 1;
     const off = wread(0x6562F8 + 34 * 2);        // Techdata.dat Dat Requirement Offset: Healing
     if (off != 0xFFFF && off != 0) {             // only once the first check filled it
-        wwrite(0x514A48 + off * 2, 0xFF21);       // Tech Use Req Data: pass if Brood War
-        wwrite(0x514A48 + (off + 1) * 2, 0xFFFF); // end
+        wwrite(0x514A48 + off * 2, 0xFFFF);       // Tech Use Req Data: end (every unit passes)
         reqPatched = 1;
         setHealerOrder(triggerHealer, 175);       // restart the healer
         return 1;

@@ -47,12 +47,12 @@ function launchFormationWave1(player, bossUid, escortUid, escortCnt, x, y) {
 → Concept card: [Flingy](../../concepts/flingy.md)
 
 When military units join an attack region, the engine reads every member's [Flingy Top Speed](ref:cunit-34) and picks the slowest ground unit as the region's flagship.
-- During the advance order [Move (Harass)](ref:dat-orders-158), every 15 frames, an escort that is not the flagship and meets all of the conditions below has its movement target [Target Unit](ref:cunit-14) switched to the flagship and turns back toward it.
+- During the advance order [Move (Harass)](ref:dat-orders-158), every 18 frames, an escort that is not the flagship and meets all of the conditions below has its movement target [Target Unit](ref:cunit-14) switched to the flagship and turns back toward it.
   - The boss's region is open ground (60 tiles or more).
   - It is more than 128 pixels from the boss.
   - It is more than 384 pixels from the center of the target region.
 - In the demo the Archon is stock `1280` and the Vultures `1707`. Dropping the Archon to `420` right after the advance starts keeps the Vultures waiting for it.
-- Raising the boss above the escorts (`1800` in the demo) lets the boss charge ahead and releases the tether. The value can be changed at any time during the game.
+- Raising the boss above the escorts during the advance (`1800` in the demo) lets the boss lead while staying the flagship. The boss stops to wait when an escort is 256–384 pixels away. The value can be changed at any time during the game.
 
 ### ③ Detector auto-escort — one idle order makes it follow the formation
 → Concept card: [Current order](../../concepts/current-order.md)

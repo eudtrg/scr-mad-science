@@ -44,7 +44,7 @@
 [Status Flags](ref:cunit-dc)에 `0x1000`(이 오더를 끊지 못하게)을 켜고 `0x2000`을 꺼서 공격 중에도 1틱에 끝나게 한다. 그다음 [Main Order State](ref:cunit-4e) `2`, [Order Signal](ref:cunit-4f)에 `4`, [Order Queue Timer](ref:cunit-85) `0`을 쓰고 [Main Order ID](ref:cunit-4d)에 `118`([Unburrow](ref:dat-orders-118))을 쓴다.
 - 상태 2로 바로 들어가면 상태 0의 일(언버로우 애니메이션 26, 고도, 충돌, 소리)을 통째로 건너뛴다.
 - 주 이미지·애니메이션, [Unit Type](ref:cunit-64), 공중 여부는 건드리지 않고 [Sprite ID](ref:csprite-08)와 SD·HD 선택원·체력바·점선 고리만 새 스프라이트 기준으로 바로 다시 만든다. 체력바 폭은 생성 때 보정되어 설정값보다 1~2픽셀 좁게 나온다.
-- 다음 프레임 상태 3에서 기본 대기 오더로(그 1틱 사이 사용자가 내린 명령이 있으면 그 명령으로) 돌아간다. 경로가 초기화되며 0이 된 [Movement State](ref:cunit-97)도 다음 틱에 지상·공중·건물·방어 포탑에 맞게 저절로 돌아온다.
+- 상태 3에서도 [Order Queue Timer](ref:cunit-85)를 `0`으로 써야 다음 프레임에 기본 대기 오더로(그 1틱 사이 사용자가 내린 명령이 있으면 그 명령으로) 돌아가고, 안 쓰면 9프레임 뒤에 돌아간다. 경로가 초기화되며 0이 된 [Movement State](ref:cunit-97)도 다음 틱에 지상·공중·건물·방어 포탑에 맞게 저절로 돌아온다.
 - 애니메이션을 바꾸지 않으므로 바위(고인돌)가 생기지 않는다. 한 번 기록된 Sprite ID는 flingy를 되돌린 뒤에도 이동·공격·선택 해제 후 재선택까지 계속 남는다.
 
 ```eps
@@ -63,7 +63,7 @@ function morphRing(u, targetSprite) {
 
 ### ④ 원복과 보정 — 150프레임 재분배를 넘긴다
 엔진은 150프레임마다 모든 유닛의 [Order Queue Timer](ref:cunit-85)를 `0`~`7`로 다시 나눈다.
-- 매 프레임 오더가 아직 `118`·상태 `2`로 남아 있으면 Order Queue Timer를 다시 `0`으로 맞춘다.
+- 매 프레임 오더가 아직 `118`이고 상태가 `2`나 `3`이면 Order Queue Timer를 `0`으로 맞춘다.
 - 상태 `3`으로 넘어갔거나 도중에 죽은 것을 확인하면 참조 수를 줄이고, 0이 되면 [Flingy.dat - Sprite](ref:eud-6ca318)를 원래 값으로 되돌린다.
 
 ## 주의 사항

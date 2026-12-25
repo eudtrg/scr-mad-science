@@ -44,7 +44,7 @@ State 2 of the Unburrow order follows [Units.dat - Graphics (Flingy ID)](ref:eud
 Turn on `0x1000` (this order cannot be interrupted) in [Status Flags](ref:cunit-dc) and clear `0x2000` so it finishes in one tick even mid-attack. Then write [Main Order State](ref:cunit-4e) `2`, `4` into [Order Signal](ref:cunit-4f), [Order Queue Timer](ref:cunit-85) `0`, and `118` ([Unburrow](ref:dat-orders-118)) into [Main Order ID](ref:cunit-4d).
 - Entering state 2 directly skips everything state 0 does (Unburrow animation 26, elevation, collision, sound).
 - It leaves the main image, animation, [Unit Type](ref:cunit-64) and air status alone and immediately rebuilds only [Sprite ID](ref:csprite-08) and the SD/HD selection circle, HP bar and dashed ring from the new sprite. The bar width is adjusted at creation and comes out 1-2 pixels narrower than the configured value.
-- On the next frame, state 3 returns the unit to its default idle order (or to a user command given during that tick). [Movement State](ref:cunit-97), zeroed by the path reset, restores itself on the next tick to match ground, air, building or defensive turret.
+- Writing `0` to [Order Queue Timer](ref:cunit-85) in state 3 too returns the unit to its default idle order (or to a user command given during that tick) on the next frame; otherwise it returns 9 frames later. [Movement State](ref:cunit-97), zeroed by the path reset, restores itself on the next tick to match ground, air, building or defensive turret.
 - No animation change is called, so no rock appears. Once written, the Sprite ID stays after the flingy is restored, through moving, attacking and deselecting and reselecting.
 
 ```eps
@@ -63,7 +63,7 @@ function morphRing(u, targetSprite) {
 
 ### ④ Restore and correct — getting past the 150-frame reshuffle
 Every 150 frames the engine redistributes every unit's [Order Queue Timer](ref:cunit-85) over `0`-`7`.
-- Every frame, if the order is still `118` in state `2`, set Order Queue Timer back to `0`.
+- Every frame, if the order is still `118` in state `2` or `3`, set Order Queue Timer to `0`.
 - Once it has moved to state `3`, or died along the way, lower the reference count and restore [Flingy.dat - Sprite](ref:eud-6ca318) when it reaches 0.
 
 ## Caveats

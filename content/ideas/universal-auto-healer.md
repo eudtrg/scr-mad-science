@@ -11,7 +11,7 @@
 
 ## 개념
 ```
- ① 기술 사용 조건 풀기 ── 힐링 사용 조건 두 칸을 "브루드워 유닛이면 통과"로 바꾼다
+ ① 기술 사용 조건 풀기 ── 힐링 사용 조건 첫 칸을 0xFFFF(끝)로 바꿔 모든 유닛이 통과하게 한다
         │                  메딕 오더 175~178에는 시전자가 메딕인지 보는 곳이 따로 없다
         ▼
  ② 힐러 준비          ── 에너지 비트·에너지·복귀 오더를 주고 자동(175)·힐 무브(177)·고정(178)을 건다
@@ -27,7 +27,7 @@
 메딕 대기([Idle (Medic)](ref:dat-orders-175)), 치료([Use Ability (Heal)](ref:dat-orders-176)), 힐 무브([Move (Medic)](ref:dat-orders-177)), 고정 치료([Hold Position&Heal (Medic)](ref:dat-orders-178))와 치료 본체에는 시전자가 메딕인지 보는 분기가 없다. 시전자를 거르는 곳은 힐링(기술 `34`)의 사용 조건 검사 하나다.
 - 힐링(기술 `34`)은 연구 여부를 보지 않는다. 플레이어의 기술 사용 가능 칸만 켜져 있으면 된다.
 - 힐링의 사용 조건은 [Techdata.dat - Dat Requirement Offset](ref:eud-6562f8)이 가리키는 [Tech Use Req Data](ref:eud-514a48) 위치에 있다. 원판은 `0xFF02 0x0022`(현재 유닛이 메딕)다.
-- 이 두 칸을 `0xFF21`(브루드워면 통과), `0xFFFF`(끝)로 바꾸면 모든 유닛이 검사를 통과한다.
+- 첫 칸 하나만 `0xFFFF`(끝)로 바꾸면 모든 유닛이 검사를 통과한다.
 - 시작 위치 표는 게임을 불러올 때 `0xFFFF`로 비어 있다가 첫 조건 검사 때 채워진다. 그래서 먼저 고스트 같은 힐러 하나에 메딕 대기 오더를 걸어 표를 채우게 하고, 값이 들어온 것을 본 뒤에 덮어쓴다.
 
 ```eps
@@ -35,8 +35,7 @@ function pollUnlockTech34(triggerHealer) {
     if (reqPatched != 0) return 1;
     const off = wread(0x6562F8 + 34 * 2);        // Techdata.dat Dat Requirement Offset: 힐링
     if (off != 0xFFFF && off != 0) {             // 첫 검사로 채워졌을 때만
-        wwrite(0x514A48 + off * 2, 0xFF21);       // Tech Use Req Data: 브루드워면 통과
-        wwrite(0x514A48 + (off + 1) * 2, 0xFFFF); // 끝
+        wwrite(0x514A48 + off * 2, 0xFFFF);       // Tech Use Req Data: 끝 (모든 유닛 통과)
         reqPatched = 1;
         setHealerOrder(triggerHealer, 175);       // 힐러 다시 출발
         return 1;

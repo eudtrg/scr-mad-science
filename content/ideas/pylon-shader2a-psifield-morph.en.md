@@ -25,7 +25,7 @@ A stock Pylon sits at the top. Below it, a Zealot (left), a High Templar (middle
 
 ### ① Four drawing-function bytes — one 4-byte write sets all four quadrants
 The Pylon power field is made of four images (quadrants), `584`-`587`, and their four [Images.dat - Drawing Function](ref:eud-669e28) cells sit side by side at the 4-byte aligned address `0x66A070`.
-- Write the same mode value, within the valid range (`0`-`17`), to all four bytes at once. Five values are used: `0x11111111` (17), `0x06060606` (6), `0x09090909` (9, stock), `0x0A0A0A0A` (10) and `0x0C0C0C0C` (12).
+- Write the same mode value, within the valid range (`0`-`17`), to all four bytes at once. Four values are used: `0x11111111` (17), `0x06060606` (6), `0x09090909` (9, stock) and `0x0A0A0A0A` (10).
 - At the very start of the next frame's triggers, restore the stock `0x09090909`. The four images already created keep the mode they received at creation.
 
 ```eps
@@ -72,7 +72,7 @@ When the image ID is `584`-`587`, the renderer first overwrites the draw callbac
 - `17` (originally the pure white warp flash): instead of a white silhouette, the original cyan texture fades smoothly over 48 frames, then the death sequence (`wait 1; end`) removes all four on its own.
 - `6`: a 50% translucent cyan field that stays.
 - `9` (stock): 100% bright cyan.
-- `12`: 20-step fine alpha, in HD only.
+- `12`: fully transparent and invisible in HD, and drawn opaque in SD.
 
 ### ④ Eclipse shadow — only drawing function 10 switches the shader again
 Of all the drawing function branches, only `10` (shadow) overwrites the hijacked power field shader with the shadow shader. The same 504×308-pixel outline becomes a huge black shadow field.
@@ -80,6 +80,6 @@ Of all the drawing function branches, only `10` (shadow) overwrites the hijacked
 ## Caveats
 - **The tables used are shared by all players.** The four drawing-function bytes, Infestation Unit, Construction Animation and Use Full Iscript are map-wide. They are restored at the very start of the next frame, so stock Pylon fields are unaffected, but a new Pylon finishing during that one attach frame can copy the temporary mode. Attach to one unit per frame.
 - **Do not use the cloaking drawing functions `2`, `4`, `5` and `7`.** When they end they alter the unit's cloak bits or crash the game.
-- **Use mode `17` only as an overlay on a live unit.** When its 48 frames end it sets the owner unit's order signal (`sigorder 1`) bit, so never put it on a non-unit sprite. Also skip units running an order that waits for that signal: [Train (Normal)](ref:dat-orders-38), [Zerg Birth](ref:dat-orders-41), [Building Is Constructed (Protoss)](ref:dat-orders-48), [Land (Building)](ref:dat-orders-71), [Lift Off (Building)](ref:dat-orders-72), [Is Lifting Off](ref:dat-orders-74), [Siege Mode](ref:dat-orders-98), [Tank Mode](ref:dat-orders-99), [Move and Morph Archon](ref:dat-orders-105), [Burrow](ref:dat-orders-116), [Unburrow](ref:dat-orders-118), [Dark Archon Meld](ref:dat-orders-183).
+- **Use mode `17` only as an overlay on a live unit.** When its 48 frames end it sets bit 0 of the owner unit's order signal (`sigorder 1`), so never put it on a non-unit sprite. Also skip units running an order that waits for that signal: [Script (Spider Mine)](ref:dat-orders-20), [Building Is Constructed (Protoss)](ref:dat-orders-48), [Move&Attack (Scarab)](ref:dat-orders-65), [Siege Mode](ref:dat-orders-98), [Tank Mode](ref:dat-orders-99), [Attack (Nuke)](ref:dat-orders-125), [Attack Unit (Infested Terran)](ref:dat-orders-134), [Attack Ground (Infested Terran)](ref:dat-orders-135), [Open Door](ref:dat-orders-168), [Close Door](ref:dat-orders-169), [Stop (Trap)](ref:dat-orders-170), [Attack (Trap)](ref:dat-orders-171), [Warp In (Unused)](ref:dat-orders-174), [Use Ability (Heal)](ref:dat-orders-176), [Hold Position&Heal (Medic)](ref:dat-orders-178).
 - **Filter out units that must not get the overlay.** Skip Vultures, Carriers and Reavers, which use the [Vulture - Spider Mines](ref:cunit-c0) cell for mines or hangar lists; turret subunits (bit `0x10` of [Units.dat - Advanced Flags](ref:eud-664080)); landed buildings and loaded units; units with [Build Queue 1](ref:cunit-98) in progress; units with [Lockdown Timer](ref:cunit-117), [Stasis Timer](ref:cunit-119) or [Maelstrom Timer](ref:cunit-124) running; and units that are dying or upgrading. Right after attaching, the target switches to [Units.dat - Idle Order](ref:eud-664898), so give commands afterwards.
-- **HD and SD can look different in brightness.** `17`, `6`, `9` and `10` take the same shader hijack and auto-cleanup path in both HD and SD, but HD textures and SD palette graphics differ in brightness. `12` gets 20-step alpha only in HD and is drawn fully opaque in SD. Either way, game sync is unaffected.
+- **HD and SD can look different in brightness.** `17`, `6`, `9` and `10` take the same shader hijack and auto-cleanup path in both HD and SD, but HD textures and SD palette graphics differ in brightness. Do not use `12` as a ground effect because it is invisible in HD. Either way, game sync is unaffected.
