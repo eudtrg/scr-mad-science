@@ -28,7 +28,7 @@
 ### ① 날 수 있는 배터리 — 배터리 자체를 띄운다
 → 개념 카드: [flingy](../../concepts/flingy.md)
 
-실드 충전 광역 탐색([Recharge Shields (Global)](ref:dat-orders-67))과, 따라가다가 충전으로 넘어가는 흐름([Follow](ref:dat-orders-49) → [Recharge Shields (Unit)](ref:dat-orders-66))은 배터리 종류가 `172`로 고정돼 있다. 그래서 다른 유닛을 빌리지 않고 실드 배터리 자체를 날게 만든다.
+실드 충전 광역 탐색([Recharge Shields (Global)](ref:dat-orders-67))과, 따라가기에서 충전으로 넘어가는 흐름([Follow](ref:dat-orders-49) → [Recharge Shields (Unit)](ref:dat-orders-66))은 배터리 종류가 `172`로 고정돼 있다. 그래서 다른 유닛을 빌리지 않고 실드 배터리 자체를 날게 만든다.
 - 배터리의 [Units.dat - Graphics (Flingy ID)](ref:eud-6644f8)를 `107`(사이언스 퍼실리티 비행체)로 바꾼다.
 - 비행 중 이동 애니메이션(걷기 `11`, 걷기→대기 `12`)과, 충전 보조 오더([Shield Battery Is Recharging](ref:dat-orders-68))가 부르는 작업 애니메이션(`19`, `20`)을 모두 갖춘 원판 스크립트는 412개 중 테란 이륙 건물 6종뿐이다. 이 6종 비행체만 써야 이동과 충전 중에 멈추거나 고인돌이 생기지 않는다.
 
@@ -59,7 +59,7 @@ function enableAirborneTanker(flingyId) {
 - 테란·저그 대상의 실드 보유를 `1`로 켜고, 저그·테란 비트를 지운 뒤 프로토스 비트 `0x04`를 세운다.
 - 그러면 2:1 에너지 전환과 원판 충전 광선([Recharge Shields (Unit)](ref:dat-orders-66) → [Harvesting Interrupted - Recharge Shields](ref:dat-orders-91))이 그대로 돈다.
 - 이륙한 테란 스타포트([Lift Off (Building)](ref:dat-orders-72) → [Is Lifting Off](ref:dat-orders-74))는 지상 건물 비트가 꺼지고 이동 비트가 켜져 일반 공중 함대처럼 충전된다.
-- 함대 쪽에 배터리를 목표로 한 [Follow](ref:dat-orders-49)를 걸면, 배터리에 닿을 때 엔진이 [Recharge Shields (Unit)](ref:dat-orders-66)으로 넘긴다.
+- 함대 쪽에 배터리를 목표로 한 [Follow](ref:dat-orders-49)를 걸면, 따라가기를 시작할 때 충전 조건을 보고 바로 [Recharge Shields (Unit)](ref:dat-orders-66)으로 넘겨 배터리까지 다가가 충전한다. 그때 배터리 에너지가 0이거나 실드가 가득하면 따라가기로 남아 충전하지 않는다.
 
 ```eps
 function enableCrossRaceShieldTarget(uid) {
