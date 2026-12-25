@@ -42,7 +42,7 @@ The search that runs after the gate only checks whether a candidate unit's type 
 → Concept card: [Flingy](../../concepts/flingy.md)
 
 - Dark Swarm flingy ([Dark Swarm](ref:dat-flingy-125)): [Flingy.dat - Movement Control](ref:eud-6c9858) `0` (moves by flingy values), [Flingy.dat - Top Speed](ref:eud-6c9ef8) `900`, [Flingy.dat - Acceleration](ref:eud-6c9c78) `60`, [Flingy.dat - Halt Distance](ref:eud-6c9930) `100`.
-- Always raise [Flingy.dat - Turn Radius](ref:eud-6c9e20) to `1` or more (`40` recommended). At stock `0`, the game divides by zero and crashes the moment it gets a move command.
+- Always raise [Flingy.dat - Turn Radius](ref:eud-6c9e20) to `1` or more (`40` recommended). At stock `0`, the cloud flies straight without turning while it is far from the destination, then the game divides by zero and crashes on a frame within 32 pixels of the destination where the heading is off.
 - The Dark Swarm image ([Dark Swarm](ref:dat-images-337)) has [Images.dat - Use Full Iscript](ref:eud-66d4d8) `0`, so the engine ignores walking animation requests other than init and death on its own, and death ends normally. So no rock appears whether it moves or is shot down.
 
 ### ④ Permanent patrol — keeping it alive and on the move
@@ -75,4 +75,4 @@ The Dark Swarm search clips its window to the largest unit size computed at map 
 - **The changed tables apply to every player's Dark Swarm.** P12 Dark Swarms cast by stock Defilers also become airborne and destructible. On top of that, the engine raises and lowers the switch cell every time a P12 cloud appears or disappears. Use it on maps without Defilers, or keep the invincible bit `0x04000000` in [Status Flags](ref:cunit-dc) on P12 clouds.
 - **Keep all three safety guards.** Set Turn Radius to `1` or more before moving it, and never change image 337's Use Full Iscript to `1`. Removing `0x18000000` from Advanced Flags leaves it standing still even with a patrol order.
 - **Dark Swarms cannot be selected.** They cannot be clicked or drag-selected and do not show on the minimap, so move them only with patrol or move orders or triggers. Enemy anti-air auto-targeting and attack-move shoot-downs work normally.
-- **Some attacks pierce it by stock rules.** Splash-type weapons ([Weapons.dat - Effect](ref:eud-6566f8) `2`, `3`, `5`) and melee attacks go straight through a Dark Swarm.
+- **Some attacks pierce it by stock rules.** Melee attacks go straight through a Dark Swarm at full damage. Splash-type weapons ([Weapons.dat - Effect](ref:eud-6566f8) `2`, `3`, `5`) also deal damage, but detonate 30 pixels short of the target, so weapons with a small inner splash radius such as Siege Tank shells drop to half or a quarter damage inside the cloud.

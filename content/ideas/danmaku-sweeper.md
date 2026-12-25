@@ -12,7 +12,7 @@
 ## 개념
 ```
  무기 Damage Factor = 2 ── 한 번에 두 발
-        │  엔진이 1발엔 +발사각 회전, 2발엔 -발사각 회전을 더함
+        │  엔진이 1발과 2발에 서로 반대 부호의 발사각 회전을 더함
         ▼
  무기 Behavior = 9 ── 표적 좌표 대신 그 방향 그대로 (최대 사거리 + 20px) 지점까지 직선
         │
@@ -39,7 +39,7 @@
 → 개념 카드: [무기 동작과 주문 오더 공격](../../concepts/spell-weapons.md)
 
 쓸 무기 `W`는 럴커 무기([Subterranean Spines](ref:dat-weapons-109), `109`)가 아닌 일반 무기로 고른다. 예제는 드라군 무기 [Phase Disruptor (Normal)](ref:dat-weapons-66)(`66`)이다.
-- [Weapons.dat - Damage Factor](ref:eud-6564e0) `2`: 한 번에 두 발을 만들 때 엔진이 1발과 2발의 방향에 각각 `+발사각 회전`, `-발사각 회전`을 먼저 더한다. 좌우 대칭 쌍이 된다.
+- [Weapons.dat - Damage Factor](ref:eud-6564e0) `2`: 한 번에 두 발을 만들 때 엔진이 두 발에 서로 반대 부호의 발사각 회전을 더해 좌우 대칭 쌍이 된다.
 - [Weapons.dat - Behavior](ref:eud-656670) `9`: 표적 좌표 대신 그 발사 방향 그대로 `최대 사거리 + 20px` 바깥을 도착점으로 고정한다. [Weapons.dat - Maximum Range](ref:eud-657470) `300`이면 320px을 곧게 관통한다.
 - [Weapons.dat - Graphics](ref:eud-656ca8) `174`, [Weapons.dat - Target Flags](ref:eud-657998) `3`(지상·공중), [Weapons.dat - Effect](ref:eud-6566f8) `3`(적 스플래시), [Weapons.dat - Splash Inner Radius](ref:eud-656888)·[Middle](ref:eud-6570c8)·[Outer](ref:eud-657780) 모두 `22`, [Weapons.dat - Damage Amount](ref:eud-656eb0) `20`, [Weapons.dat - Cooldown](ref:eud-656fb8) `5`.
 
