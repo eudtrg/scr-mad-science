@@ -1,0 +1,6405 @@
+{
+ "schema_version": 1,
+ "updated": "2026-12-31",
+ "item_count": 377,
+ "notes": {
+  "home": "Every item has exactly one shelf. The hall is the parent of that shelf.",
+  "also": "Cross references. Show them after the shelf's own items and leave them out of the count.",
+  "rank": "Reading order inside the shelf, starting at 1.",
+  "related": "Up to three items from other shelves, computed from text, units and shared concept cards. May be empty.",
+  "legacy_category": "Old six-way category, kept for comparison only."
+ },
+ "halls": [
+  {
+   "id": "looks",
+   "order": 1,
+   "label": {
+    "ko": "겉모습과 연출",
+    "en": "Looks & Spectacle"
+   },
+   "description": {
+    "ko": "색, 그림자, 이펙트, 시간. 눈에 보이는 것을 바꾼다.",
+    "en": "Color, shadow, effects and time: everything that changes what you see."
+   },
+   "cover": "subunit-chain-zero-frame-explosion-dissection-shutter",
+   "count": 42,
+   "shelves": ["colors", "shapes", "auras", "blasts", "time", "unused-art"]
+  },
+  {
+   "id": "shots",
+   "order": 2,
+   "label": {
+    "ko": "탄과 폭격",
+    "en": "Shots & Bombardment"
+   },
+   "description": {
+    "ko": "탄이 나는 길, 쏘는 방식, 터지는 자리를 바꾼다.",
+    "en": "How shots fly, how they are fired and where they blow up."
+   },
+   "cover": "danmaku-sweeper",
+   "count": 41,
+   "shelves": ["paths", "homing", "barrages", "turrets", "nukes", "mines"]
+  },
+  {
+   "id": "spells",
+   "order": 3,
+   "label": {
+    "ko": "주문과 이상 현상",
+    "en": "Spells & Strange Effects"
+   },
+   "description": {
+    "ko": "주문을 다른 것으로 바꾸고, 땅에 깔고, 걸고, 번지게 한다.",
+    "en": "Rewire spells, lay them on the ground, inflict them and let them spread."
+   },
+   "cover": "broodling-closed-loop-outbreak",
+   "count": 33,
+   "shelves": ["rewired-spells", "fields", "status", "outbreaks"]
+  },
+  {
+   "id": "rules",
+   "order": 4,
+   "label": {
+    "ko": "전투 규칙",
+    "en": "Combat Rules"
+   },
+   "description": {
+    "ko": "피해, 체력, 업그레이드, 표적, 치료. 싸움의 계산을 바꾼다.",
+    "en": "Damage, HP, upgrades, targeting and healing: the math behind a fight."
+   },
+   "cover": "modular-damage-factor",
+   "count": 31,
+   "shelves": ["damage", "upgrades", "aggro", "healing"]
+  },
+  {
+   "id": "movement",
+   "order": 5,
+   "label": {
+    "ko": "이동과 수송",
+    "en": "Movement & Transport"
+   },
+   "description": {
+    "ko": "달리고, 미끄러지고, 순간이동하고, 태우고, 막힌 길을 연다.",
+    "en": "Run, glide, teleport, carry, and open blocked paths."
+   },
+   "cover": "shuttle-midair-hangar-portal-and-airlifted-base",
+   "count": 43,
+   "shelves": ["motion", "teleports", "transports", "hangars", "passages"]
+  },
+  {
+   "id": "bases",
+   "order": 6,
+   "label": {
+    "ko": "기지·생산·변신",
+    "en": "Bases, Production & Morphs"
+   },
+   "description": {
+    "ko": "짓고, 뽑고, 캐고, 다른 것으로 변한다.",
+    "en": "Build, train, harvest and turn into something else."
+   },
+   "cover": "orbital-base-slam-one-frame-truce",
+   "count": 54,
+   "shelves": ["flying-buildings", "construction", "placement", "production", "workers", "morphs", "pylon-power"]
+  },
+  {
+   "id": "forces",
+   "order": 7,
+   "label": {
+    "ko": "보스·AI·세력",
+    "en": "Bosses, AI & Factions"
+   },
+   "description": {
+    "ko": "보스를 만들고, 알아서 싸우게 하고, 편을 바꾸고, 승패를 정한다.",
+    "en": "Make bosses, let units fight on their own, switch sides and decide who wins."
+   },
+   "cover": "multipart-boss-same-frame-death-latch",
+   "count": 43,
+   "shelves": ["bosses", "autopilot", "computer-ai", "ownership", "alliances"]
+  },
+  {
+   "id": "terrain",
+   "order": 8,
+   "label": {
+    "ko": "지형·안개·은폐",
+    "en": "Terrain, Fog & Stealth"
+   },
+   "description": {
+    "ko": "땅을 다시 그리고, 시야를 끄고 켜고, 숨고 찾아낸다.",
+    "en": "Redraw the ground, switch sight on and off, hide and seek."
+   },
+   "cover": "terrain-video",
+   "count": 31,
+   "shelves": ["ground", "fog", "stealth"]
+  },
+  {
+   "id": "interface",
+   "order": 9,
+   "label": {
+    "ko": "화면과 조작",
+    "en": "Interface & Controls"
+   },
+   "description": {
+    "ko": "버튼, 상태창, 선택, 카메라, 글자, 소리. 플레이어가 만지고 듣는 것을 바꾼다.",
+    "en": "Buttons, panels, selection, camera, text and sound: what the player touches and hears."
+   },
+   "cover": "dragbox-elevation-index0-priority-magnet",
+   "count": 51,
+   "shelves": ["skills", "panels", "rings", "orders", "camera", "text", "voice"]
+  },
+  {
+   "id": "tools",
+   "order": 10,
+   "label": {
+    "ko": "제작 도구",
+    "en": "Mapmaker's Tools"
+   },
+   "description": {
+    "ko": "다른 기법을 만들 때 밑에서 받쳐 주는 도구. 제작자를 위한 칸이다.",
+    "en": "Building blocks that support the other techniques. This one is for mapmakers."
+   },
+   "cover": "aiscript-zero-loc-spawn",
+   "count": 8,
+   "shelves": ["toolbox"]
+  }
+ ],
+ "shelves": [
+  {
+   "id": "colors",
+   "hall": "looks",
+   "order": 1,
+   "label": {
+    "ko": "색과 팀색",
+    "en": "Colors & Team Colors"
+   },
+   "description": {
+    "ko": "한 부대에 아홉 색, 팔레트 256색, 전투 중에 흐르는 무지개. 유닛을 원하는 색으로 칠한다.",
+    "en": "Nine colors in one squad, a full 256-color palette, rainbows that shift mid-battle."
+   },
+   "keywords": {
+    "ko": ["팔레트", "무지개", "컬러", "칠하기"],
+    "en": ["palette", "rainbow", "recolor"]
+   },
+   "cover": "mirror-skin-22color-zealot-army",
+   "count": 6,
+   "items": ["mirror-skin-22color-zealot-army", "army-240-pixel-live-screen", "nine-color-compressed-unit-projectile-engine", "chk-thg2-owner176-customscore-zero-eud-256color-disco", "per-unit-256-palette-color", "drawmode5-d3d11-red-channel-xray-prism"]
+  },
+  {
+   "id": "shapes",
+   "hall": "looks",
+   "order": 2,
+   "label": {
+    "ko": "모습과 그림자",
+    "en": "Shapes & Shadows"
+   },
+   "description": {
+    "ko": "다른 유닛 그림을 입히고, 좌우로 뒤집고, 차체를 지우고, 그림자 높이와 겹치는 순서를 바꾼다.",
+    "en": "Wear another unit's graphics, mirror a building, erase a hull, or change shadow height and draw order."
+   },
+   "keywords": {
+    "ko": ["스킨", "홀로그램", "반전", "그림자", "레이어", "투명"],
+    "en": ["skin", "hologram", "mirror", "shadow", "layer", "invisible"]
+   },
+   "cover": "cimage-dir252-frame0-mirror",
+   "count": 10,
+   "items": ["cimage-dir252-frame0-mirror", "live-hologram-swap", "floating-turret-frame-oob-invis", "jump-shadow", "order169-runtime-32layer-elevation", "local-warp-building-skin", "cimage-tmprm-clickable-flicker", "cimage-uaf-2ndslot-cross-sprite-mirror", "shadow-height-control", "csprite-0x10-zorder-click-flip"]
+  },
+  {
+   "id": "auras",
+   "hall": "looks",
+   "order": 3,
+   "label": {
+    "ko": "몸에 두르는 이펙트",
+    "en": "Auras & Overlays"
+   },
+   "description": {
+    "ko": "잔상, 오라, 전력장, 꽃잎 방패처럼 유닛을 따라다니는 그림을 붙이고 뗀다.",
+    "en": "Afterimages, auras, power fields and petal shields that travel with a unit."
+   },
+   "keywords": {
+    "ko": ["오버레이", "잔상", "이펙트", "후광"],
+    "en": ["overlay", "afterimage", "effect", "glow"]
+   },
+   "cover": "sandevistan",
+   "count": 7,
+   "items": ["sandevistan", "directional-shield-petal-crown", "warpflash-eternal-radiant-aura", "order15-universal-overlay-stack", "pylon-shader2a-psifield-morph", "creategasoverlays-lol-combat-exhaust-and-dual-smoke", "spell-id-overlay-detach-detonate"]
+  },
+  {
+   "id": "blasts",
+   "hall": "looks",
+   "order": 4,
+   "label": {
+    "ko": "폭발·빛·떠도는 그림",
+    "en": "Blasts, Light & Loose Sprites"
+   },
+   "description": {
+    "ko": "폭발 모양을 바꾸고, 허공에 빛을 그리고, 유닛 없이 그림만 움직인다.",
+    "en": "Reshape explosions, draw light in midair, and move sprites that no longer belong to a unit."
+   },
+   "keywords": {
+    "ko": ["폭발", "이펙트", "스프라이트"],
+    "en": ["explosion", "effect", "sprite"]
+   },
+   "cover": "charon-sprol505-projectile-fx-split",
+   "count": 6,
+   "items": ["imgolorig-lo-lockon-turret-compass", "cross-iscript-ring-burst", "charon-sprol505-projectile-fx-split", "move-orphan-sprite", "beta-dust-bilateral-mirror-bloom", "chk-invisible-nuke-emp-recall"]
+  },
+  {
+   "id": "time",
+   "hall": "looks",
+   "order": 5,
+   "label": {
+    "ko": "시간 멈춤·되감기·배속",
+    "en": "Time Stop, Rewind & Speed"
+   },
+   "description": {
+    "ko": "유닛과 탄을 그 자리에 얼리고, 전투를 거꾸로 돌리고, 한 기나 게임 전체의 속도를 바꾼다.",
+    "en": "Freeze units and shots in place, run a battle backward, or change the speed of one unit or the whole game."
+   },
+   "keywords": {
+    "ko": ["시간정지", "타임스톱", "리플레이", "슬로우", "배속"],
+    "en": ["timestop", "slow", "motion", "fast", "forward", "replay"]
+   },
+   "cover": "battle-rewind-fallen-army-returns",
+   "count": 6,
+   "items": ["battle-rewind-fallen-army-returns", "self-heartbeat-frozen-barrage-thaw", "subunit-chain-zero-frame-explosion-dissection-shutter", "active-list-timestop", "per-unit-overclock", "turn-weight-packet-recalc"]
+  },
+  {
+   "id": "unused-art",
+   "hall": "looks",
+   "order": 6,
+   "label": {
+    "ko": "원판에 숨어 있던 그림",
+    "en": "Unused Art Brought Back"
+   },
+   "description": {
+    "ko": "게임 파일에 들어 있지만 평소에는 볼 수 없던 건물, 고치, 번개, 공격 동작을 꺼내 쓴다.",
+    "en": "Buildings, cocoons, lightning and attack animations that ship with the game but never appear in it."
+   },
+   "keywords": {
+    "ko": ["베타", "미사용", "숨은", "자료"],
+    "en": ["beta", "unused", "hidden", "leftover"]
+   },
+   "cover": "beta-archon-emshit-5layer-lightning-cage",
+   "count": 7,
+   "items": ["beta-archon-emshit-5layer-lightning-cage", "beta-devourer-1998-lost-cocoon-hd4", "beta-plasma-flamethrower-4khd-suite", "beta-1998-bw-orphaned-excavation-drill-outpost", "beta-queen-1997-combat-attack-turning-parasite-and-green-burst", "beta-corsair-elbfirec-wing-laser-and-ground-attack", "beta-1997-obsidian-stealth-missile-turret-hd4"]
+  },
+  {
+   "id": "paths",
+   "hall": "shots",
+   "order": 7,
+   "label": {
+    "ko": "휘고 튕기는 탄",
+    "en": "Bending & Bouncing Shots"
+   },
+   "description": {
+    "ko": "뒤로 날아갔다 돌아오고, 셋 사이를 256번 튕기고, 지나간 길마다 터지는 탄.",
+    "en": "Shots that loop back, bounce 256 times between three targets, or burst all along their path."
+   },
+   "keywords": {
+    "ko": ["탄도", "부메랑", "튕김", "관통", "투사체", "총알"],
+    "en": ["projectile", "trajectory", "boomerang", "bounce", "bullet"]
+   },
+   "cover": "carpet-emp",
+   "count": 11,
+   "items": ["carpet-emp", "launchspin-180-butterfly-boomerang-and-90deg-lurker-wings", "bullet-bounce-underflow-255", "beh8-miss-bypass-14pt-orbit-salvo", "forward-offset-255-backstab", "chain-glaive", "beh9-maxrange-shl8-backfire-decouple", "glaive-skip-front-kill-back", "warpflash-airburst-timebomb-chain", "bullet-split-owner-midair-parry", "bullet-freelist-single-slot"]
+  },
+  {
+   "id": "homing",
+   "hall": "shots",
+   "order": 8,
+   "label": {
+    "ko": "유도탄 조종과 따돌리기",
+    "en": "Steering & Dodging Homing Shots"
+   },
+   "description": {
+    "ko": "날아가는 유도탄을 우클릭으로 몰고, 쏜 쪽으로 되돌리고, 미끼로 빼돌린다.",
+    "en": "Steer a missile with right-clicks, send it back to its shooter, or lure it to a decoy."
+   },
+   "keywords": {
+    "ko": ["유도", "미사일", "호밍", "반사", "회피"],
+    "en": ["missile", "guided", "reflect", "dodge"]
+   },
+   "cover": "order155-wire-guided-live-missile",
+   "count": 6,
+   "items": ["order155-wire-guided-live-missile", "homing-shot-return", "braking-chaff-homing-decoy", "negative-topspeed-repulsor-bullet", "moveunit-fail-stationary-missile-shed", "scarab-speed"]
+  },
+  {
+   "id": "barrages",
+   "hall": "shots",
+   "order": 9,
+   "label": {
+    "ko": "탄막과 연사",
+    "en": "Barrages & Rapid Fire"
+   },
+   "description": {
+    "ko": "사방으로 퍼지는 탄막, 도는 불 고리, 매 프레임 쏘는 연사, 줄 맞춘 일제사격.",
+    "en": "Bullet curtains, rotating fire rings, one-frame rapid fire and volleys by rank."
+   },
+   "keywords": {
+    "ko": ["탄막", "슈팅", "연사", "난사", "공속"],
+    "en": ["bullet", "hell", "danmaku", "shmup", "attack", "speed"]
+   },
+   "cover": "danmaku-sweeper",
+   "count": 5,
+   "items": ["danmaku-sweeper", "w109-native-32f-iframes", "rolling-volley-countermarch-line", "startingattack-clear-iscript-afterdelay-cut", "shadow-double-hit"]
+  },
+  {
+   "id": "turrets",
+   "hall": "shots",
+   "order": 10,
+   "label": {
+    "ko": "포탑과 탑승 사격",
+    "en": "Turrets & Firing Passengers"
+   },
+   "description": {
+    "ko": "수송선, 벙커, 땅속 럴커에 탄 병력이 안에서 쏜다. 날면서 쏘는 포탑도 있다.",
+    "en": "Troops that shoot from inside transports, bunkers and burrowed Lurkers, plus turrets that fire in flight."
+   },
+   "keywords": {
+    "ko": ["포탑", "건쉽", "탑승", "드라이브바이"],
+    "en": ["turret", "gunship", "passenger"]
+   },
+   "cover": "burrowed-lurker-subterranean-bunker-fire",
+   "count": 6,
+   "items": ["flying-gunship-bunker", "battlecr-lox-7battery-broadside", "asymmetric-subunit-dag-movingshot-gunner-bullet-hijack", "hidden-passenger-active-splice", "bunker-slot-amnesia-unlimited-garrison", "burrowed-lurker-subterranean-bunker-fire"]
+  },
+  {
+   "id": "nukes",
+   "hall": "shots",
+   "order": 11,
+   "label": {
+    "ko": "핵과 궤도 폭격",
+    "en": "Nukes & Orbital Strikes"
+   },
+   "description": {
+    "ko": "핵을 격추하고 빼앗고, 옆으로 날리고, 하늘에서 병력과 폭격을 떨어뜨린다.",
+    "en": "Shoot down, steal or redirect nukes, and drop troops and strikes from orbit."
+   },
+   "keywords": {
+    "ko": ["핵미사일", "뉴클리어", "폭격", "드롭포드"],
+    "en": ["nuclear", "missile", "airstrike", "drop", "pod"]
+   },
+   "cover": "mortal-nuke-intercept-stasis-airburst-recall-capture",
+   "count": 6,
+   "items": ["mortal-nuke-intercept-stasis-airburst-recall-capture", "nuke-dim14-reverse-launch-and-tomahawk-cruise", "order124-ghost-orbital-droppod", "orbital-scanner-strike-beacon", "universal-nuke-designator", "shared-nuclear-silo"]
+  },
+  {
+   "id": "mines",
+   "hall": "shots",
+   "order": 12,
+   "label": {
+    "ko": "지뢰와 자폭",
+    "en": "Mines & Suicide Blasts"
+   },
+   "description": {
+    "ko": "마법을 싣고 쫓아가는 마인, 공중 기뢰, 전차 잡는 지뢰, 즉시 터지는 자폭병.",
+    "en": "Mines with spell warheads, sky mines, tank-killing traps and instant suicide blasts."
+   },
+   "keywords": {
+    "ko": ["지뢰", "기뢰", "자폭", "함정"],
+    "en": ["trap", "suicide", "bomb"]
+   },
+   "cover": "spider-mine-mindcontrol-betrayal-and-stasis-burrow-homing",
+   "count": 7,
+   "items": ["valkyrie-void-stealth-skymine", "orders7-zerobrake-vulture-mine-carpet", "spider-mine-mindcontrol-betrayal-and-stasis-burrow-homing", "spidermine-spell-homing", "units10-hover-c1-mine-polarity-flip", "order98-siege-overlap-selfkill", "order135-state1-instant-c4-and-remote-scarab"]
+  },
+  {
+   "id": "rewired-spells",
+   "hall": "spells",
+   "order": 13,
+   "label": {
+    "ko": "주문 바꿔 쓰기",
+    "en": "Rewired Spells"
+   },
+   "description": {
+    "ko": "마법을 못 쓰던 유닛이 주문을 쏘고, 원래 주문은 포격이나 광선으로 바뀐다.",
+    "en": "Units without magic start casting, and familiar spells turn into artillery or beams."
+   },
+   "keywords": {
+    "ko": ["마법", "스킬", "시전", "기술"],
+    "en": ["magic", "cast", "ability"]
+   },
+   "cover": "orders15-noncaster-revealer-native-spellcaster",
+   "count": 12,
+   "items": ["consume-channel-prismatic-beam", "orders15-noncaster-revealer-native-spellcaster", "orders15-ht-direct-scarab-artillery", "orders15-medic-valkyrie-4salvo-barrage", "orders15-declared-slot-phantom-strike-and-living-nova", "damage-overlay-relay-script314-onhit-counterspell", "burrowed-defiler-oneclick-popup-cast", "spawn-broodling-targetflags-base-air-detonator", "universal-squad-stimpack", "hallucination-bullet-spell-bypass-and-invincible-purge", "oob-space21-dynamic-11slot-irradiate-hijack", "chk-aiscript-dwhe-human-notech-corsair-web"]
+  },
+  {
+   "id": "fields",
+   "hall": "spells",
+   "order": 14,
+   "label": {
+    "ko": "장판과 방어막",
+    "en": "Fields & Barriers"
+   },
+   "description": {
+    "ko": "움직이는 다크 스웜, 전기 울타리, 주문이 되풀이되는 장판, 바람이 부는 구역.",
+    "en": "A roaming Dark Swarm, an electric fence, repeating spell fields and a wind zone."
+   },
+   "keywords": {
+    "ko": ["장판", "결계", "방어막", "보호막", "구역"],
+    "en": ["zone", "aura", "barrier", "shield", "area"]
+   },
+   "cover": "two-post-electric-fence-autolink",
+   "count": 6,
+   "items": ["darkswarm-gate-mobile-shield", "two-post-electric-fence-autolink", "pulse-zones", "destructible-disruption-web", "dweb-whitelist-pierce-arena", "repulse-map-air-windfield"]
+  },
+  {
+   "id": "status",
+   "hall": "spells",
+   "order": 15,
+   "label": {
+    "ko": "상태이상과 면역",
+    "en": "Status Effects & Immunity"
+   },
+   "description": {
+    "ko": "묶고, 침묵시키고, 풀려난 뒤 하던 일을 잇게 한다. 얼음과 주문을 견디는 방법도 있다.",
+    "en": "Root and silence units, or let them resume their orders afterward. Also ways to withstand spells and stasis."
+   },
+   "keywords": {
+    "ko": ["버프", "디버프", "기절", "속박", "침묵", "CC", "면역"],
+    "en": ["buff", "debuff", "stun", "root", "silence", "cc", "immune"]
+   },
+   "cover": "stasis-cryo-warp-cannon",
+   "count": 8,
+   "items": ["overlay-parasite-cc", "pathingflags-bit1-unit-disarm-silence", "stasis-cryo-warp-cannon", "phantom-stasis-spell-immunity-and-storm-shield", "stasis-baptism-permanent-invincibility", "orders9-cc-order-resume", "plague-true-hp-step-drain-and-irradiate-burst", "unburrow-mc-standing-spellproof-lurker"]
+  },
+  {
+   "id": "outbreaks",
+   "hall": "spells",
+   "order": 16,
+   "label": {
+    "ko": "연쇄·분신·증식",
+    "en": "Chains, Clones & Outbreaks"
+   },
+   "description": {
+    "ko": "하나가 죽으면 줄줄이 터지고, 한 마리가 무리로 불어나고, 버튼 하나로 분신이 생긴다.",
+    "en": "One death sets off the next, one creature becomes a swarm, one button makes clones."
+   },
+   "keywords": {
+    "ko": ["감염", "전염", "도미노", "분열", "복제", "환영"],
+    "en": ["infection", "domino", "split", "copy", "hallucination"]
+   },
+   "cover": "broodling-closed-loop-outbreak",
+   "count": 7,
+   "items": ["broodling-closed-loop-outbreak", "acid-spore-sixth-stack-living-bomb", "chain-death-domino", "subunit-chain-mindcontrol-domino", "hallucination-cmdcard-tripling-mitosis", "order148-instant-clone-curse", "zerg-lob-twin-mitosis-morph"]
+  },
+  {
+   "id": "damage",
+   "hall": "rules",
+   "order": 17,
+   "label": {
+    "ko": "피해·체력·불사",
+    "en": "Damage, HP & Survival"
+   },
+   "description": {
+    "ko": "바깥만 터지는 스플래시, 최대 체력에 비례하는 피해, 테란의 실드, 체력 0에도 버티는 유닛.",
+    "en": "Donut splash, percent-HP damage, shields for Terrans, and units that live on at zero HP."
+   },
+   "keywords": {
+    "ko": ["데미지", "방어력", "무적", "스플래시", "실드", "보호막"],
+    "en": ["armor", "invincible", "splash", "shield"]
+   },
+   "cover": "modular-damage-factor",
+   "count": 11,
+   "items": ["modular-damage-factor", "weapons3-splash-targetflags-asymmetry", "nuke-percent-hp-slayer", "chk-unix-pupx-128-damage-overflow-donut-splash", "shield-gate-overkill", "dt0-shield-crash-bypass-and-12slot-damagefactor", "orderqueuecount-gate-command-lock-and-undying", "chk-unix-negative-hp-shield-pierce-1hit-burn", "chk-thg2-pre-unix-overhp-500-of-10-and-heal-kill", "mp-zero-hp-combat", "order77-creep-bound-larva-syndrome-shrinking-ring"]
+  },
+  {
+   "id": "upgrades",
+   "hall": "rules",
+   "order": 18,
+   "label": {
+    "ko": "업그레이드와 연구",
+    "en": "Upgrades & Research"
+   },
+   "description": {
+    "ko": "유닛과 무기마다 따로 두는 새 업그레이드, 여러 건물이 나눠 올리는 연구, 오를수록 싸지는 비용.",
+    "en": "New per-unit and per-weapon upgrades, research split across buildings, and costs that fall each level."
+   },
+   "keywords": {
+    "ko": ["업글", "연구", "테크", "공업", "방업"],
+    "en": ["tech", "research", "level"]
+   },
+   "cover": "parallel-multibay-upgrade-pipeline",
+   "count": 7,
+   "items": ["oob-custom-armor-upgrades", "oob-weapon-upgrades", "parallel-multibay-upgrade-pipeline", "living-unit-self-research", "chk-pupx-upgrade60-psistorm-building-armor", "chk-upgx-uint16-twos-complement-decay-cost-time", "chk-thg2-pre-pupx-unit-speed-adrenal-split"]
+  },
+  {
+   "id": "aggro",
+   "hall": "rules",
+   "order": 19,
+   "label": {
+    "ko": "표적과 어그로",
+    "en": "Targeting & Aggro"
+   },
+   "description": {
+    "ko": "누구를 먼저 쏘고, 누구에게 화를 내고, 언제 도망칠지 정한다.",
+    "en": "Decide who gets shot first, who gets blamed and when to run."
+   },
+   "keywords": {
+    "ko": ["도발", "우선순위", "타겟", "AI"],
+    "en": ["taunt", "priority", "target"]
+   },
+   "cover": "bunker-flag-scapegoat-retaliation",
+   "count": 6,
+   "items": ["completed-bit0-human-2tier-aggro-taunt", "bunker-flag-scapegoat-retaliation", "canturn-cone-lock", "ai-target-strength", "orders11-reactive-flee-dodge", "flee-distance-table"]
+  },
+  {
+   "id": "healing",
+   "hall": "rules",
+   "order": 20,
+   "label": {
+    "ko": "치료·수리·충전",
+    "en": "Healing, Repair & Recharge"
+   },
+   "description": {
+    "ko": "기계를 고치는 아콘, 멀리서 수리하는 캐리어, 날아다니는 실드 배터리, 세 종족 건물의 불을 끄는 SCV.",
+    "en": "Archons that fix machines, Carriers that repair from afar, a flying Shield Battery, SCVs that put out fires for all three races."
+   },
+   "keywords": {
+    "ko": ["힐", "회복", "치유", "힐러"],
+    "en": ["heal", "healer", "restore"]
+   },
+   "cover": "medic-triage-nova",
+   "count": 7,
+   "items": ["medic-triage-nova", "universal-auto-healer", "carrier-hangar-triage-remote-nanite", "airborne-orbital-shield-tanker-station", "ai-role-inversion-repair", "order66-vampiric-enemy-mana-shield-siphon", "terran-34pct-burn-trirace-scv-extinguisher"]
+  },
+  {
+   "id": "motion",
+   "hall": "movement",
+   "order": 21,
+   "label": {
+    "ko": "속도·활공·충돌",
+    "en": "Speed, Drift & Collisions"
+   },
+   "description": {
+    "ko": "미끄러지며 쏘고, 벽에 튕기고, 맵 경계에서 튀어 나가고, 유닛마다 다른 속도로 걷는다.",
+    "en": "Slide while shooting, bounce off walls, slingshot off the map edge, and walk at per-unit speeds."
+   },
+   "keywords": {
+    "ko": ["이속", "이동속도", "관성", "드리프트", "넉백", "대시"],
+    "en": ["move", "speed", "inertia", "knockback", "dash"]
+   },
+   "cover": "wall-slam-elastic-bounce",
+   "count": 11,
+   "items": ["run-gun-chasm-leap", "wall-slam-elastic-bounce", "ensnare-antimatter-hyperdrive-fleet", "air-border-clamp-subpixel-slingshot", "infantry-mc0-slide-gunfu", "inertia-drift-reverse", "carrierless-dogfight", "air-bit10-prespool-launch-airbrake", "opmove-isolated-physics-infantry", "walk-speed-scale", "air-unit-ground-navmesh-bind"]
+  },
+  {
+   "id": "teleports",
+   "hall": "movement",
+   "order": 22,
+   "label": {
+    "ko": "순간이동·리콜·포털",
+    "en": "Teleports, Recalls & Portals"
+   },
+   "description": {
+    "ko": "총알 맞은 자리로 군단을 부르고, 움직이는 셔틀 밑으로 나오고, 하던 일을 끊지 않고 점멸한다.",
+    "en": "Summon an army where a shot lands, step out under a moving Shuttle, blink without losing orders."
+   },
+   "keywords": {
+    "ko": ["텔레포트", "블링크", "점멸", "워프", "소환"],
+    "en": ["blink", "warp", "summon"]
+   },
+   "cover": "bullet-impact-orbital-drop-portal-gun",
+   "count": 12,
+   "items": ["bullet-impact-orbital-drop-portal-gun", "shuttle-portal", "airborne-twoway-nydus-wormhole", "pylon-warp-cop-boundary-blink", "instant-recall-blackhole", "moveunit-order-preserve-blink", "phase-dive-gasmine", "starport-stargate-anti-air-recall-firewall", "recall-lockdown-cryo-detonator", "anchor-warp", "chk-unit-cross-player-nydus-wormhole", "obstacle-unlocked-narrow-drop-teleport"]
+  },
+  {
+   "id": "transports",
+   "hall": "movement",
+   "order": 23,
+   "label": {
+    "ko": "수송과 납치",
+    "en": "Transports & Abductions"
+   },
+   "description": {
+    "ko": "수송선 안에 수송선을 싣고, 추락하는 승객을 공중에서 건지고, 땅의 유닛을 낚아챈다.",
+    "en": "Nest transports inside transports, rescue passengers midair, and snatch units off the ground."
+   },
+   "keywords": {
+    "ko": ["드랍", "수송선", "탑승", "하차"],
+    "en": ["drop", "load", "unload", "pick", "up"]
+   },
+   "cover": "shuttle-midair-hangar-portal-and-airlifted-base",
+   "count": 6,
+   "items": ["matryoshka-nested-air-transport", "midair-passenger-rescue-transfer", "ufo-abduction", "shuttle-midair-hangar-portal-and-airlifted-base", "human-order96-auto-airlift-taxi", "allied-shared-transport"]
+  },
+  {
+   "id": "hangars",
+   "hall": "movement",
+   "order": 24,
+   "label": {
+    "ko": "캐리어와 격납고",
+    "en": "Carriers & Hangars"
+   },
+   "description": {
+    "ko": "스캐럽을 쏘는 캐리어, 전투기를 싣는 배틀크루저, 인터셉터의 거리와 진형 바꾸기.",
+    "en": "A Carrier that fires Scarabs, a Battlecruiser with a fighter wing, and new Interceptor ranges and formations."
+   },
+   "keywords": {
+    "ko": ["격납고", "모선", "함재기"],
+    "en": ["mothership", "fighter", "bay"]
+   },
+   "cover": "interceptor-dim73-magnetic-meridian-strafe",
+   "count": 7,
+   "items": ["mothership-hangar-squadron", "scarab-machinegun-carrier", "interceptor-dim73-magnetic-meridian-strafe", "carrier-halt-range-leash-overdrive", "carrier-reaver-stop-swap", "reaver-homing-infested", "flagship-outhangar-armada-relay"]
+  },
+  {
+   "id": "passages",
+   "hall": "movement",
+   "order": 25,
+   "label": {
+    "ko": "문·다리·투명 벽",
+    "en": "Doors, Bridges & Invisible Walls"
+   },
+   "description": {
+    "ko": "전함으로 다리를 놓고, 건물을 문처럼 여닫고, 플레이어나 유닛 크기에 따라 길을 가른다.",
+    "en": "Bridge the sea with warships, open buildings like doors, and sort traffic by player or unit size."
+   },
+   "keywords": {
+    "ko": ["문", "게이트", "벽", "다리", "길막", "통과"],
+    "en": ["gate", "wall", "bridge", "block", "path"]
+   },
+   "cover": "battlecruiser-deck-sea-bridge",
+   "count": 7,
+   "items": ["battlecruiser-deck-sea-bridge", "building-gate-bit21-order151-eject", "keycard-forcefield", "chk-vf4-minitile-16px-unit-size-sieve-corridor", "astar-blind-door-wall", "moba-ghost-walk", "fow-door-custom-graphic-desync-cure"]
+  },
+  {
+   "id": "flying-buildings",
+   "hall": "bases",
+   "order": 26,
+   "label": {
+    "ko": "날아다니는 건물",
+    "en": "Flying Buildings"
+   },
+   "description": {
+    "ko": "하늘에서 적을 깔아뭉개는 기지, 날면서 쏘는 방어탑, 이륙하면 폭주하는 배럭.",
+    "en": "Bases that crush armies from the sky, towers that shoot in flight, Barracks that stampede after lift-off."
+   },
+   "keywords": {
+    "ko": ["이륙", "착륙", "공중", "건물"],
+    "en": ["lift", "land", "airborne", "structure"]
+   },
+   "cover": "orbital-base-slam-one-frame-truce",
+   "count": 6,
+   "items": ["orbital-base-slam-one-frame-truce", "flying-attack-turrets", "liftoff-button-feral-junkyard-dog-stampede", "flying-refinery-airborne-geyser-delivery", "airborne-command-bastion-morph-tree", "flying-addon-remote-tether-neutral-hijack"]
+  },
+  {
+   "id": "construction",
+   "hall": "bases",
+   "order": 27,
+   "label": {
+    "ko": "새로운 건설 방식",
+    "en": "New Ways to Build"
+   },
+   "description": {
+    "ko": "혼자 완공되는 건물, 땅에서 용접한 배틀크루저, 여럿이 함께 짓는 사령부.",
+    "en": "Buildings that finish alone, a Battlecruiser welded on the ground, a base built by many hands."
+   },
+   "keywords": {
+    "ko": ["건축", "짓기", "건설", "워프"],
+    "en": ["construct", "builder", "warp", "in"]
+   },
+   "cover": "scv-drydock-battlecruiser-weld",
+   "count": 8,
+   "items": ["terran-self-building-scv-free", "scv-drydock-battlecruiser-weld", "order33-coop-multibuilder-swarm", "airborne-crossrace-combat-engineer", "scv-universal-architect-build", "khala-templar-hero-warp", "pathingflags-bit0-remote-chasm-build", "addon-bit-probe-hologram-decoy-warp"]
+  },
+  {
+   "id": "placement",
+   "hall": "bases",
+   "order": 28,
+   "label": {
+    "ko": "지을 수 없던 자리",
+    "en": "Building Where You Couldn't"
+   },
+   "description": {
+    "ko": "깊은 바다, 절벽, 강철 바닥, 검은 안개, 적 점막, 다른 건물 위에 짓는다.",
+    "en": "Build on deep ocean, cliffs, steel floors, black fog, enemy creep or another building."
+   },
+   "keywords": {
+    "ko": ["건물", "배치", "크립", "자리", "심시티"],
+    "en": ["build", "location", "terrain", "creep", "simcity"]
+   },
+   "cover": "chk-water-0x64f0-ocean-and-cliff-buildable-fortress",
+   "count": 8,
+   "items": ["chk-water-0x64f0-ocean-and-cliff-buildable-fortress", "chk-grayfog-ramp-probe-enemy-creep-cannon-warp", "black-fog-build", "chk-cv5-4000-bit15-human-drone-indoor-zerg-build", "fog-gas-bypass-crossrace-extractor-geyser", "installation-beacon-build", "requirescreep-3tile-depot-bypass-trirace-hug", "active-tile-occupancy"]
+  },
+  {
+   "id": "production",
+   "hall": "bases",
+   "order": 29,
+   "label": {
+    "ko": "생산과 애드온",
+    "en": "Production & Add-Ons"
+   },
+   "description": {
+    "ko": "날면서 유닛을 뽑는 캐리어, 걸어 다니며 유충을 낳는 모체, 맵 반대편에 붙는 애드온.",
+    "en": "A Carrier that trains in flight, a walking brood mother, add-ons attached across the map."
+   },
+   "keywords": {
+    "ko": ["생산", "뽑기", "훈련", "대기열"],
+    "en": ["train", "queue", "spawner"]
+   },
+   "cover": "crossrace-addon-dock-nexus-hatchery",
+   "count": 10,
+   "items": ["flying-carrier-secorder38-airborne-factory", "order78-mobile-brood-mother", "infested-cc-5slot-fortress-printer", "burning-factory-embryo-swap-rubble-birth", "cancel-to-drone-crossrace-hatch", "order32-zeroloc-warpgate-unit-factory", "crossrace-addon-dock-nexus-hatchery", "chk-unit-infinite-remote-addon-dock", "cross-chasm-satellite-addon-dock", "condslot-click-autofill-production"]
+  },
+  {
+   "id": "workers",
+   "hall": "bases",
+   "order": 30,
+   "label": {
+    "ko": "일꾼과 자원",
+    "en": "Workers & Resources"
+   },
+   "description": {
+    "ko": "걸어 다니는 광물, 적 가스를 훔치는 SCV, 자원을 캐는 드라군, 떨어진 광물 줍기.",
+    "en": "Walking minerals, gas thieves, Dragoons that harvest, and loot dropped by fallen workers."
+   },
+   "keywords": {
+    "ko": ["채취", "채광", "미네랄", "가스", "경제", "자원"],
+    "en": ["mining", "harvest", "economy", "gas"]
+   },
+   "cover": "dragoon-harvest-mineral-and-gas",
+   "count": 9,
+   "items": ["living-mineral-titan-airborne-harvest", "enemy-refinery-gas-heist", "dragoon-harvest-mineral-and-gas", "order97-mineral-heist-relocation", "fallen-worker-loot-economy", "useweapon-harvest", "sc2-garrison-refinery-auto-mining", "resource-d3-lock-bypass-concurrent-harvest", "chk-thg2-id214-live-start-location-depot"]
+  },
+  {
+   "id": "morphs",
+   "hall": "bases",
+   "order": 31,
+   "label": {
+    "ko": "변신과 합체",
+    "en": "Morphs & Mergers"
+   },
+   "description": {
+    "ko": "살아 있는 유닛을 그 자리에서 다른 유닛이나 건물로 바꾸고, 적을 삼켜 진화한다.",
+    "en": "Turn a living unit into another unit or a building, or devour an enemy to evolve."
+   },
+   "keywords": {
+    "ko": ["변태", "진화", "폴리모프", "합체"],
+    "en": ["transform", "evolve", "polymorph", "merge"]
+   },
+   "cover": "queen-infest-flying-cc-carrier-mothership",
+   "count": 8,
+   "items": ["predatory-enemy-archon-assimilation", "order42-live-polymorph", "tank-fortify-turret-crowned-bastion", "queen-infest-flying-cc-carrier-mothership", "zealot-self-morph-photon-cannon", "nonbuilding-cmdcard-multimorph", "orders-unk9-stasis-icecube-archon-devour", "instant-modeswitch-6order-suite"]
+  },
+  {
+   "id": "pylon-power",
+   "hall": "bases",
+   "order": 32,
+   "label": {
+    "ko": "파일런 전력",
+    "en": "Pylon Power"
+   },
+   "description": {
+    "ko": "전기를 옮기고, 훔치고, 한꺼번에 끊는다. 테란과 저그 건물도 전력망에 묶는다.",
+    "en": "Move power, steal it or cut it all at once, and put Terran and Zerg buildings on the grid."
+   },
+   "keywords": {
+    "ko": ["전력", "정전", "동력", "사이오닉"],
+    "en": ["psi", "electricity", "blackout"]
+   },
+   "cover": "hallucinated-pylon-1byte-phantom-powergrid",
+   "count": 5,
+   "items": ["moving-warp-prism", "hallucinated-pylon-1byte-phantom-powergrid", "pylon-head-fuse-grid-decapitation", "rally-unit-psi-power-switchboard", "trirace-pylon-powergrid-bunker-paradox"]
+  },
+  {
+   "id": "bosses",
+   "hall": "forces",
+   "order": 33,
+   "label": {
+    "ko": "보스와 합체 유닛",
+    "en": "Bosses & Composite Creatures"
+   },
+   "description": {
+    "ko": "부위가 따로 부서지는 보스, 잘라도 살아나는 지네, 병사 40명을 붙여 굴리는 공.",
+    "en": "Bosses that break part by part, a centipede that survives cutting, a rolling ball of 40 soldiers."
+   },
+   "keywords": {
+    "ko": ["보스", "레이드", "거대", "부위파괴"],
+    "en": ["raid", "giant", "multipart"]
+   },
+   "cover": "multipart-boss-same-frame-death-latch",
+   "count": 7,
+   "items": ["severed-centipede-new-head", "living-army-rolling-ball", "multipart-boss-same-frame-death-latch", "imgstack-color-stamp-composite-engine", "targetfinder-movsx-ghost-hitbox-and-oneway-wall", "storm-latch-boss-focusfire-cap", "transport-handle-boss-console"]
+  },
+  {
+   "id": "autopilot",
+   "hall": "forces",
+   "order": 34,
+   "label": {
+    "ko": "알아서 움직이는 아군",
+    "en": "Allies on Autopilot"
+   },
+   "description": {
+    "ko": "스스로 주문을 걸고, 다치면 고치러 가고, 지뢰를 깔고, 길목에 숨는 내 유닛.",
+    "en": "Your own units cast, go in for repairs, lay mines and set ambushes without orders."
+   },
+   "keywords": {
+    "ko": ["자동", "오토캐스트", "자율"],
+    "en": ["automatic", "autocast", "self-running"]
+   },
+   "cover": "human-autocast",
+   "count": 9,
+   "items": ["human-autocast", "human-cyborg-ai-copilot", "human-ai-terran-pitstop-repair-loop", "human-medic-mapwide-triage", "human-militaryai-zerg-burrow-ambush", "human-militaryai-vulture-minefield-logistics", "arbiter-auto-rescue-recall", "aiscript-areatown-human-shield-recall", "aiscript-human-fog-piercing-hunt"]
+  },
+  {
+   "id": "computer-ai",
+   "hall": "forces",
+   "order": 35,
+   "label": {
+    "ko": "컴퓨터 AI 다루기",
+    "en": "Steering the Computer AI"
+   },
+   "description": {
+    "ko": "컴퓨터 부대의 호위, 출격, 후퇴, 잠을 깨우는 조건을 바꾼다.",
+    "en": "Change how computer squads escort, deploy, hold back and wake up."
+   },
+   "keywords": {
+    "ko": ["인공지능", "컴까", "컴퓨터", "경비"],
+    "en": ["npc", "guard", "cpu", "enemy"]
+   },
+   "cover": "boss-flagship-formation",
+   "count": 10,
+   "items": ["boss-flagship-formation", "chk-convoy-dismount-fight-remount", "chk-order-slot3-sleeping-guards", "aiscript-human-ally-defense-beacon", "open-door-global-ai-wakeup", "ai-50pct-cowardice-vs-6-expendables", "acid-spore4-global-ai-frenzy", "p9-p11-combat-ai", "order165-same-tick-survival-ai-order-purge", "aiscript-safe-upgrade-stop-hotswap"]
+  },
+  {
+   "id": "ownership",
+   "hall": "forces",
+   "order": 36,
+   "label": {
+    "ko": "유닛 빼앗고 넘기기",
+    "en": "Stealing & Handing Over Units"
+   },
+   "description": {
+    "ko": "기함을 빼앗고, 왕에게 닿아 진영을 통째로 얻고, 하던 일을 끊지 않고 주인을 바꾼다.",
+    "en": "Hijack a flagship, win a whole faction by reaching its king, and change owners without breaking orders."
+   },
+   "keywords": {
+    "ko": ["소유권", "마인드컨트롤", "탈취", "하이재킹", "양도"],
+    "en": ["mind", "control", "hijack", "transfer", "give"]
+   },
+   "cover": "parasitic-boarding-flagship-hijack",
+   "count": 7,
+   "items": ["parasitic-boarding-flagship-hijack", "order161-king-faction-defection", "observer-techreq-building-mindcontrol", "seamless-order-preserve-give", "silo-order37-direct-owner-conduit", "companion-link-precision-give", "chk-aiscript-rscu-neutral-mineral-geyser-rescue"]
+  },
+  {
+   "id": "alliances",
+   "hall": "forces",
+   "order": 37,
+   "label": {
+    "ko": "동맹·승패·게임 규칙",
+    "en": "Alliances, Victory & Game Rules"
+   },
+   "description": {
+    "ko": "내전과 배신, 깃발 뺏기, 플레이어마다 따로 뜨는 승리, 대기실에 안 보이는 세력.",
+    "en": "Civil wars and betrayals, capture the flag, per-player victory and factions hidden from the lobby."
+   },
+   "keywords": {
+    "ko": ["동맹", "배신", "승리", "패배", "무승부", "깃발", "대기실"],
+    "en": ["win", "lose", "defeat", "ctf", "lobby", "team"]
+   },
+   "cover": "self-hostility-civil-war-amnesty",
+   "count": 10,
+   "items": ["self-hostility-civil-war-amnesty", "order162-friendly-fire-ally-betrayal", "chk-trig-alliance12-oob-enemy-betrayal", "goliath-native-ctf-flag-run", "live-expansion-flag-original-bw-timeslip", "runtime-game-header-rules", "direct-outcome-latch-bypass", "chk-trig-flag02-silent-outcome4-lock", "chk-forc-ff-shadow-force-zero-multi-hidden-ai", "chk-ownr04-rescueactive-hidden-force-order-immune-bodyguard"]
+  },
+  {
+   "id": "ground",
+   "hall": "terrain",
+   "order": 38,
+   "label": {
+    "ko": "땅 그림·점막·타일",
+    "en": "Ground Art, Creep & Tiles"
+   },
+   "description": {
+    "ko": "바닥에 영상을 틀고, 점막을 한 칸씩 칠하고, 겉보기와 성질이 다른 타일을 깐다.",
+    "en": "Play video on the floor, paint creep tile by tile, and lay tiles that behave unlike they look."
+   },
+   "keywords": {
+    "ko": ["크립", "타일", "지형", "바닥", "맵"],
+    "en": ["creep", "terrain", "floor"]
+   },
+   "cover": "terrain-video",
+   "count": 9,
+   "items": ["terrain-video", "realtime-terrain-swap", "creep-paint-erase", "grdsprol-marine-box-lidar-contour", "nonselect-floor-decal", "creep-highway", "chk-mtxm-bit15-invisible-permanent-creep", "chk-mtxm-bit15-solid-cliff-interior-drop-prison", "cv5-bit4-identical-flat-tile-ghost-cover"]
+  },
+  {
+   "id": "fog",
+   "hall": "terrain",
+   "order": 39,
+   "label": {
+    "ko": "안개와 시야",
+    "en": "Fog & Sight"
+   },
+   "description": {
+    "ko": "시야를 맞바꾸고, 안개를 밝게 뒤집고, 쳐다보면 멈추는 석상을 세운다.",
+    "en": "Swap vision between players, invert the fog, and raise a statue that freezes when watched."
+   },
+   "keywords": {
+    "ko": ["안개", "시야", "정찰", "어둠", "미니맵"],
+    "en": ["vision", "darkness", "scouting", "minimap"]
+   },
+   "cover": "fog-snapshot-mode13-vanish-and-xray-mirror-city",
+   "count": 10,
+   "items": ["order133-live-fog-eye-sensor", "sharedvision-selfstrip-blindswap-flashlight", "brightness-62-fow-photonegative-eclipse", "fog-snapshot-mode13-vanish-and-xray-mirror-city", "chk-vx4-identical-flat-rampless-elevation-curtain", "cthingy-sprite129-explored-fog-sonar", "geyser-parasite-ward-after-demolition", "placement-size-signed-overflow-fog-xray-and-freeze", "mstate-3-turret-root-blackout", "minimap-ghost-and-spy"]
+  },
+  {
+   "id": "stealth",
+   "hall": "terrain",
+   "order": 40,
+   "label": {
+    "ko": "은폐와 탐지",
+    "en": "Cloaking & Detection"
+   },
+   "description": {
+    "ko": "아비터가 숨긴 대군, 튀어나오는 매복, 고른 플레이어에게만 보이는 유닛, 맵 끝까지 보는 탐지기.",
+    "en": "Armies hidden by an Arbiter, pop-up ambushes, units only some players see, map-wide detection."
+   },
+   "keywords": {
+    "ko": ["클로킹", "투명", "은신", "잠복", "매복", "디텍터"],
+    "en": ["invisible", "stealth", "burrow", "ambush", "detector"]
+   },
+   "cover": "arbiter-lockdown-unveils-hidden-army",
+   "count": 12,
+   "items": ["arbiter-lockdown-unveils-hidden-army", "popup-ambush-turret", "selective-invis-xray", "e4-phase-cloak-detector-immunity-and-selective-truesight", "weapon34-fog-stealth-sniper", "csprite-flag40-solid-cloak-and-zero-shimmer-stealth", "drawmode2-4-cloaking-tick-self-cloak-and-anti-cloak-strip", "order116-universal-burrow-cloak", "beta-floor-hatch-204-selfcloak-vault", "parasite-enemy-detector-betrayal", "optical-flare-2byte-building-detector-lobotomy-and-bunker-myopia", "global-passive-truesight"]
+  },
+  {
+   "id": "skills",
+   "hall": "interface",
+   "order": 41,
+   "label": {
+    "ko": "스킬·버튼·조준 화면",
+    "en": "Skills, Buttons & Targeting"
+   },
+   "description": {
+    "ko": "영웅 스킬, 단축키, 조준 커서, 배치 격자, 여러 쪽짜리 명령 카드를 만든다.",
+    "en": "Build hero skills, hotkeys, targeting cursors, placement grids and multi-page command cards."
+   },
+   "keywords": {
+    "ko": ["스킬", "단축키", "버튼", "커맨드", "명령카드", "스킬샷"],
+    "en": ["ability", "hotkey", "command", "card", "skillshot"]
+   },
+   "cover": "req-ff0d-native-12caster-smartcast",
+   "count": 12,
+   "items": ["split-range-skillshot-15", "hero-106ch-fifo-router", "hotkey-cooldown-fallthrough", "vector-target-cursor", "req-ff0d-native-12caster-smartcast", "attack-order16-squad-cocast-dispatch", "squad-synergy-card", "scr-var-250page-button-os-rollback", "trigger-ghost-placement", "death-table-train-req", "mapwide-64-hologram-anchor-overlay", "chk-tecx-energycost-shl8-u16-wrap-free-cast"]
+  },
+  {
+   "id": "panels",
+   "hall": "interface",
+   "order": 42,
+   "label": {
+    "ko": "상태창과 인벤토리",
+    "en": "Status Panels & Inventories"
+   },
+   "description": {
+    "ko": "아래 상태창에 스킬바, 아이템 칸, 게이지, 파티 목록을 띄운다.",
+    "en": "Put skill bars, item slots, gauges and party lists in the bottom panel."
+   },
+   "keywords": {
+    "ko": ["인벤토리", "아이템", "인터페이스", "UI", "HUD", "와이어프레임"],
+    "en": ["item", "inventory", "ui", "hud", "wireframe"]
+   },
+   "cover": "hero-queue-actionbar",
+   "count": 8,
+   "items": ["wireframe-inventory-8", "hero-queue-actionbar", "ghost-party-panel", "channeling-buff-gauge", "status-selection-remote-mana", "wireframe-grp-header-228-oob-unlock", "chk-unix-phantom-shield-10000-hide-hp-text", "disabled-4race-powerdown-and-neutral-hallucination-alarm"]
+  },
+  {
+   "id": "rings",
+   "hall": "interface",
+   "order": 43,
+   "label": {
+    "ko": "선택원과 체력바",
+    "en": "Selection Rings & HP Bars"
+   },
+   "description": {
+    "ko": "크기와 색을 바꾸고, 깜빡이게 하고, 클릭하지 않아도 늘 띄운다.",
+    "en": "Resize them, recolor them, make them blink, or keep them up without a click."
+   },
+   "keywords": {
+    "ko": ["선택원", "피통", "HP바", "셀렉션"],
+    "en": ["health", "bar", "circle", "ui"]
+   },
+   "cover": "order118-live-ring-hpbar-morph",
+   "count": 5,
+   "items": ["selcircle-snapshot-quadcolor-black-ring", "order118-live-ring-hpbar-morph", "selcircle-iscript-pulse-reticle-and-pool-guard", "hpbar-width-scale", "noclick-hpbar-persist"]
+  },
+  {
+   "id": "orders",
+   "hall": "interface",
+   "order": 44,
+   "label": {
+    "ko": "선택과 예약 명령",
+    "en": "Selecting & Queuing Orders"
+   },
+   "description": {
+    "ko": "섞인 부대에서 핵심만 고르고, 시즈와 마법을 Shift로 예약하고, 클릭되지 않는 유닛을 만든다.",
+    "en": "Pick the key units from a crowd, Shift-queue sieges and spells, and make units that cannot be clicked."
+   },
+   "keywords": {
+    "ko": ["부대지정", "드래그", "쉬프트", "예약", "컨트롤"],
+    "en": ["control", "group", "drag", "shift", "micro"]
+   },
+   "cover": "dragbox-elevation-index0-priority-magnet",
+   "count": 7,
+   "items": ["dragbox-elevation-index0-priority-magnet", "orders8-native-modeswitch-shift-queue", "orderqueuecount-unlimited-shift-queue", "trampoline-larva-select", "selection-safe-command", "spawn-subunit-flag-unselectable-nocollide", "images2-bit20-clickthrough-and-weakpoint-hitbox"]
+  },
+  {
+   "id": "camera",
+   "hall": "interface",
+   "order": 45,
+   "label": {
+    "ko": "커서와 카메라",
+    "en": "Cursor & Camera"
+   },
+   "description": {
+    "ko": "커서로 유닛을 집어 던지고, 화면을 부드럽게 옮기고, 첫 화면을 사람마다 다르게 연다.",
+    "en": "Throw units with the cursor, glide the camera, and open the game on a different view for each viewer."
+   },
+   "keywords": {
+    "ko": ["마우스", "화면", "시점", "관전"],
+    "en": ["mouse", "view", "screen", "spectator"]
+   },
+   "cover": "cursor-god-hand-grab-throw",
+   "count": 5,
+   "items": ["cursor-god-hand-grab-throw", "tank-turret-cursor-follow", "cursor-marker-iscript-click-ring-hijack", "inputmanager-write-100hz-camera-and-ui-events", "chk-zero-unit-observer-camera-split"]
+  },
+  {
+   "id": "text",
+   "hall": "interface",
+   "order": 46,
+   "label": {
+    "ko": "글자·채팅·순위표",
+    "en": "Text, Chat & Scoreboards"
+   },
+   "description": {
+    "ko": "글자 연출, 게임이 보내는 채팅, 근접 무전, 플레이어마다 다른 순위표와 타이머.",
+    "en": "Text effects, in-game chat lines, proximity radio, and per-player leaderboards and timers."
+   },
+   "keywords": {
+    "ko": ["텍스트", "자막", "채팅", "리더보드", "타이머"],
+    "en": ["subtitle", "leaderboard", "timer", "font"]
+   },
+   "cover": "text-buffer-inplace-fade-typing",
+   "count": 5,
+   "items": ["text-buffer-inplace-fade-typing", "aiscript-live-dynamic-chat", "rx-directed-chat-firewall-matrix", "pure-read-per-player-leaderboard", "paused-local-countdown-tri-hud"]
+  },
+  {
+   "id": "voice",
+   "hall": "interface",
+   "order": 47,
+   "label": {
+    "ko": "소리와 초상화",
+    "en": "Sounds & Portraits"
+   },
+   "description": {
+    "ko": "효과음과 아나운서 음성을 골라 틀고, 유닛마다 다른 얼굴을 띄운다.",
+    "en": "Play any sound effect or announcer line and give each unit its own face."
+   },
+   "keywords": {
+    "ko": ["사운드", "음성", "대사", "효과음", "음악", "성우"],
+    "en": ["audio", "sfx", "music", "dialogue"]
+   },
+   "cover": "readysound-106-oob-building-hatch-crossrace-voice-possession",
+   "count": 9,
+   "items": ["sfx1144-1645-paid-announcer-5cast-live-unit-lipsync-booth", "order106-dynamic-1144-sfx-synthesizer", "flag82-per-instance-portrait-router", "readysound-106-oob-building-hatch-crossrace-voice-possession", "mineral-cost-oob-portrait-transmission", "campaign-index-57f244-28-32-mass-advisor-portrait-morph", "order125-ghostless-trirace-nuke-advisor", "portrait61-1997-beta-nbiker-debug-f00-t00-and-orphan-casc-voice-vault", "bgm-safe-speech-mute"]
+  },
+  {
+   "id": "toolbox",
+   "hall": "tools",
+   "order": 48,
+   "label": {
+    "ko": "맵 제작 도구",
+    "en": "Mapmaker's Toolbox"
+   },
+   "description": {
+    "ko": "좌표로 유닛 세우기, 길찾기 경유점, 지을 수 있는지 묻기, 창 사이로 값 보내기, 유닛 칸 예약.",
+    "en": "Spawn by coordinates, extract path waypoints, query buildability, send values between players, reserve unit slots."
+   },
+   "keywords": {
+    "ko": ["도구", "라이브러리", "길찾기", "동기화", "로케이션", "좌표"],
+    "en": ["utility", "library", "pathfinding", "sync", "location"]
+   },
+   "cover": "aiscript-zero-loc-spawn",
+   "count": 8,
+   "items": ["aiscript-zero-loc-spawn", "dynamic-uid-printer", "engine-astar-waypoints", "placement-oracle", "local-to-sync-channels-suite", "reserved-cannot-pool", "deterministic-death-attribution-and-ally-splash-rollback", "chk-mrgn-highword-0x40000000-consumer-split"]
+  }
+ ],
+ "facets": {
+  "units": {
+   "label": {
+    "ko": "유닛",
+    "en": "Units"
+   },
+   "match": "any",
+   "groups": [
+    {
+     "id": "terran",
+     "label": {
+      "ko": "테란",
+      "en": "Terran"
+     }
+    },
+    {
+     "id": "zerg",
+     "label": {
+      "ko": "저그",
+      "en": "Zerg"
+     }
+    },
+    {
+     "id": "protoss",
+     "label": {
+      "ko": "프로토스",
+      "en": "Protoss"
+     }
+    },
+    {
+     "id": "building",
+     "label": {
+      "ko": "건물·자원",
+      "en": "Buildings & Resources"
+     }
+    }
+   ],
+   "options": [
+    {
+     "id": "marine",
+     "group": "terran",
+     "label": {
+      "ko": "마린",
+      "en": "Marine"
+     },
+     "aliases": {
+      "ko": ["해병", "스팀"],
+      "en": []
+     },
+     "count": 80
+    },
+    {
+     "id": "firebat",
+     "group": "terran",
+     "label": {
+      "ko": "파이어뱃",
+      "en": "Firebat"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 10
+    },
+    {
+     "id": "ghost",
+     "group": "terran",
+     "label": {
+      "ko": "고스트",
+      "en": "Ghost"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 15
+    },
+    {
+     "id": "medic",
+     "group": "terran",
+     "label": {
+      "ko": "메딕",
+      "en": "Medic"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 11
+    },
+    {
+     "id": "scv",
+     "group": "terran",
+     "label": {
+      "ko": "SCV",
+      "en": "SCV"
+     },
+     "aliases": {
+      "ko": ["일꾼", "에스씨비"],
+      "en": ["worker"]
+     },
+     "count": 22
+    },
+    {
+     "id": "vulture",
+     "group": "terran",
+     "label": {
+      "ko": "벌처",
+      "en": "Vulture"
+     },
+     "aliases": {
+      "ko": ["벌쳐"],
+      "en": []
+     },
+     "count": 12
+    },
+    {
+     "id": "spider-mine",
+     "group": "terran",
+     "label": {
+      "ko": "스파이더 마인",
+      "en": "Spider Mine"
+     },
+     "aliases": {
+      "ko": ["지뢰"],
+      "en": []
+     },
+     "count": 9
+    },
+    {
+     "id": "siege-tank",
+     "group": "terran",
+     "label": {
+      "ko": "시즈 탱크",
+      "en": "Siege Tank"
+     },
+     "aliases": {
+      "ko": ["전차"],
+      "en": []
+     },
+     "count": 41
+    },
+    {
+     "id": "goliath",
+     "group": "terran",
+     "label": {
+      "ko": "골리앗",
+      "en": "Goliath"
+     },
+     "aliases": {
+      "ko": ["골럇"],
+      "en": []
+     },
+     "count": 9
+    },
+    {
+     "id": "wraith",
+     "group": "terran",
+     "label": {
+      "ko": "레이스",
+      "en": "Wraith"
+     },
+     "aliases": {
+      "ko": ["레이쓰"],
+      "en": []
+     },
+     "count": 13
+    },
+    {
+     "id": "dropship",
+     "group": "terran",
+     "label": {
+      "ko": "드랍십",
+      "en": "Dropship"
+     },
+     "aliases": {
+      "ko": ["드롭십", "수송선"],
+      "en": ["transport"]
+     },
+     "count": 11
+    },
+    {
+     "id": "valkyrie",
+     "group": "terran",
+     "label": {
+      "ko": "발키리",
+      "en": "Valkyrie"
+     },
+     "aliases": {
+      "ko": [],
+      "en": ["valk"]
+     },
+     "count": 5
+    },
+    {
+     "id": "science-vessel",
+     "group": "terran",
+     "label": {
+      "ko": "사이언스 베슬",
+      "en": "Science Vessel"
+     },
+     "aliases": {
+      "ko": ["사베"],
+      "en": ["sv"]
+     },
+     "count": 9
+    },
+    {
+     "id": "battlecruiser",
+     "group": "terran",
+     "label": {
+      "ko": "배틀크루저",
+      "en": "Battlecruiser"
+     },
+     "aliases": {
+      "ko": ["전함", "배쉽", "BC"],
+      "en": ["bc"]
+     },
+     "count": 45
+    },
+    {
+     "id": "drone",
+     "group": "zerg",
+     "label": {
+      "ko": "드론",
+      "en": "Drone"
+     },
+     "aliases": {
+      "ko": ["일꾼"],
+      "en": ["worker"]
+     },
+     "count": 7
+    },
+    {
+     "id": "larva-egg",
+     "group": "zerg",
+     "label": {
+      "ko": "라바·알",
+      "en": "Larva & Egg"
+     },
+     "aliases": {
+      "ko": ["유충", "애벌레"],
+      "en": ["larvae"]
+     },
+     "count": 4
+    },
+    {
+     "id": "overlord",
+     "group": "zerg",
+     "label": {
+      "ko": "오버로드",
+      "en": "Overlord"
+     },
+     "aliases": {
+      "ko": [],
+      "en": ["ovie"]
+     },
+     "count": 9
+    },
+    {
+     "id": "zergling",
+     "group": "zerg",
+     "label": {
+      "ko": "저글링",
+      "en": "Zergling"
+     },
+     "aliases": {
+      "ko": [],
+      "en": ["ling"]
+     },
+     "count": 10
+    },
+    {
+     "id": "hydralisk",
+     "group": "zerg",
+     "label": {
+      "ko": "히드라리스크",
+      "en": "Hydralisk"
+     },
+     "aliases": {
+      "ko": [],
+      "en": ["hydra"]
+     },
+     "count": 10
+    },
+    {
+     "id": "lurker",
+     "group": "zerg",
+     "label": {
+      "ko": "럴커",
+      "en": "Lurker"
+     },
+     "aliases": {
+      "ko": ["러커"],
+      "en": []
+     },
+     "count": 9
+    },
+    {
+     "id": "mutalisk",
+     "group": "zerg",
+     "label": {
+      "ko": "뮤탈리스크",
+      "en": "Mutalisk"
+     },
+     "aliases": {
+      "ko": [],
+      "en": ["muta"]
+     },
+     "count": 12
+    },
+    {
+     "id": "guardian",
+     "group": "zerg",
+     "label": {
+      "ko": "가디언",
+      "en": "Guardian"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 4
+    },
+    {
+     "id": "devourer",
+     "group": "zerg",
+     "label": {
+      "ko": "디바우러",
+      "en": "Devourer"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 1
+    },
+    {
+     "id": "queen",
+     "group": "zerg",
+     "label": {
+      "ko": "퀸",
+      "en": "Queen"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 7
+    },
+    {
+     "id": "defiler",
+     "group": "zerg",
+     "label": {
+      "ko": "디파일러",
+      "en": "Defiler"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 4
+    },
+    {
+     "id": "ultralisk",
+     "group": "zerg",
+     "label": {
+      "ko": "울트라리스크",
+      "en": "Ultralisk"
+     },
+     "aliases": {
+      "ko": [],
+      "en": ["ultra"]
+     },
+     "count": 24
+    },
+    {
+     "id": "broodling",
+     "group": "zerg",
+     "label": {
+      "ko": "브루들링",
+      "en": "Broodling"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 3
+    },
+    {
+     "id": "infested-terran",
+     "group": "zerg",
+     "label": {
+      "ko": "감염된 테란",
+      "en": "Infested Terran"
+     },
+     "aliases": {
+      "ko": ["인페스티드", "자폭병"],
+      "en": []
+     },
+     "count": 5
+    },
+    {
+     "id": "probe",
+     "group": "protoss",
+     "label": {
+      "ko": "프로브",
+      "en": "Probe"
+     },
+     "aliases": {
+      "ko": ["일꾼"],
+      "en": ["worker"]
+     },
+     "count": 9
+    },
+    {
+     "id": "zealot",
+     "group": "protoss",
+     "label": {
+      "ko": "질럿",
+      "en": "Zealot"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 35
+    },
+    {
+     "id": "dragoon",
+     "group": "protoss",
+     "label": {
+      "ko": "드라군",
+      "en": "Dragoon"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 32
+    },
+    {
+     "id": "high-templar",
+     "group": "protoss",
+     "label": {
+      "ko": "하이 템플러",
+      "en": "High Templar"
+     },
+     "aliases": {
+      "ko": ["하템"],
+      "en": ["ht"]
+     },
+     "count": 19
+    },
+    {
+     "id": "dark-templar",
+     "group": "protoss",
+     "label": {
+      "ko": "다크 템플러",
+      "en": "Dark Templar"
+     },
+     "aliases": {
+      "ko": ["닥템"],
+      "en": ["dt"]
+     },
+     "count": 4
+    },
+    {
+     "id": "archon",
+     "group": "protoss",
+     "label": {
+      "ko": "아콘",
+      "en": "Archon"
+     },
+     "aliases": {
+      "ko": ["아칸"],
+      "en": []
+     },
+     "count": 20
+    },
+    {
+     "id": "dark-archon",
+     "group": "protoss",
+     "label": {
+      "ko": "다크 아콘",
+      "en": "Dark Archon"
+     },
+     "aliases": {
+      "ko": ["닥아", "다크아칸"],
+      "en": ["da"]
+     },
+     "count": 9
+    },
+    {
+     "id": "reaver",
+     "group": "protoss",
+     "label": {
+      "ko": "리버",
+      "en": "Reaver"
+     },
+     "aliases": {
+      "ko": ["스캐럽"],
+      "en": ["scarab"]
+     },
+     "count": 10
+    },
+    {
+     "id": "shuttle",
+     "group": "protoss",
+     "label": {
+      "ko": "셔틀",
+      "en": "Shuttle"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 11
+    },
+    {
+     "id": "observer",
+     "group": "protoss",
+     "label": {
+      "ko": "옵저버",
+      "en": "Observer"
+     },
+     "aliases": {
+      "ko": [],
+      "en": ["obs"]
+     },
+     "count": 5
+    },
+    {
+     "id": "scout",
+     "group": "protoss",
+     "label": {
+      "ko": "스카웃",
+      "en": "Scout"
+     },
+     "aliases": {
+      "ko": ["스카우트"],
+      "en": []
+     },
+     "count": 5
+    },
+    {
+     "id": "corsair",
+     "group": "protoss",
+     "label": {
+      "ko": "커세어",
+      "en": "Corsair"
+     },
+     "aliases": {
+      "ko": [],
+      "en": ["sair"]
+     },
+     "count": 4
+    },
+    {
+     "id": "carrier",
+     "group": "protoss",
+     "label": {
+      "ko": "캐리어",
+      "en": "Carrier"
+     },
+     "aliases": {
+      "ko": ["인터셉터"],
+      "en": ["interceptor"]
+     },
+     "count": 20
+    },
+    {
+     "id": "arbiter",
+     "group": "protoss",
+     "label": {
+      "ko": "아비터",
+      "en": "Arbiter"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 8
+    },
+    {
+     "id": "command-center",
+     "group": "building",
+     "label": {
+      "ko": "커맨드 센터",
+      "en": "Command Center"
+     },
+     "aliases": {
+      "ko": ["커맨드센터", "사령부", "본진"],
+      "en": ["cc"]
+     },
+     "count": 11
+    },
+    {
+     "id": "bunker",
+     "group": "building",
+     "label": {
+      "ko": "벙커",
+      "en": "Bunker"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 11
+    },
+    {
+     "id": "supply-depot",
+     "group": "building",
+     "label": {
+      "ko": "서플라이 디포",
+      "en": "Supply Depot"
+     },
+     "aliases": {
+      "ko": ["보급고", "디팟"],
+      "en": []
+     },
+     "count": 6
+    },
+    {
+     "id": "barracks-factory",
+     "group": "building",
+     "label": {
+      "ko": "배럭·팩토리·스타포트",
+      "en": "Barracks, Factory & Starport"
+     },
+     "aliases": {
+      "ko": ["배럭스"],
+      "en": ["rax"]
+     },
+     "count": 18
+    },
+    {
+     "id": "missile-turret",
+     "group": "building",
+     "label": {
+      "ko": "미사일 터렛",
+      "en": "Missile Turret"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 5
+    },
+    {
+     "id": "hatchery",
+     "group": "building",
+     "label": {
+      "ko": "해처리",
+      "en": "Hatchery"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 8
+    },
+    {
+     "id": "sunken-spore",
+     "group": "building",
+     "label": {
+      "ko": "성큰·스포어",
+      "en": "Sunken & Spore"
+     },
+     "aliases": {
+      "ko": ["콜로니"],
+      "en": ["colony"]
+     },
+     "count": 3
+    },
+    {
+     "id": "nydus",
+     "group": "building",
+     "label": {
+      "ko": "나이더스 커널",
+      "en": "Nydus Canal"
+     },
+     "aliases": {
+      "ko": ["땅굴"],
+      "en": []
+     },
+     "count": 3
+    },
+    {
+     "id": "nexus",
+     "group": "building",
+     "label": {
+      "ko": "넥서스",
+      "en": "Nexus"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 7
+    },
+    {
+     "id": "pylon",
+     "group": "building",
+     "label": {
+      "ko": "파일런",
+      "en": "Pylon"
+     },
+     "aliases": {
+      "ko": ["파일론"],
+      "en": []
+     },
+     "count": 19
+    },
+    {
+     "id": "photon-cannon",
+     "group": "building",
+     "label": {
+      "ko": "포톤 캐논",
+      "en": "Photon Cannon"
+     },
+     "aliases": {
+      "ko": ["포토캐논"],
+      "en": []
+     },
+     "count": 21
+    },
+    {
+     "id": "gateway",
+     "group": "building",
+     "label": {
+      "ko": "게이트웨이",
+      "en": "Gateway"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 6
+    },
+    {
+     "id": "shield-battery",
+     "group": "building",
+     "label": {
+      "ko": "실드 배터리",
+      "en": "Shield Battery"
+     },
+     "aliases": {
+      "ko": [],
+      "en": []
+     },
+     "count": 2
+    },
+    {
+     "id": "gas-building",
+     "group": "building",
+     "label": {
+      "ko": "가스 건물",
+      "en": "Refinery, Extractor & Geyser"
+     },
+     "aliases": {
+      "ko": ["리파이너리", "익스트랙터", "어시밀레이터", "가이저", "간헐천"],
+      "en": ["refinery", "assimilator"]
+     },
+     "count": 8
+    },
+    {
+     "id": "mineral",
+     "group": "building",
+     "label": {
+      "ko": "미네랄",
+      "en": "Mineral Field"
+     },
+     "aliases": {
+      "ko": ["광물"],
+      "en": ["patch"]
+     },
+     "count": 7
+    }
+   ]
+  },
+  "maps": {
+   "label": {
+    "ko": "이런 맵에",
+    "en": "Good For"
+   },
+   "match": "any",
+   "options": [
+    {
+     "id": "rpg",
+     "label": {
+      "ko": "영웅·RPG",
+      "en": "Hero & RPG"
+     },
+     "description": {
+      "ko": "영웅 하나를 키우고 스킬을 쓰는 맵.",
+      "en": "Maps about growing a hero and using skills."
+     },
+     "count": 72
+    },
+    {
+     "id": "boss",
+     "label": {
+      "ko": "보스전",
+      "en": "Boss Fights"
+     },
+     "description": {
+      "ko": "큰 적 하나와 여럿이 싸우는 맵.",
+      "en": "Maps where many fight one big enemy."
+     },
+     "count": 52
+    },
+    {
+     "id": "defense",
+     "label": {
+      "ko": "디펜스",
+      "en": "Tower & Base Defense"
+     },
+     "description": {
+      "ko": "몰려오는 적을 막는 맵.",
+      "en": "Maps about holding off waves."
+     },
+     "count": 88
+    },
+    {
+     "id": "versus",
+     "label": {
+      "ko": "대전·파티",
+      "en": "PvP & Party Games"
+     },
+     "description": {
+      "ko": "플레이어끼리 겨루거나 어울려 노는 맵.",
+      "en": "Maps where players compete or play around together."
+     },
+     "count": 97
+    },
+    {
+     "id": "melee",
+     "label": {
+      "ko": "밀리·기지 운영",
+      "en": "Melee Mods & Base Building"
+     },
+     "description": {
+      "ko": "짓고 캐고 뽑는 원판 방식의 맵.",
+      "en": "Maps built on the usual gather, build and train loop."
+     },
+     "count": 89
+    },
+    {
+     "id": "stealth",
+     "label": {
+      "ko": "잠입·공포·탐험",
+      "en": "Stealth, Horror & Exploration"
+     },
+     "description": {
+      "ko": "숨고, 들키지 않고, 어둠 속을 걷는 맵.",
+      "en": "Maps about hiding, sneaking and walking in the dark."
+     },
+     "count": 44
+    },
+    {
+     "id": "maze",
+     "label": {
+      "ko": "미로·퍼즐·피하기",
+      "en": "Mazes, Puzzles & Dodging"
+     },
+     "description": {
+      "ko": "길을 찾고, 장치를 풀고, 탄을 피하는 맵.",
+      "en": "Maps about finding a way, working devices and dodging fire."
+     },
+     "count": 54
+    },
+    {
+     "id": "story",
+     "label": {
+      "ko": "스토리·컷신",
+      "en": "Story & Cutscenes"
+     },
+     "description": {
+      "ko": "장면을 꾸미고 이야기를 들려주는 맵.",
+      "en": "Maps that stage scenes and tell a story."
+     },
+     "count": 90
+    },
+    {
+     "id": "any",
+     "label": {
+      "ko": "어느 맵에나",
+      "en": "Any Map"
+     },
+     "description": {
+      "ko": "맵 종류를 가리지 않는 바탕 도구.",
+      "en": "Groundwork that fits any kind of map."
+     },
+     "count": 15
+    }
+   ]
+  },
+  "traits": {
+   "label": {
+    "ko": "특징",
+    "en": "Traits"
+   },
+   "match": "all",
+   "options": [
+    {
+     "id": "no-eud",
+     "label": {
+      "ko": "EUD 없이",
+      "en": "Works Without EUD"
+     },
+     "description": {
+      "ko": "기법 자체는 맵 파일 설정, 원판 트리거, 원판 주문만으로 된다. 시연 맵의 안내 글씨와 무대 연출은 따로다.",
+      "en": "The technique itself needs only map file settings, stock triggers or stock spells. Demo captions and staging are separate."
+     },
+     "count": 41
+    },
+    {
+     "id": "per-player",
+     "label": {
+      "ko": "플레이어마다 다른 화면",
+      "en": "Different for Each Player"
+     },
+     "description": {
+      "ko": "같은 순간에 플레이어마다 보이거나 들리는 것을 다르게 할 수 있다.",
+      "en": "At the same moment, each player can see or hear something different."
+     },
+     "count": 16
+    },
+    {
+     "id": "set-once",
+     "label": {
+      "ko": "한 번 걸어 두면 끝",
+      "en": "Set It Once"
+     },
+     "description": {
+      "ko": "한 번 설정하면 매 프레임 도는 트리거 없이 게임이 알아서 이어 간다고 글에 밝힌 기법.",
+      "en": "The article states that after one setup the game carries on by itself, with no per-frame trigger."
+     },
+     "count": 50
+    }
+   ]
+  }
+ },
+ "collections": [
+  {
+   "id": "start-here",
+   "order": 1,
+   "label": {
+    "ko": "처음 왔다면 이 열두 편",
+    "en": "Start With These Twelve"
+   },
+   "description": {
+    "ko": "설명을 읽지 않고 영상만 봐도 무슨 일인지 알 수 있는 장면들.",
+    "en": "Scenes you can follow from the video alone, no explanation needed."
+   },
+   "count": 12,
+   "items": ["battle-rewind-fallen-army-returns", "bullet-impact-orbital-drop-portal-gun", "living-army-rolling-ball", "sandevistan", "battlecruiser-deck-sea-bridge", "severed-centipede-new-head", "mortal-nuke-intercept-stasis-airburst-recall-capture", "orbital-base-slam-one-frame-truce", "cursor-god-hand-grab-throw", "terrain-video", "subunit-chain-zero-frame-explosion-dissection-shutter", "arbiter-lockdown-unveils-hidden-army"]
+  },
+  {
+   "id": "spectacle",
+   "order": 2,
+   "label": {
+    "ko": "눈이 먼저 놀라는 장면",
+    "en": "Pure Spectacle"
+   },
+   "description": {
+    "ko": "색과 빛과 폭발이 화면을 채우는 편들.",
+    "en": "Color, light and explosions that fill the screen."
+   },
+   "count": 12,
+   "items": ["mirror-skin-22color-zealot-army", "danmaku-sweeper", "army-240-pixel-live-screen", "imgolorig-lo-lockon-turret-compass", "beta-archon-emshit-5layer-lightning-cage", "self-heartbeat-frozen-barrage-thaw", "imgstack-color-stamp-composite-engine", "carpet-emp", "beta-dust-bilateral-mirror-bloom", "chk-thg2-owner176-customscore-zero-eud-256color-disco", "warpflash-eternal-radiant-aura", "grdsprol-marine-box-lidar-contour"]
+  },
+  {
+   "id": "upside-down",
+   "order": 3,
+   "label": {
+    "ko": "상식이 뒤집히는 순간",
+    "en": "StarCraft Turned Upside Down"
+   },
+   "description": {
+    "ko": "스타를 오래 한 사람일수록 어이없는 편들.",
+    "en": "The longer you have played, the less sense these make."
+   },
+   "count": 12,
+   "items": ["living-mineral-titan-airborne-harvest", "chk-unix-negative-hp-shield-pierce-1hit-burn", "liftoff-button-feral-junkyard-dog-stampede", "terran-self-building-scv-free", "burning-factory-embryo-swap-rubble-birth", "units10-hover-c1-mine-polarity-flip", "self-hostility-civil-war-amnesty", "broodling-closed-loop-outbreak", "terran-34pct-burn-trirace-scv-extinguisher", "starport-stargate-anti-air-recall-firewall", "ensnare-antimatter-hyperdrive-fleet", "orderqueuecount-gate-command-lock-and-undying"]
+  },
+  {
+   "id": "boss-kit",
+   "order": 4,
+   "label": {
+    "ko": "보스전 한 판 만들기",
+    "en": "Build a Boss Fight"
+   },
+   "description": {
+    "ko": "부위 파괴, 약점, 도발, 호위까지 보스 하나를 짜는 재료.",
+    "en": "Breakable parts, weak points, taunts and escorts: the pieces of a boss."
+   },
+   "count": 10,
+   "items": ["multipart-boss-same-frame-death-latch", "targetfinder-movsx-ghost-hitbox-and-oneway-wall", "images2-bit20-clickthrough-and-weakpoint-hitbox", "storm-latch-boss-focusfire-cap", "completed-bit0-human-2tier-aggro-taunt", "nuke-percent-hp-slayer", "w109-native-32f-iframes", "boss-flagship-formation", "severed-centipede-new-head", "transport-handle-boss-console"]
+  },
+  {
+   "id": "hero-kit",
+   "order": 5,
+   "label": {
+    "ko": "영웅 RPG 한 벌",
+    "en": "A Hero RPG Kit"
+   },
+   "description": {
+    "ko": "스킬, 단축키, 인벤토리, 게이지, 파티창, 전용 업그레이드.",
+    "en": "Skills, hotkeys, inventory, gauges, party list and personal upgrades."
+   },
+   "count": 12,
+   "items": ["split-range-skillshot-15", "hero-106ch-fifo-router", "hotkey-cooldown-fallthrough", "hero-queue-actionbar", "wireframe-inventory-8", "channeling-buff-gauge", "ghost-party-panel", "vector-target-cursor", "squad-synergy-card", "moveunit-order-preserve-blink", "oob-custom-armor-upgrades", "flag82-per-instance-portrait-router"]
+  },
+  {
+   "id": "defense-kit",
+   "order": 6,
+   "label": {
+    "ko": "디펜스를 새롭게",
+    "en": "Fresh Ideas for Tower Defense"
+   },
+   "description": {
+    "ko": "전기 울타리, 나는 탑, 투명 벽, 알아서 채워지는 지뢰밭.",
+    "en": "Electric fences, flying towers, invisible walls and minefields that refill themselves."
+   },
+   "count": 11,
+   "items": ["two-post-electric-fence-autolink", "flying-attack-turrets", "tank-fortify-turret-crowned-bastion", "pulse-zones", "chk-vf4-minitile-16px-unit-size-sieve-corridor", "astar-blind-door-wall", "human-militaryai-vulture-minefield-logistics", "infested-cc-5slot-fortress-printer", "damage-overlay-relay-script314-onhit-counterspell", "ai-target-strength", "engine-astar-waypoints"]
+  },
+  {
+   "id": "in-the-dark",
+   "order": 7,
+   "label": {
+    "ko": "어둠과 숨바꼭질",
+    "en": "Alone in the Dark"
+   },
+   "description": {
+    "ko": "안개와 은폐로 겁을 주거나 몰래 지나가는 편들.",
+    "en": "Fog and cloaking for scares and sneaking."
+   },
+   "count": 10,
+   "items": ["order133-live-fog-eye-sensor", "sharedvision-selfstrip-blindswap-flashlight", "selective-invis-xray", "chk-vx4-identical-flat-rampless-elevation-curtain", "weapon34-fog-stealth-sniper", "popup-ambush-turret", "rx-directed-chat-firewall-matrix", "brightness-62-fow-photonegative-eclipse", "cthingy-sprite129-explored-fog-sonar", "human-militaryai-zerg-burrow-ambush"]
+  },
+  {
+   "id": "smart-units",
+   "order": 8,
+   "label": {
+    "ko": "똑똑한 부대",
+    "en": "Smarter Squads"
+   },
+   "description": {
+    "ko": "내 유닛도 적 컴퓨터도 알아서 움직이게 하는 편들.",
+    "en": "Make your own units and the computer's act for themselves."
+   },
+   "count": 10,
+   "items": ["human-autocast", "human-cyborg-ai-copilot", "human-ai-terran-pitstop-repair-loop", "human-militaryai-zerg-burrow-ambush", "human-militaryai-vulture-minefield-logistics", "human-medic-mapwide-triage", "boss-flagship-formation", "chk-convoy-dismount-fight-remount", "aiscript-human-ally-defense-beacon", "chk-order-slot3-sleeping-guards"]
+  },
+  {
+   "id": "no-eud-first",
+   "order": 9,
+   "label": {
+    "ko": "EUD 없이 시작하기",
+    "en": "First Steps Without EUD"
+   },
+   "description": {
+    "ko": "맵 파일 설정과 원판 트리거만으로 해 볼 수 있는 편들.",
+    "en": "Techniques you can try with map file settings and stock triggers alone."
+   },
+   "count": 12,
+   "items": ["chk-vf4-minitile-16px-unit-size-sieve-corridor", "chk-mtxm-bit15-invisible-permanent-creep", "chk-thg2-id214-live-start-location-depot", "chk-unit-infinite-remote-addon-dock", "chk-unit-cross-player-nydus-wormhole", "chk-order-slot3-sleeping-guards", "chk-convoy-dismount-fight-remount", "chk-water-0x64f0-ocean-and-cliff-buildable-fortress", "chk-upgx-uint16-twos-complement-decay-cost-time", "chk-unix-phantom-shield-10000-hide-hp-text", "chk-forc-ff-shadow-force-zero-multi-hidden-ai", "chk-trig-alliance12-oob-enemy-betrayal"]
+  }
+ ],
+ "ui": {
+  "search_placeholder": {
+   "ko": "유닛, 효과, 맵 종류로 찾기",
+   "en": "Search by unit, effect or map type"
+  },
+  "all_items": {
+   "ko": "기법 {n}편 전체 보기",
+   "en": "See all {n} techniques"
+  },
+  "browse": {
+   "ko": "분류로 둘러보기",
+   "en": "Browse by Topic"
+  },
+  "collections": {
+   "ko": "골라 묶은 목록",
+   "en": "Hand-Picked Sets"
+  },
+  "filters": {
+   "ko": "좁혀 보기",
+   "en": "Narrow Down"
+  },
+  "clear": {
+   "ko": "모두 지우기",
+   "en": "Clear All"
+  },
+  "result_count": {
+   "ko": "{n}편",
+   "en": "{n} results"
+  },
+  "see_also": {
+   "ko": "함께 보면 좋은 기법",
+   "en": "Also Fits Here"
+  },
+  "related": {
+   "ko": "다른 주제에서 이어 보기",
+   "en": "Related From Other Topics"
+  },
+  "previous": {
+   "ko": "이전 기법",
+   "en": "Previous"
+  },
+  "next": {
+   "ko": "다음 기법",
+   "en": "Next"
+  },
+  "empty_title": {
+   "ko": "맞는 기법이 없다",
+   "en": "Nothing matches"
+  },
+  "empty_hint": {
+   "ko": "조건을 하나 지우거나 다른 말로 찾아 본다.",
+   "en": "Remove a filter or try another word."
+  },
+  "show_results": {
+   "ko": "{n}편 보기",
+   "en": "Show {n} results"
+  }
+ },
+ "items": {
+  "mirror-skin-22color-zealot-army": {
+   "hall": "looks",
+   "shelf": "colors",
+   "rank": 1,
+   "also": [],
+   "units": ["zealot", "dragoon", "carrier"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["live-hologram-swap", "order32-zeroloc-warpgate-unit-factory"],
+   "legacy_category": "01-render-visual"
+  },
+  "army-240-pixel-live-screen": {
+   "hall": "looks",
+   "shelf": "colors",
+   "rank": 2,
+   "also": [],
+   "units": ["archon"],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "nine-color-compressed-unit-projectile-engine": {
+   "hall": "looks",
+   "shelf": "colors",
+   "rank": 3,
+   "also": [],
+   "units": ["zealot", "dragoon"],
+   "maps": ["rpg", "story"],
+   "traits": [],
+   "related": ["imgstack-color-stamp-composite-engine", "homing-shot-return"],
+   "legacy_category": "01-render-visual"
+  },
+  "chk-thg2-owner176-customscore-zero-eud-256color-disco": {
+   "hall": "looks",
+   "shelf": "colors",
+   "rank": 4,
+   "also": [],
+   "units": ["battlecruiser", "carrier"],
+   "maps": ["story"],
+   "traits": ["no-eud"],
+   "related": ["imgstack-color-stamp-composite-engine"],
+   "legacy_category": "01-render-visual"
+  },
+  "per-unit-256-palette-color": {
+   "hall": "looks",
+   "shelf": "colors",
+   "rank": 5,
+   "also": [],
+   "units": ["marine", "siege-tank"],
+   "maps": ["versus", "story"],
+   "traits": ["per-player"],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "drawmode5-d3d11-red-channel-xray-prism": {
+   "hall": "looks",
+   "shelf": "colors",
+   "rank": 6,
+   "also": ["stealth"],
+   "units": ["archon", "dark-archon", "pylon"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["drawmode2-4-cloaking-tick-self-cloak-and-anti-cloak-strip", "csprite-flag40-solid-cloak-and-zero-shimmer-stealth"],
+   "legacy_category": "01-render-visual"
+  },
+  "cimage-dir252-frame0-mirror": {
+   "hall": "looks",
+   "shelf": "shapes",
+   "rank": 1,
+   "also": [],
+   "units": ["nexus", "pylon", "gateway"],
+   "maps": ["melee", "story"],
+   "traits": [],
+   "related": ["crossrace-addon-dock-nexus-hatchery", "fog-snapshot-mode13-vanish-and-xray-mirror-city", "rally-unit-psi-power-switchboard"],
+   "legacy_category": "01-render-visual"
+  },
+  "live-hologram-swap": {
+   "hall": "looks",
+   "shelf": "shapes",
+   "rank": 2,
+   "also": [],
+   "units": ["marine", "ultralisk", "zealot"],
+   "maps": ["rpg", "story"],
+   "traits": [],
+   "related": ["mirror-skin-22color-zealot-army", "sandevistan", "fog-snapshot-mode13-vanish-and-xray-mirror-city"],
+   "legacy_category": "01-render-visual"
+  },
+  "floating-turret-frame-oob-invis": {
+   "hall": "looks",
+   "shelf": "shapes",
+   "rank": 3,
+   "also": ["turrets"],
+   "units": ["siege-tank", "goliath"],
+   "maps": ["defense", "stealth"],
+   "traits": [],
+   "related": ["asymmetric-subunit-dag-movingshot-gunner-bullet-hijack", "tank-fortify-turret-crowned-bastion"],
+   "legacy_category": "01-render-visual"
+  },
+  "jump-shadow": {
+   "hall": "looks",
+   "shelf": "shapes",
+   "rank": 4,
+   "also": [],
+   "units": ["ultralisk", "dragoon"],
+   "maps": ["maze", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "order169-runtime-32layer-elevation": {
+   "hall": "looks",
+   "shelf": "shapes",
+   "rank": 5,
+   "also": [],
+   "units": ["battlecruiser", "ultralisk"],
+   "maps": ["boss", "maze", "story"],
+   "traits": [],
+   "related": ["order42-live-polymorph", "order118-live-ring-hpbar-morph"],
+   "legacy_category": "01-render-visual"
+  },
+  "local-warp-building-skin": {
+   "hall": "looks",
+   "shelf": "shapes",
+   "rank": 6,
+   "also": [],
+   "units": ["probe", "pylon", "photon-cannon"],
+   "maps": ["stealth", "story"],
+   "traits": ["per-player"],
+   "related": ["zealot-self-morph-photon-cannon", "fow-door-custom-graphic-desync-cure", "chk-grayfog-ramp-probe-enemy-creep-cannon-warp"],
+   "legacy_category": "01-render-visual"
+  },
+  "cimage-tmprm-clickable-flicker": {
+   "hall": "looks",
+   "shelf": "shapes",
+   "rank": 7,
+   "also": [],
+   "units": ["shuttle"],
+   "maps": ["stealth", "story"],
+   "traits": ["set-once"],
+   "related": ["selcircle-iscript-pulse-reticle-and-pool-guard", "fog-snapshot-mode13-vanish-and-xray-mirror-city"],
+   "legacy_category": "01-render-visual"
+  },
+  "cimage-uaf-2ndslot-cross-sprite-mirror": {
+   "hall": "looks",
+   "shelf": "shapes",
+   "rank": 8,
+   "also": [],
+   "units": ["wraith", "mutalisk"],
+   "maps": ["story"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "shadow-height-control": {
+   "hall": "looks",
+   "shelf": "shapes",
+   "rank": 9,
+   "also": [],
+   "units": ["wraith", "zealot"],
+   "maps": ["boss", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "csprite-0x10-zorder-click-flip": {
+   "hall": "looks",
+   "shelf": "shapes",
+   "rank": 10,
+   "also": [],
+   "units": ["battlecruiser", "carrier"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["companion-link-precision-give", "fog-snapshot-mode13-vanish-and-xray-mirror-city"],
+   "legacy_category": "01-render-visual"
+  },
+  "sandevistan": {
+   "hall": "looks",
+   "shelf": "auras",
+   "rank": 1,
+   "also": [],
+   "units": ["ultralisk", "zealot", "dragoon"],
+   "maps": ["rpg", "story"],
+   "traits": [],
+   "related": ["live-hologram-swap"],
+   "legacy_category": "01-render-visual"
+  },
+  "directional-shield-petal-crown": {
+   "hall": "looks",
+   "shelf": "auras",
+   "rank": 2,
+   "also": [],
+   "units": ["dark-archon"],
+   "maps": ["rpg", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "warpflash-eternal-radiant-aura": {
+   "hall": "looks",
+   "shelf": "auras",
+   "rank": 3,
+   "also": [],
+   "units": ["guardian", "ultralisk", "zealot", "high-templar"],
+   "maps": ["rpg", "story"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "order15-universal-overlay-stack": {
+   "hall": "looks",
+   "shelf": "auras",
+   "rank": 4,
+   "also": [],
+   "units": ["marine", "battlecruiser", "zealot"],
+   "maps": ["rpg", "story"],
+   "traits": [],
+   "related": ["order116-universal-burrow-cloak"],
+   "legacy_category": "01-render-visual"
+  },
+  "pylon-shader2a-psifield-morph": {
+   "hall": "looks",
+   "shelf": "auras",
+   "rank": 5,
+   "also": ["pylon-power"],
+   "units": ["zealot", "dragoon", "high-templar", "pylon"],
+   "maps": ["rpg", "story"],
+   "traits": [],
+   "related": ["hallucinated-pylon-1byte-phantom-powergrid", "trirace-pylon-powergrid-bunker-paradox", "pylon-warp-cop-boundary-blink"],
+   "legacy_category": "01-render-visual"
+  },
+  "creategasoverlays-lol-combat-exhaust-and-dual-smoke": {
+   "hall": "looks",
+   "shelf": "auras",
+   "rank": 6,
+   "also": [],
+   "units": ["siege-tank", "goliath", "wraith", "battlecruiser"],
+   "maps": ["boss", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "spell-id-overlay-detach-detonate": {
+   "hall": "looks",
+   "shelf": "auras",
+   "rank": 7,
+   "also": ["status"],
+   "units": ["marine", "zealot", "dragoon"],
+   "maps": ["boss", "story"],
+   "traits": [],
+   "related": ["unburrow-mc-standing-spellproof-lurker", "plague-true-hp-step-drain-and-irradiate-burst"],
+   "legacy_category": "01-render-visual"
+  },
+  "imgolorig-lo-lockon-turret-compass": {
+   "hall": "looks",
+   "shelf": "blasts",
+   "rank": 1,
+   "also": [],
+   "units": ["siege-tank", "wraith"],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "cross-iscript-ring-burst": {
+   "hall": "looks",
+   "shelf": "blasts",
+   "rank": 2,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["cursor-marker-iscript-click-ring-hijack"],
+   "legacy_category": "01-render-visual"
+  },
+  "charon-sprol505-projectile-fx-split": {
+   "hall": "looks",
+   "shelf": "blasts",
+   "rank": 3,
+   "also": [],
+   "units": ["goliath"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["selective-invis-xray"],
+   "legacy_category": "01-render-visual"
+  },
+  "move-orphan-sprite": {
+   "hall": "looks",
+   "shelf": "blasts",
+   "rank": 4,
+   "also": [],
+   "units": ["drone"],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "beta-dust-bilateral-mirror-bloom": {
+   "hall": "looks",
+   "shelf": "blasts",
+   "rank": 5,
+   "also": ["unused-art"],
+   "units": ["valkyrie", "science-vessel"],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "chk-invisible-nuke-emp-recall": {
+   "hall": "looks",
+   "shelf": "blasts",
+   "rank": 6,
+   "also": ["nukes"],
+   "units": [],
+   "maps": ["story"],
+   "traits": ["no-eud"],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "battle-rewind-fallen-army-returns": {
+   "hall": "looks",
+   "shelf": "time",
+   "rank": 1,
+   "also": [],
+   "units": ["hydralisk", "dragoon", "high-templar"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["living-unit-self-research", "live-expansion-flag-original-bw-timeslip"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "self-heartbeat-frozen-barrage-thaw": {
+   "hall": "looks",
+   "shelf": "time",
+   "rank": 2,
+   "also": ["homing"],
+   "units": ["dragoon"],
+   "maps": ["boss", "maze"],
+   "traits": [],
+   "related": ["homing-shot-return", "moveunit-fail-stationary-missile-shed"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "subunit-chain-zero-frame-explosion-dissection-shutter": {
+   "hall": "looks",
+   "shelf": "time",
+   "rank": 3,
+   "also": ["blasts"],
+   "units": ["battlecruiser", "carrier", "command-center"],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "active-list-timestop": {
+   "hall": "looks",
+   "shelf": "time",
+   "rank": 4,
+   "also": [],
+   "units": ["zealot"],
+   "maps": ["versus", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "per-unit-overclock": {
+   "hall": "looks",
+   "shelf": "time",
+   "rank": 5,
+   "also": [],
+   "units": ["zealot", "barracks-factory"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "turn-weight-packet-recalc": {
+   "hall": "looks",
+   "shelf": "time",
+   "rank": 6,
+   "also": [],
+   "units": ["vulture"],
+   "maps": ["versus", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "beta-archon-emshit-5layer-lightning-cage": {
+   "hall": "looks",
+   "shelf": "unused-art",
+   "rank": 1,
+   "also": [],
+   "units": ["archon", "dark-archon"],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "beta-devourer-1998-lost-cocoon-hd4": {
+   "hall": "looks",
+   "shelf": "unused-art",
+   "rank": 2,
+   "also": [],
+   "units": ["devourer"],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "beta-plasma-flamethrower-4khd-suite": {
+   "hall": "looks",
+   "shelf": "unused-art",
+   "rank": 3,
+   "also": [],
+   "units": ["marine", "firebat", "bunker"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["battlecr-lox-7battery-broadside", "burrowed-lurker-subterranean-bunker-fire"],
+   "legacy_category": "01-render-visual"
+  },
+  "beta-1998-bw-orphaned-excavation-drill-outpost": {
+   "hall": "looks",
+   "shelf": "unused-art",
+   "rank": 4,
+   "also": [],
+   "units": [],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["battlecr-lox-7battery-broadside", "chk-thg2-id214-live-start-location-depot", "beta-floor-hatch-204-selfcloak-vault"],
+   "legacy_category": "01-render-visual"
+  },
+  "beta-queen-1997-combat-attack-turning-parasite-and-green-burst": {
+   "hall": "looks",
+   "shelf": "unused-art",
+   "rank": 5,
+   "also": [],
+   "units": ["queen"],
+   "maps": ["versus", "melee", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "beta-corsair-elbfirec-wing-laser-and-ground-attack": {
+   "hall": "looks",
+   "shelf": "unused-art",
+   "rank": 6,
+   "also": [],
+   "units": ["corsair"],
+   "maps": ["versus", "melee", "story"],
+   "traits": [],
+   "related": ["order106-dynamic-1144-sfx-synthesizer", "chk-aiscript-dwhe-human-notech-corsair-web"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "beta-1997-obsidian-stealth-missile-turret-hd4": {
+   "hall": "looks",
+   "shelf": "unused-art",
+   "rank": 7,
+   "also": [],
+   "units": ["missile-turret"],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "carpet-emp": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 1,
+   "also": ["fields"],
+   "units": ["science-vessel", "mutalisk", "queen"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["two-post-electric-fence-autolink", "pulse-zones"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "launchspin-180-butterfly-boomerang-and-90deg-lurker-wings": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 2,
+   "also": [],
+   "units": ["valkyrie", "dragoon", "scout", "missile-turret"],
+   "maps": ["boss"],
+   "traits": [],
+   "related": ["bullet-impact-orbital-drop-portal-gun"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "bullet-bounce-underflow-255": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 3,
+   "also": [],
+   "units": ["mutalisk"],
+   "maps": ["boss"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "beh8-miss-bypass-14pt-orbit-salvo": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 4,
+   "also": [],
+   "units": ["dragoon"],
+   "maps": ["boss", "versus"],
+   "traits": [],
+   "related": ["bullet-impact-orbital-drop-portal-gun"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "forward-offset-255-backstab": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 5,
+   "also": [],
+   "units": ["scout"],
+   "maps": ["boss", "versus"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "chain-glaive": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 6,
+   "also": ["status"],
+   "units": ["mutalisk"],
+   "maps": ["boss"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "beh9-maxrange-shl8-backfire-decouple": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 7,
+   "also": [],
+   "units": ["dragoon"],
+   "maps": ["boss", "versus"],
+   "traits": [],
+   "related": ["bullet-impact-orbital-drop-portal-gun"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "glaive-skip-front-kill-back": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 8,
+   "also": [],
+   "units": ["mutalisk"],
+   "maps": ["defense"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "warpflash-airburst-timebomb-chain": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 9,
+   "also": [],
+   "units": ["vulture"],
+   "maps": ["rpg", "versus"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "bullet-split-owner-midair-parry": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 10,
+   "also": [],
+   "units": ["mutalisk", "queen"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "bullet-freelist-single-slot": {
+   "hall": "shots",
+   "shelf": "paths",
+   "rank": 11,
+   "also": [],
+   "units": ["battlecruiser", "photon-cannon"],
+   "maps": ["versus"],
+   "traits": ["set-once"],
+   "related": ["bullet-impact-orbital-drop-portal-gun"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "order155-wire-guided-live-missile": {
+   "hall": "shots",
+   "shelf": "homing",
+   "rank": 1,
+   "also": [],
+   "units": ["battlecruiser"],
+   "maps": ["rpg", "versus", "maze"],
+   "traits": [],
+   "related": ["self-heartbeat-frozen-barrage-thaw"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "homing-shot-return": {
+   "hall": "shots",
+   "shelf": "homing",
+   "rank": 2,
+   "also": [],
+   "units": ["dragoon"],
+   "maps": ["versus", "maze"],
+   "traits": [],
+   "related": ["self-heartbeat-frozen-barrage-thaw", "nine-color-compressed-unit-projectile-engine"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "braking-chaff-homing-decoy": {
+   "hall": "shots",
+   "shelf": "homing",
+   "rank": 3,
+   "also": [],
+   "units": ["spider-mine", "infested-terran", "reaver"],
+   "maps": ["versus", "maze"],
+   "traits": ["set-once"],
+   "related": ["reaver-homing-infested", "order135-state1-instant-c4-and-remote-scarab"],
+   "legacy_category": "03-unit-order"
+  },
+  "negative-topspeed-repulsor-bullet": {
+   "hall": "shots",
+   "shelf": "homing",
+   "rank": 4,
+   "also": [],
+   "units": ["dragoon"],
+   "maps": ["boss", "maze"],
+   "traits": ["set-once"],
+   "related": ["self-heartbeat-frozen-barrage-thaw"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "moveunit-fail-stationary-missile-shed": {
+   "hall": "shots",
+   "shelf": "homing",
+   "rank": 5,
+   "also": ["teleports"],
+   "units": ["siege-tank", "nydus"],
+   "maps": ["versus"],
+   "traits": ["no-eud"],
+   "related": ["moveunit-order-preserve-blink", "chk-unit-cross-player-nydus-wormhole", "self-heartbeat-frozen-barrage-thaw"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "scarab-speed": {
+   "hall": "shots",
+   "shelf": "homing",
+   "rank": 6,
+   "also": [],
+   "units": ["reaver"],
+   "maps": ["defense", "versus"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "danmaku-sweeper": {
+   "hall": "shots",
+   "shelf": "barrages",
+   "rank": 1,
+   "also": [],
+   "units": ["dragoon"],
+   "maps": ["boss", "maze"],
+   "traits": [],
+   "related": ["useweapon-harvest"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "w109-native-32f-iframes": {
+   "hall": "shots",
+   "shelf": "barrages",
+   "rank": 2,
+   "also": [],
+   "units": ["ultralisk"],
+   "maps": ["boss", "maze"],
+   "traits": ["set-once"],
+   "related": ["useweapon-harvest"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "rolling-volley-countermarch-line": {
+   "hall": "shots",
+   "shelf": "barrages",
+   "rank": 3,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "startingattack-clear-iscript-afterdelay-cut": {
+   "hall": "shots",
+   "shelf": "barrages",
+   "rank": 4,
+   "also": [],
+   "units": ["marine", "valkyrie", "zealot", "dragoon"],
+   "maps": ["rpg", "versus"],
+   "traits": [],
+   "related": ["scarab-machinegun-carrier"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "shadow-double-hit": {
+   "hall": "shots",
+   "shelf": "barrages",
+   "rank": 5,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": ["set-once"],
+   "related": ["useweapon-harvest"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "flying-gunship-bunker": {
+   "hall": "shots",
+   "shelf": "turrets",
+   "rank": 1,
+   "also": ["transports"],
+   "units": ["marine", "dropship", "overlord", "shuttle"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["matryoshka-nested-air-transport", "shuttle-midair-hangar-portal-and-airlifted-base", "flying-attack-turrets"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "battlecr-lox-7battery-broadside": {
+   "hall": "shots",
+   "shelf": "turrets",
+   "rank": 2,
+   "also": ["unused-art"],
+   "units": ["firebat", "battlecruiser"],
+   "maps": ["boss"],
+   "traits": [],
+   "related": ["beta-plasma-flamethrower-4khd-suite", "living-mineral-titan-airborne-harvest", "beta-1998-bw-orphaned-excavation-drill-outpost"],
+   "legacy_category": "01-render-visual"
+  },
+  "asymmetric-subunit-dag-movingshot-gunner-bullet-hijack": {
+   "hall": "shots",
+   "shelf": "turrets",
+   "rank": 3,
+   "also": [],
+   "units": ["battlecruiser"],
+   "maps": ["defense", "versus"],
+   "traits": [],
+   "related": ["tank-fortify-turret-crowned-bastion", "flying-attack-turrets", "canturn-cone-lock"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "hidden-passenger-active-splice": {
+   "hall": "shots",
+   "shelf": "turrets",
+   "rank": 4,
+   "also": ["transports"],
+   "units": ["medic", "scv", "dragoon", "archon", "shuttle", "bunker"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["matryoshka-nested-air-transport", "shuttle-midair-hangar-portal-and-airlifted-base"],
+   "legacy_category": "03-unit-order"
+  },
+  "bunker-slot-amnesia-unlimited-garrison": {
+   "hall": "shots",
+   "shelf": "turrets",
+   "rank": 5,
+   "also": [],
+   "units": ["marine", "bunker"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["beta-plasma-flamethrower-4khd-suite", "trirace-pylon-powergrid-bunker-paradox"],
+   "legacy_category": "03-unit-order"
+  },
+  "burrowed-lurker-subterranean-bunker-fire": {
+   "hall": "shots",
+   "shelf": "turrets",
+   "rank": 6,
+   "also": [],
+   "units": ["marine", "firebat", "ghost", "lurker"],
+   "maps": ["defense", "stealth"],
+   "traits": [],
+   "related": ["nonbuilding-cmdcard-multimorph", "beta-plasma-flamethrower-4khd-suite"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "mortal-nuke-intercept-stasis-airburst-recall-capture": {
+   "hall": "shots",
+   "shelf": "nukes",
+   "rank": 1,
+   "also": [],
+   "units": ["ghost"],
+   "maps": ["boss"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "nuke-dim14-reverse-launch-and-tomahawk-cruise": {
+   "hall": "shots",
+   "shelf": "nukes",
+   "rank": 2,
+   "also": [],
+   "units": [],
+   "maps": ["versus", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "order124-ghost-orbital-droppod": {
+   "hall": "shots",
+   "shelf": "nukes",
+   "rank": 3,
+   "also": ["transports"],
+   "units": ["ghost", "spider-mine"],
+   "maps": ["boss", "story"],
+   "traits": [],
+   "related": ["shuttle-midair-hangar-portal-and-airlifted-base", "human-order96-auto-airlift-taxi", "spider-mine-mindcontrol-betrayal-and-stasis-burrow-homing"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "orbital-scanner-strike-beacon": {
+   "hall": "shots",
+   "shelf": "nukes",
+   "rank": 4,
+   "also": ["fog"],
+   "units": ["shuttle"],
+   "maps": ["boss", "stealth"],
+   "traits": [],
+   "related": ["brightness-62-fow-photonegative-eclipse"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "universal-nuke-designator": {
+   "hall": "shots",
+   "shelf": "nukes",
+   "rank": 5,
+   "also": [],
+   "units": ["siege-tank", "battlecruiser", "archon", "observer"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "shared-nuclear-silo": {
+   "hall": "shots",
+   "shelf": "nukes",
+   "rank": 6,
+   "also": [],
+   "units": ["ghost"],
+   "maps": ["versus", "melee"],
+   "traits": [],
+   "related": ["order125-ghostless-trirace-nuke-advisor"],
+   "legacy_category": "06-engine-meta"
+  },
+  "valkyrie-void-stealth-skymine": {
+   "hall": "shots",
+   "shelf": "mines",
+   "rank": 1,
+   "also": ["stealth"],
+   "units": ["valkyrie"],
+   "maps": ["defense", "stealth"],
+   "traits": [],
+   "related": ["human-militaryai-vulture-minefield-logistics"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "orders7-zerobrake-vulture-mine-carpet": {
+   "hall": "shots",
+   "shelf": "mines",
+   "rank": 2,
+   "also": [],
+   "units": ["vulture", "spider-mine"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["human-militaryai-vulture-minefield-logistics"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "spider-mine-mindcontrol-betrayal-and-stasis-burrow-homing": {
+   "hall": "shots",
+   "shelf": "mines",
+   "rank": 3,
+   "also": [],
+   "units": ["ghost", "spider-mine", "siege-tank", "zergling", "ultralisk"],
+   "maps": ["versus"],
+   "traits": ["no-eud"],
+   "related": ["human-militaryai-vulture-minefield-logistics", "order124-ghost-orbital-droppod"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "spidermine-spell-homing": {
+   "hall": "shots",
+   "shelf": "mines",
+   "rank": 4,
+   "also": [],
+   "units": ["spider-mine"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["human-militaryai-vulture-minefield-logistics", "reaver-homing-infested", "orders8-native-modeswitch-shift-queue"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "units10-hover-c1-mine-polarity-flip": {
+   "hall": "shots",
+   "shelf": "mines",
+   "rank": 5,
+   "also": [],
+   "units": ["vulture", "spider-mine", "siege-tank", "ultralisk", "probe", "archon"],
+   "maps": ["defense", "versus", "maze"],
+   "traits": [],
+   "related": ["human-militaryai-vulture-minefield-logistics"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "order98-siege-overlap-selfkill": {
+   "hall": "shots",
+   "shelf": "mines",
+   "rank": 6,
+   "also": [],
+   "units": ["siege-tank", "zergling"],
+   "maps": ["defense", "maze"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "order135-state1-instant-c4-and-remote-scarab": {
+   "hall": "shots",
+   "shelf": "mines",
+   "rank": 7,
+   "also": [],
+   "units": ["infested-terran", "reaver"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["reaver-homing-infested", "orders15-ht-direct-scarab-artillery", "braking-chaff-homing-decoy"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "consume-channel-prismatic-beam": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 1,
+   "also": [],
+   "units": ["defiler"],
+   "maps": ["rpg", "boss"],
+   "traits": [],
+   "related": ["attack-order16-squad-cocast-dispatch"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "orders15-noncaster-revealer-native-spellcaster": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 2,
+   "also": [],
+   "units": ["vulture", "dragoon"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "orders15-ht-direct-scarab-artillery": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 3,
+   "also": [],
+   "units": ["high-templar", "reaver"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["chk-pupx-upgrade60-psistorm-building-armor", "order135-state1-instant-c4-and-remote-scarab", "order66-vampiric-enemy-mana-shield-siphon"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "orders15-medic-valkyrie-4salvo-barrage": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 4,
+   "also": ["barrages"],
+   "units": ["medic"],
+   "maps": ["rpg", "versus"],
+   "traits": [],
+   "related": ["optical-flare-2byte-building-detector-lobotomy-and-bunker-myopia"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "orders15-declared-slot-phantom-strike-and-living-nova": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 5,
+   "also": [],
+   "units": ["infested-terran", "zealot"],
+   "maps": ["rpg", "boss"],
+   "traits": [],
+   "related": ["order135-state1-instant-c4-and-remote-scarab"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "damage-overlay-relay-script314-onhit-counterspell": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 6,
+   "also": [],
+   "units": ["barracks-factory", "photon-cannon"],
+   "maps": ["boss", "defense"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "burrowed-defiler-oneclick-popup-cast": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 7,
+   "also": ["stealth"],
+   "units": ["defiler"],
+   "maps": ["rpg", "versus", "stealth"],
+   "traits": ["set-once"],
+   "related": ["attack-order16-squad-cocast-dispatch", "popup-ambush-turret", "human-militaryai-zerg-burrow-ambush"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "spawn-broodling-targetflags-base-air-detonator": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 8,
+   "also": [],
+   "units": ["battlecruiser", "queen", "broodling", "archon", "reaver", "bunker"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["broodling-closed-loop-outbreak", "order66-vampiric-enemy-mana-shield-siphon", "observer-techreq-building-mindcontrol"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "universal-squad-stimpack": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 9,
+   "also": [],
+   "units": ["overlord", "photon-cannon"],
+   "maps": ["rpg"],
+   "traits": ["set-once"],
+   "related": ["attack-order16-squad-cocast-dispatch"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "hallucination-bullet-spell-bypass-and-invincible-purge": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 10,
+   "also": ["outbreaks"],
+   "units": ["marine", "broodling"],
+   "maps": ["versus", "melee"],
+   "traits": [],
+   "related": ["broodling-closed-loop-outbreak", "pulse-zones", "hallucination-cmdcard-tripling-mitosis"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "oob-space21-dynamic-11slot-irradiate-hijack": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 11,
+   "also": ["ownership"],
+   "units": [],
+   "maps": ["rpg", "boss"],
+   "traits": [],
+   "related": ["observer-techreq-building-mindcontrol", "parasitic-boarding-flagship-hijack"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "chk-aiscript-dwhe-human-notech-corsair-web": {
+   "hall": "spells",
+   "shelf": "rewired-spells",
+   "rank": 12,
+   "also": ["computer-ai"],
+   "units": ["siege-tank", "corsair"],
+   "maps": ["versus", "melee"],
+   "traits": ["no-eud"],
+   "related": ["order165-same-tick-survival-ai-order-purge", "chk-convoy-dismount-fight-remount", "order106-dynamic-1144-sfx-synthesizer"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "darkswarm-gate-mobile-shield": {
+   "hall": "spells",
+   "shelf": "fields",
+   "rank": 1,
+   "also": [],
+   "units": ["zealot"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "two-post-electric-fence-autolink": {
+   "hall": "spells",
+   "shelf": "fields",
+   "rank": 2,
+   "also": [],
+   "units": ["photon-cannon"],
+   "maps": ["defense", "maze"],
+   "traits": ["set-once"],
+   "related": ["carpet-emp"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "pulse-zones": {
+   "hall": "spells",
+   "shelf": "fields",
+   "rank": 3,
+   "also": [],
+   "units": ["marine", "ghost", "hydralisk"],
+   "maps": ["boss", "defense", "maze"],
+   "traits": [],
+   "related": ["hallucination-bullet-spell-bypass-and-invincible-purge", "carpet-emp"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "destructible-disruption-web": {
+   "hall": "spells",
+   "shelf": "fields",
+   "rank": 4,
+   "also": [],
+   "units": ["marine", "wraith"],
+   "maps": ["defense", "versus"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "dweb-whitelist-pierce-arena": {
+   "hall": "spells",
+   "shelf": "fields",
+   "rank": 5,
+   "also": [],
+   "units": ["marine", "ghost"],
+   "maps": ["defense", "versus"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "repulse-map-air-windfield": {
+   "hall": "spells",
+   "shelf": "fields",
+   "rank": 6,
+   "also": ["motion"],
+   "units": ["corsair"],
+   "maps": ["versus", "maze"],
+   "traits": ["set-once"],
+   "related": ["building-gate-bit21-order151-eject"],
+   "legacy_category": "03-unit-order"
+  },
+  "overlay-parasite-cc": {
+   "hall": "spells",
+   "shelf": "status",
+   "rank": 1,
+   "also": [],
+   "units": ["scv", "vulture", "overlord"],
+   "maps": ["boss", "defense"],
+   "traits": ["set-once"],
+   "related": ["spell-id-overlay-detach-detonate", "optical-flare-2byte-building-detector-lobotomy-and-bunker-myopia"],
+   "legacy_category": "03-unit-order"
+  },
+  "pathingflags-bit1-unit-disarm-silence": {
+   "hall": "spells",
+   "shelf": "status",
+   "rank": 2,
+   "also": [],
+   "units": ["siege-tank", "battlecruiser", "high-templar", "photon-cannon"],
+   "maps": ["versus"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "stasis-cryo-warp-cannon": {
+   "hall": "spells",
+   "shelf": "status",
+   "rank": 3,
+   "also": ["construction"],
+   "units": ["photon-cannon"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["orders-unk9-stasis-icecube-archon-devour", "terran-self-building-scv-free", "scv-universal-architect-build"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "phantom-stasis-spell-immunity-and-storm-shield": {
+   "hall": "spells",
+   "shelf": "status",
+   "rank": 4,
+   "also": [],
+   "units": ["marine", "siege-tank", "archon"],
+   "maps": ["rpg", "versus"],
+   "traits": [],
+   "related": ["orders-unk9-stasis-icecube-archon-devour", "spell-id-overlay-detach-detonate"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "stasis-baptism-permanent-invincibility": {
+   "hall": "spells",
+   "shelf": "status",
+   "rank": 5,
+   "also": ["damage"],
+   "units": ["marine"],
+   "maps": ["rpg", "versus"],
+   "traits": [],
+   "related": ["orders-unk9-stasis-icecube-archon-devour"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "orders9-cc-order-resume": {
+   "hall": "spells",
+   "shelf": "status",
+   "rank": 6,
+   "also": [],
+   "units": ["ghost", "carrier"],
+   "maps": ["rpg", "versus"],
+   "traits": [],
+   "related": ["orders-unk9-stasis-icecube-archon-devour", "spell-id-overlay-detach-detonate"],
+   "legacy_category": "03-unit-order"
+  },
+  "plague-true-hp-step-drain-and-irradiate-burst": {
+   "hall": "spells",
+   "shelf": "status",
+   "rank": 7,
+   "also": ["damage"],
+   "units": ["battlecruiser", "archon"],
+   "maps": ["boss", "versus"],
+   "traits": [],
+   "related": ["human-autocast", "shield-gate-overkill", "spell-id-overlay-detach-detonate"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "unburrow-mc-standing-spellproof-lurker": {
+   "hall": "spells",
+   "shelf": "status",
+   "rank": 8,
+   "also": ["stealth"],
+   "units": ["lurker", "dark-archon"],
+   "maps": ["versus", "stealth"],
+   "traits": [],
+   "related": ["orders-unk9-stasis-icecube-archon-devour", "parasite-enemy-detector-betrayal", "optical-flare-2byte-building-detector-lobotomy-and-bunker-myopia"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "broodling-closed-loop-outbreak": {
+   "hall": "spells",
+   "shelf": "outbreaks",
+   "rank": 1,
+   "also": [],
+   "units": ["broodling"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["hallucination-bullet-spell-bypass-and-invincible-purge", "spawn-broodling-targetflags-base-air-detonator"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "acid-spore-sixth-stack-living-bomb": {
+   "hall": "spells",
+   "shelf": "outbreaks",
+   "rank": 2,
+   "also": ["status"],
+   "units": ["battlecruiser", "mutalisk", "ultralisk"],
+   "maps": ["boss"],
+   "traits": [],
+   "related": ["dynamic-uid-printer", "plague-true-hp-step-drain-and-irradiate-burst", "ensnare-antimatter-hyperdrive-fleet"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "chain-death-domino": {
+   "hall": "spells",
+   "shelf": "outbreaks",
+   "rank": 3,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["defense", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "subunit-chain-mindcontrol-domino": {
+   "hall": "spells",
+   "shelf": "outbreaks",
+   "rank": 4,
+   "also": ["ownership"],
+   "units": ["siege-tank", "dragoon"],
+   "maps": ["boss", "story"],
+   "traits": [],
+   "related": ["observer-techreq-building-mindcontrol", "order161-king-faction-defection"],
+   "legacy_category": "03-unit-order"
+  },
+  "hallucination-cmdcard-tripling-mitosis": {
+   "hall": "spells",
+   "shelf": "outbreaks",
+   "rank": 5,
+   "also": ["skills"],
+   "units": ["zealot"],
+   "maps": ["versus"],
+   "traits": ["set-once"],
+   "related": ["hallucination-bullet-spell-bypass-and-invincible-purge", "attack-order16-squad-cocast-dispatch", "squad-synergy-card"],
+   "legacy_category": "05-ui-input"
+  },
+  "order148-instant-clone-curse": {
+   "hall": "spells",
+   "shelf": "outbreaks",
+   "rank": 6,
+   "also": [],
+   "units": ["siege-tank", "battlecruiser"],
+   "maps": ["rpg", "boss"],
+   "traits": [],
+   "related": ["dynamic-uid-printer", "hallucination-bullet-spell-bypass-and-invincible-purge"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "zerg-lob-twin-mitosis-morph": {
+   "hall": "spells",
+   "shelf": "outbreaks",
+   "rank": 7,
+   "also": ["production"],
+   "units": ["larva-egg", "lurker", "guardian", "ultralisk"],
+   "maps": ["melee"],
+   "traits": ["set-once"],
+   "related": ["order78-mobile-brood-mother", "severed-centipede-new-head", "readysound-106-oob-building-hatch-crossrace-voice-possession"],
+   "legacy_category": "03-unit-order"
+  },
+  "modular-damage-factor": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 1,
+   "also": [],
+   "units": ["siege-tank"],
+   "maps": ["defense"],
+   "traits": ["set-once"],
+   "related": ["plague-true-hp-step-drain-and-irradiate-burst"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "weapons3-splash-targetflags-asymmetry": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 2,
+   "also": [],
+   "units": ["scv", "siege-tank"],
+   "maps": ["defense"],
+   "traits": ["set-once"],
+   "related": ["targetfinder-movsx-ghost-hitbox-and-oneway-wall"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "nuke-percent-hp-slayer": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 3,
+   "also": [],
+   "units": ["lurker"],
+   "maps": ["boss", "defense"],
+   "traits": ["set-once"],
+   "related": ["plague-true-hp-step-drain-and-irradiate-burst"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "chk-unix-pupx-128-damage-overflow-donut-splash": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 4,
+   "also": [],
+   "units": ["siege-tank"],
+   "maps": ["defense"],
+   "traits": ["no-eud"],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "shield-gate-overkill": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 5,
+   "also": [],
+   "units": ["siege-tank", "zealot"],
+   "maps": ["boss"],
+   "traits": [],
+   "related": ["plague-true-hp-step-drain-and-irradiate-burst"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "dt0-shield-crash-bypass-and-12slot-damagefactor": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 6,
+   "also": [],
+   "units": ["marine", "ultralisk"],
+   "maps": ["rpg", "boss"],
+   "traits": [],
+   "related": ["plague-true-hp-step-drain-and-irradiate-burst"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "orderqueuecount-gate-command-lock-and-undying": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 7,
+   "also": [],
+   "units": ["zealot"],
+   "maps": ["rpg", "boss"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "chk-unix-negative-hp-shield-pierce-1hit-burn": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 8,
+   "also": [],
+   "units": ["marine", "archon", "supply-depot"],
+   "maps": ["versus"],
+   "traits": ["no-eud"],
+   "related": ["transport-handle-boss-console", "cancel-to-drone-crossrace-hatch"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "chk-thg2-pre-unix-overhp-500-of-10-and-heal-kill": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 9,
+   "also": [],
+   "units": ["siege-tank", "battlecruiser"],
+   "maps": ["boss"],
+   "traits": ["no-eud"],
+   "related": ["plague-true-hp-step-drain-and-irradiate-burst"],
+   "legacy_category": "06-engine-meta"
+  },
+  "mp-zero-hp-combat": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 10,
+   "also": [],
+   "units": ["marine", "zealot"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": ["plague-true-hp-step-drain-and-irradiate-burst"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "order77-creep-bound-larva-syndrome-shrinking-ring": {
+   "hall": "rules",
+   "shelf": "damage",
+   "rank": 11,
+   "also": ["ground"],
+   "units": ["battlecruiser", "ultralisk", "carrier"],
+   "maps": ["versus", "maze"],
+   "traits": [],
+   "related": ["cv5-bit4-identical-flat-tile-ghost-cover", "chk-mtxm-bit15-invisible-permanent-creep"],
+   "legacy_category": "03-unit-order"
+  },
+  "oob-custom-armor-upgrades": {
+   "hall": "rules",
+   "shelf": "upgrades",
+   "rank": 1,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg", "defense"],
+   "traits": [],
+   "related": ["aiscript-safe-upgrade-stop-hotswap"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "oob-weapon-upgrades": {
+   "hall": "rules",
+   "shelf": "upgrades",
+   "rank": 2,
+   "also": [],
+   "units": ["marine", "ghost", "hydralisk"],
+   "maps": ["rpg", "defense"],
+   "traits": [],
+   "related": ["aiscript-safe-upgrade-stop-hotswap"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "parallel-multibay-upgrade-pipeline": {
+   "hall": "rules",
+   "shelf": "upgrades",
+   "rank": 3,
+   "also": ["production"],
+   "units": [],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["aiscript-safe-upgrade-stop-hotswap"],
+   "legacy_category": "06-engine-meta"
+  },
+  "living-unit-self-research": {
+   "hall": "rules",
+   "shelf": "upgrades",
+   "rank": 4,
+   "also": [],
+   "units": ["siege-tank", "hydralisk", "high-templar"],
+   "maps": ["rpg", "melee"],
+   "traits": [],
+   "related": ["battle-rewind-fallen-army-returns"],
+   "legacy_category": "03-unit-order"
+  },
+  "chk-pupx-upgrade60-psistorm-building-armor": {
+   "hall": "rules",
+   "shelf": "upgrades",
+   "rank": 5,
+   "also": ["rewired-spells"],
+   "units": ["high-templar", "command-center"],
+   "maps": ["melee"],
+   "traits": ["no-eud"],
+   "related": ["aiscript-safe-upgrade-stop-hotswap", "orders15-ht-direct-scarab-artillery"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "chk-upgx-uint16-twos-complement-decay-cost-time": {
+   "hall": "rules",
+   "shelf": "upgrades",
+   "rank": 6,
+   "also": [],
+   "units": [],
+   "maps": ["defense", "melee"],
+   "traits": ["no-eud"],
+   "related": ["aiscript-safe-upgrade-stop-hotswap"],
+   "legacy_category": "06-engine-meta"
+  },
+  "chk-thg2-pre-pupx-unit-speed-adrenal-split": {
+   "hall": "rules",
+   "shelf": "upgrades",
+   "rank": 7,
+   "also": [],
+   "units": ["zergling"],
+   "maps": ["versus", "melee"],
+   "traits": ["no-eud"],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "completed-bit0-human-2tier-aggro-taunt": {
+   "hall": "rules",
+   "shelf": "aggro",
+   "rank": 1,
+   "also": ["bosses"],
+   "units": ["marine", "dragoon", "photon-cannon"],
+   "maps": ["boss"],
+   "traits": [],
+   "related": ["multipart-boss-same-frame-death-latch", "storm-latch-boss-focusfire-cap"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "bunker-flag-scapegoat-retaliation": {
+   "hall": "rules",
+   "shelf": "aggro",
+   "rank": 2,
+   "also": [],
+   "units": ["siege-tank", "bunker"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "canturn-cone-lock": {
+   "hall": "rules",
+   "shelf": "aggro",
+   "rank": 3,
+   "also": ["turrets"],
+   "units": ["siege-tank", "photon-cannon"],
+   "maps": ["defense", "versus"],
+   "traits": [],
+   "related": ["asymmetric-subunit-dag-movingshot-gunner-bullet-hijack", "flying-gunship-bunker"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "ai-target-strength": {
+   "hall": "rules",
+   "shelf": "aggro",
+   "rank": 4,
+   "also": ["computer-ai"],
+   "units": ["hydralisk", "scout"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["acid-spore4-global-ai-frenzy", "order165-same-tick-survival-ai-order-purge"],
+   "legacy_category": "03-unit-order"
+  },
+  "orders11-reactive-flee-dodge": {
+   "hall": "rules",
+   "shelf": "aggro",
+   "rank": 5,
+   "also": [],
+   "units": ["marine", "zealot"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "flee-distance-table": {
+   "hall": "rules",
+   "shelf": "aggro",
+   "rank": 6,
+   "also": [],
+   "units": ["firebat", "zealot"],
+   "maps": ["defense", "maze"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "medic-triage-nova": {
+   "hall": "rules",
+   "shelf": "healing",
+   "rank": 1,
+   "also": [],
+   "units": ["marine", "medic"],
+   "maps": ["defense"],
+   "traits": ["set-once"],
+   "related": ["human-medic-mapwide-triage"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "universal-auto-healer": {
+   "hall": "rules",
+   "shelf": "healing",
+   "rank": 2,
+   "also": [],
+   "units": ["ghost", "siege-tank", "goliath", "dragoon", "archon", "dark-archon"],
+   "maps": ["rpg", "defense"],
+   "traits": [],
+   "related": ["human-medic-mapwide-triage", "predatory-enemy-archon-assimilation"],
+   "legacy_category": "03-unit-order"
+  },
+  "carrier-hangar-triage-remote-nanite": {
+   "hall": "rules",
+   "shelf": "healing",
+   "rank": 3,
+   "also": ["hangars"],
+   "units": ["carrier"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["flagship-outhangar-armada-relay", "scarab-machinegun-carrier", "airborne-crossrace-combat-engineer"],
+   "legacy_category": "03-unit-order"
+  },
+  "airborne-orbital-shield-tanker-station": {
+   "hall": "rules",
+   "shelf": "healing",
+   "rank": 4,
+   "also": ["flying-buildings"],
+   "units": ["battlecruiser", "mutalisk", "barracks-factory", "shield-battery"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["aiscript-areatown-human-shield-recall", "airborne-crossrace-combat-engineer", "flying-refinery-airborne-geyser-delivery"],
+   "legacy_category": "03-unit-order"
+  },
+  "ai-role-inversion-repair": {
+   "hall": "rules",
+   "shelf": "healing",
+   "rank": 5,
+   "also": ["computer-ai"],
+   "units": ["scv", "battlecruiser"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["human-ai-terran-pitstop-repair-loop", "airborne-crossrace-combat-engineer", "order165-same-tick-survival-ai-order-purge"],
+   "legacy_category": "03-unit-order"
+  },
+  "order66-vampiric-enemy-mana-shield-siphon": {
+   "hall": "rules",
+   "shelf": "healing",
+   "rank": 6,
+   "also": ["rewired-spells"],
+   "units": ["battlecruiser", "high-templar", "archon"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["orders15-ht-direct-scarab-artillery", "aiscript-areatown-human-shield-recall", "spawn-broodling-targetflags-base-air-detonator"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "terran-34pct-burn-trirace-scv-extinguisher": {
+   "hall": "rules",
+   "shelf": "healing",
+   "rank": 7,
+   "also": ["damage"],
+   "units": ["scv", "hatchery", "nexus"],
+   "maps": ["melee", "story"],
+   "traits": [],
+   "related": ["crossrace-addon-dock-nexus-hatchery", "requirescreep-3tile-depot-bypass-trirace-hug", "human-ai-terran-pitstop-repair-loop"],
+   "legacy_category": "03-unit-order"
+  },
+  "run-gun-chasm-leap": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 1,
+   "also": ["passages"],
+   "units": ["dragoon"],
+   "maps": ["rpg", "maze"],
+   "traits": [],
+   "related": ["moba-ghost-walk", "battlecruiser-deck-sea-bridge"],
+   "legacy_category": "03-unit-order"
+  },
+  "wall-slam-elastic-bounce": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 2,
+   "also": [],
+   "units": ["dragoon"],
+   "maps": ["rpg", "maze"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "ensnare-antimatter-hyperdrive-fleet": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 3,
+   "also": [],
+   "units": ["wraith"],
+   "maps": ["versus", "maze"],
+   "traits": [],
+   "related": ["acid-spore-sixth-stack-living-bomb"],
+   "legacy_category": "03-unit-order"
+  },
+  "air-border-clamp-subpixel-slingshot": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 4,
+   "also": [],
+   "units": ["wraith", "battlecruiser"],
+   "maps": ["maze"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "infantry-mc0-slide-gunfu": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 5,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "inertia-drift-reverse": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 6,
+   "also": [],
+   "units": ["vulture"],
+   "maps": ["rpg", "maze"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "carrierless-dogfight": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 7,
+   "also": ["hangars"],
+   "units": ["wraith", "scout"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": ["mothership-hangar-squadron", "carrier-halt-range-leash-overdrive", "ufo-abduction"],
+   "legacy_category": "03-unit-order"
+  },
+  "air-bit10-prespool-launch-airbrake": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 8,
+   "also": [],
+   "units": ["valkyrie", "arbiter"],
+   "maps": ["versus"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "opmove-isolated-physics-infantry": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 9,
+   "also": [],
+   "units": ["marine", "hydralisk", "zealot", "dragoon"],
+   "maps": ["rpg"],
+   "traits": ["set-once"],
+   "related": ["moba-ghost-walk"],
+   "legacy_category": "03-unit-order"
+  },
+  "walk-speed-scale": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 10,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg", "maze"],
+   "traits": ["set-once"],
+   "related": ["moba-ghost-walk"],
+   "legacy_category": "03-unit-order"
+  },
+  "air-unit-ground-navmesh-bind": {
+   "hall": "movement",
+   "shelf": "motion",
+   "rank": 11,
+   "also": [],
+   "units": ["mutalisk"],
+   "maps": ["defense", "maze"],
+   "traits": ["set-once"],
+   "related": ["engine-astar-waypoints", "moba-ghost-walk"],
+   "legacy_category": "03-unit-order"
+  },
+  "bullet-impact-orbital-drop-portal-gun": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 1,
+   "also": ["paths"],
+   "units": ["siege-tank", "dragoon"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": ["moveunit-fail-stationary-missile-shed", "bullet-freelist-single-slot", "launchspin-180-butterfly-boomerang-and-90deg-lurker-wings"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "shuttle-portal": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 2,
+   "also": ["transports"],
+   "units": ["marine", "firebat", "zergling", "zealot", "shuttle", "gateway"],
+   "maps": ["maze"],
+   "traits": [],
+   "related": ["matryoshka-nested-air-transport", "crossrace-addon-dock-nexus-hatchery", "rally-unit-psi-power-switchboard"],
+   "legacy_category": "03-unit-order"
+  },
+  "airborne-twoway-nydus-wormhole": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 3,
+   "also": ["flying-buildings"],
+   "units": ["drone", "nydus"],
+   "maps": ["melee", "maze"],
+   "traits": ["set-once"],
+   "related": ["moveunit-fail-stationary-missile-shed", "airborne-command-bastion-morph-tree", "flying-refinery-airborne-geyser-delivery"],
+   "legacy_category": "03-unit-order"
+  },
+  "pylon-warp-cop-boundary-blink": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 4,
+   "also": ["pylon-power"],
+   "units": ["zealot", "pylon"],
+   "maps": ["rpg", "versus", "maze"],
+   "traits": [],
+   "related": ["moving-warp-prism", "trirace-pylon-powergrid-bunker-paradox", "pylon-shader2a-psifield-morph"],
+   "legacy_category": "05-ui-input"
+  },
+  "instant-recall-blackhole": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 5,
+   "also": [],
+   "units": ["marine", "overlord"],
+   "maps": ["maze"],
+   "traits": [],
+   "related": ["arbiter-auto-rescue-recall"],
+   "legacy_category": "03-unit-order"
+  },
+  "moveunit-order-preserve-blink": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 6,
+   "also": [],
+   "units": ["marine", "ghost", "battlecruiser"],
+   "maps": ["rpg", "maze"],
+   "traits": [],
+   "related": ["moveunit-fail-stationary-missile-shed"],
+   "legacy_category": "03-unit-order"
+  },
+  "phase-dive-gasmine": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 7,
+   "also": ["stealth"],
+   "units": ["shuttle"],
+   "maps": ["rpg", "versus", "stealth"],
+   "traits": [],
+   "related": ["popup-ambush-turret", "moveunit-fail-stationary-missile-shed"],
+   "legacy_category": "03-unit-order"
+  },
+  "starport-stargate-anti-air-recall-firewall": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 8,
+   "also": [],
+   "units": ["battlecruiser", "carrier", "arbiter", "barracks-factory"],
+   "maps": ["versus", "maze"],
+   "traits": ["no-eud"],
+   "related": ["arbiter-auto-rescue-recall"],
+   "legacy_category": "03-unit-order"
+  },
+  "recall-lockdown-cryo-detonator": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 9,
+   "also": [],
+   "units": ["medic", "arbiter"],
+   "maps": ["defense", "versus", "maze"],
+   "traits": ["no-eud"],
+   "related": ["arbiter-auto-rescue-recall", "arbiter-lockdown-unveils-hidden-army"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "anchor-warp": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 10,
+   "also": [],
+   "units": ["marine", "siege-tank", "ultralisk"],
+   "maps": ["rpg", "maze", "story"],
+   "traits": [],
+   "related": ["moveunit-fail-stationary-missile-shed"],
+   "legacy_category": "03-unit-order"
+  },
+  "chk-unit-cross-player-nydus-wormhole": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 11,
+   "also": [],
+   "units": ["nydus"],
+   "maps": ["melee", "maze"],
+   "traits": ["no-eud"],
+   "related": ["moveunit-fail-stationary-missile-shed"],
+   "legacy_category": "03-unit-order"
+  },
+  "obstacle-unlocked-narrow-drop-teleport": {
+   "hall": "movement",
+   "shelf": "teleports",
+   "rank": 12,
+   "also": ["transports"],
+   "units": ["overlord", "zergling", "ultralisk"],
+   "maps": ["versus", "maze"],
+   "traits": ["no-eud"],
+   "related": ["matryoshka-nested-air-transport", "shuttle-midair-hangar-portal-and-airlifted-base", "flying-gunship-bunker"],
+   "legacy_category": "03-unit-order"
+  },
+  "matryoshka-nested-air-transport": {
+   "hall": "movement",
+   "shelf": "transports",
+   "rank": 1,
+   "also": [],
+   "units": ["dropship", "overlord", "zealot", "shuttle"],
+   "maps": ["melee", "story"],
+   "traits": [],
+   "related": ["flying-gunship-bunker", "obstacle-unlocked-narrow-drop-teleport", "hidden-passenger-active-splice"],
+   "legacy_category": "03-unit-order"
+  },
+  "midair-passenger-rescue-transfer": {
+   "hall": "movement",
+   "shelf": "transports",
+   "rank": 2,
+   "also": [],
+   "units": ["dropship"],
+   "maps": ["versus", "story"],
+   "traits": [],
+   "related": ["flying-gunship-bunker", "chk-convoy-dismount-fight-remount", "hidden-passenger-active-splice"],
+   "legacy_category": "03-unit-order"
+  },
+  "ufo-abduction": {
+   "hall": "movement",
+   "shelf": "transports",
+   "rank": 3,
+   "also": [],
+   "units": ["wraith", "battlecruiser"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["mothership-hangar-squadron", "carrierless-dogfight"],
+   "legacy_category": "03-unit-order"
+  },
+  "shuttle-midair-hangar-portal-and-airlifted-base": {
+   "hall": "movement",
+   "shelf": "transports",
+   "rank": 4,
+   "also": ["hangars"],
+   "units": ["spider-mine", "dropship", "battlecruiser", "guardian", "shuttle", "carrier"],
+   "maps": ["versus", "melee"],
+   "traits": [],
+   "related": ["carrier-reaver-stop-swap", "flying-gunship-bunker", "carrier-halt-range-leash-overdrive"],
+   "legacy_category": "03-unit-order"
+  },
+  "human-order96-auto-airlift-taxi": {
+   "hall": "movement",
+   "shelf": "transports",
+   "rank": 5,
+   "also": [],
+   "units": ["dropship"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["flying-gunship-bunker", "chk-convoy-dismount-fight-remount", "order124-ghost-orbital-droppod"],
+   "legacy_category": "03-unit-order"
+  },
+  "allied-shared-transport": {
+   "hall": "movement",
+   "shelf": "transports",
+   "rank": 6,
+   "also": [],
+   "units": ["dropship"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": ["flying-gunship-bunker", "chk-convoy-dismount-fight-remount", "obstacle-unlocked-narrow-drop-teleport"],
+   "legacy_category": "03-unit-order"
+  },
+  "mothership-hangar-squadron": {
+   "hall": "movement",
+   "shelf": "hangars",
+   "rank": 1,
+   "also": [],
+   "units": ["wraith", "battlecruiser", "scout"],
+   "maps": ["boss", "versus"],
+   "traits": [],
+   "related": ["carrierless-dogfight", "ufo-abduction", "shuttle-midair-hangar-portal-and-airlifted-base"],
+   "legacy_category": "03-unit-order"
+  },
+  "scarab-machinegun-carrier": {
+   "hall": "movement",
+   "shelf": "hangars",
+   "rank": 2,
+   "also": ["barrages"],
+   "units": ["reaver", "carrier"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["flying-carrier-secorder38-airborne-factory", "shuttle-midair-hangar-portal-and-airlifted-base", "carrier-hangar-triage-remote-nanite"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "interceptor-dim73-magnetic-meridian-strafe": {
+   "hall": "movement",
+   "shelf": "hangars",
+   "rank": 3,
+   "also": [],
+   "units": ["carrier"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": ["shuttle-midair-hangar-portal-and-airlifted-base", "carrierless-dogfight", "flying-carrier-secorder38-airborne-factory"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "carrier-halt-range-leash-overdrive": {
+   "hall": "movement",
+   "shelf": "hangars",
+   "rank": 4,
+   "also": [],
+   "units": ["carrier"],
+   "maps": ["versus"],
+   "traits": ["set-once"],
+   "related": ["carrierless-dogfight", "shuttle-midair-hangar-portal-and-airlifted-base", "flying-carrier-secorder38-airborne-factory"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "carrier-reaver-stop-swap": {
+   "hall": "movement",
+   "shelf": "hangars",
+   "rank": 5,
+   "also": [],
+   "units": ["reaver", "carrier"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": ["shuttle-midair-hangar-portal-and-airlifted-base", "flying-carrier-secorder38-airborne-factory", "carrier-hangar-triage-remote-nanite"],
+   "legacy_category": "03-unit-order"
+  },
+  "reaver-homing-infested": {
+   "hall": "movement",
+   "shelf": "hangars",
+   "rank": 6,
+   "also": ["mines"],
+   "units": ["infested-terran", "reaver"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["order135-state1-instant-c4-and-remote-scarab", "braking-chaff-homing-decoy", "carrier-hangar-triage-remote-nanite"],
+   "legacy_category": "03-unit-order"
+  },
+  "flagship-outhangar-armada-relay": {
+   "hall": "movement",
+   "shelf": "hangars",
+   "rank": 7,
+   "also": [],
+   "units": ["carrier"],
+   "maps": ["rpg", "versus"],
+   "traits": [],
+   "related": ["carrier-hangar-triage-remote-nanite", "shuttle-midair-hangar-portal-and-airlifted-base", "flying-carrier-secorder38-airborne-factory"],
+   "legacy_category": "03-unit-order"
+  },
+  "battlecruiser-deck-sea-bridge": {
+   "hall": "movement",
+   "shelf": "passages",
+   "rank": 1,
+   "also": [],
+   "units": ["marine", "battlecruiser", "pylon"],
+   "maps": ["maze", "story"],
+   "traits": [],
+   "related": ["run-gun-chasm-leap"],
+   "legacy_category": "03-unit-order"
+  },
+  "building-gate-bit21-order151-eject": {
+   "hall": "movement",
+   "shelf": "passages",
+   "rank": 2,
+   "also": [],
+   "units": ["supply-depot", "photon-cannon"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["repulse-map-air-windfield"],
+   "legacy_category": "03-unit-order"
+  },
+  "keycard-forcefield": {
+   "hall": "movement",
+   "shelf": "passages",
+   "rank": 3,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["versus", "maze"],
+   "traits": ["set-once"],
+   "related": ["chk-mtxm-bit15-solid-cliff-interior-drop-prison"],
+   "legacy_category": "03-unit-order"
+  },
+  "chk-vf4-minitile-16px-unit-size-sieve-corridor": {
+   "hall": "movement",
+   "shelf": "passages",
+   "rank": 4,
+   "also": ["ground"],
+   "units": ["zergling"],
+   "maps": ["defense", "maze"],
+   "traits": ["no-eud"],
+   "related": ["cv5-bit4-identical-flat-tile-ghost-cover", "chk-mtxm-bit15-solid-cliff-interior-drop-prison"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "astar-blind-door-wall": {
+   "hall": "movement",
+   "shelf": "passages",
+   "rank": 5,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["defense", "maze"],
+   "traits": [],
+   "related": ["chk-mtxm-bit15-solid-cliff-interior-drop-prison"],
+   "legacy_category": "03-unit-order"
+  },
+  "moba-ghost-walk": {
+   "hall": "movement",
+   "shelf": "passages",
+   "rank": 6,
+   "also": ["motion"],
+   "units": ["zealot", "dragoon"],
+   "maps": ["rpg", "stealth"],
+   "traits": ["set-once"],
+   "related": ["run-gun-chasm-leap", "air-unit-ground-navmesh-bind"],
+   "legacy_category": "03-unit-order"
+  },
+  "fow-door-custom-graphic-desync-cure": {
+   "hall": "movement",
+   "shelf": "passages",
+   "rank": 7,
+   "also": ["shapes"],
+   "units": [],
+   "maps": ["maze", "story"],
+   "traits": [],
+   "related": ["local-warp-building-skin"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "orbital-base-slam-one-frame-truce": {
+   "hall": "bases",
+   "shelf": "flying-buildings",
+   "rank": 1,
+   "also": [],
+   "units": ["command-center"],
+   "maps": ["melee", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "flying-attack-turrets": {
+   "hall": "bases",
+   "shelf": "flying-buildings",
+   "rank": 2,
+   "also": ["turrets"],
+   "units": ["missile-turret", "sunken-spore", "photon-cannon"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["flying-gunship-bunker", "airborne-orbital-shield-tanker-station", "asymmetric-subunit-dag-movingshot-gunner-bullet-hijack"],
+   "legacy_category": "03-unit-order"
+  },
+  "liftoff-button-feral-junkyard-dog-stampede": {
+   "hall": "bases",
+   "shelf": "flying-buildings",
+   "rank": 3,
+   "also": [],
+   "units": ["barracks-factory"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["airborne-orbital-shield-tanker-station"],
+   "legacy_category": "03-unit-order"
+  },
+  "flying-refinery-airborne-geyser-delivery": {
+   "hall": "bases",
+   "shelf": "flying-buildings",
+   "rank": 4,
+   "also": ["workers"],
+   "units": ["gas-building"],
+   "maps": ["melee"],
+   "traits": ["set-once"],
+   "related": ["sc2-garrison-refinery-auto-mining", "enemy-refinery-gas-heist", "airborne-orbital-shield-tanker-station"],
+   "legacy_category": "03-unit-order"
+  },
+  "airborne-command-bastion-morph-tree": {
+   "hall": "bases",
+   "shelf": "flying-buildings",
+   "rank": 5,
+   "also": ["morphs"],
+   "units": ["command-center"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["queen-infest-flying-cc-carrier-mothership", "infested-cc-5slot-fortress-printer", "zealot-self-morph-photon-cannon"],
+   "legacy_category": "03-unit-order"
+  },
+  "flying-addon-remote-tether-neutral-hijack": {
+   "hall": "bases",
+   "shelf": "flying-buildings",
+   "rank": 6,
+   "also": ["production"],
+   "units": ["command-center", "barracks-factory"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["cross-chasm-satellite-addon-dock", "infested-cc-5slot-fortress-printer", "airborne-orbital-shield-tanker-station"],
+   "legacy_category": "03-unit-order"
+  },
+  "terran-self-building-scv-free": {
+   "hall": "bases",
+   "shelf": "construction",
+   "rank": 1,
+   "also": [],
+   "units": ["scv", "bunker", "supply-depot", "barracks-factory"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["stasis-cryo-warp-cannon"],
+   "legacy_category": "03-unit-order"
+  },
+  "scv-drydock-battlecruiser-weld": {
+   "hall": "bases",
+   "shelf": "construction",
+   "rank": 2,
+   "also": [],
+   "units": ["scv", "battlecruiser"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["zealot-self-morph-photon-cannon", "battlecr-lox-7battery-broadside"],
+   "legacy_category": "03-unit-order"
+  },
+  "order33-coop-multibuilder-swarm": {
+   "hall": "bases",
+   "shelf": "construction",
+   "rank": 3,
+   "also": [],
+   "units": ["scv", "battlecruiser", "drone", "probe"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["resource-d3-lock-bypass-concurrent-harvest"],
+   "legacy_category": "03-unit-order"
+  },
+  "airborne-crossrace-combat-engineer": {
+   "hall": "bases",
+   "shelf": "construction",
+   "rank": 4,
+   "also": ["healing"],
+   "units": ["wraith", "mutalisk", "carrier"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["airborne-orbital-shield-tanker-station", "carrier-hangar-triage-remote-nanite", "zealot-self-morph-photon-cannon"],
+   "legacy_category": "03-unit-order"
+  },
+  "scv-universal-architect-build": {
+   "hall": "bases",
+   "shelf": "construction",
+   "rank": 5,
+   "also": [],
+   "units": ["scv", "hatchery", "pylon", "photon-cannon"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["zealot-self-morph-photon-cannon", "stasis-cryo-warp-cannon", "terran-34pct-burn-trirace-scv-extinguisher"],
+   "legacy_category": "03-unit-order"
+  },
+  "khala-templar-hero-warp": {
+   "hall": "bases",
+   "shelf": "construction",
+   "rank": 6,
+   "also": ["production"],
+   "units": ["high-templar", "pylon"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["order32-zeroloc-warpgate-unit-factory", "zealot-self-morph-photon-cannon", "pylon-shader2a-psifield-morph"],
+   "legacy_category": "03-unit-order"
+  },
+  "pathingflags-bit0-remote-chasm-build": {
+   "hall": "bases",
+   "shelf": "construction",
+   "rank": 7,
+   "also": ["placement"],
+   "units": ["scv", "bunker", "barracks-factory", "missile-turret"],
+   "maps": ["melee", "maze"],
+   "traits": [],
+   "related": ["black-fog-build", "fog-gas-bypass-crossrace-extractor-geyser"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "addon-bit-probe-hologram-decoy-warp": {
+   "hall": "bases",
+   "shelf": "construction",
+   "rank": 8,
+   "also": ["placement"],
+   "units": ["probe", "pylon"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["installation-beacon-build", "chk-grayfog-ramp-probe-enemy-creep-cannon-warp", "live-hologram-swap"],
+   "legacy_category": "05-ui-input"
+  },
+  "chk-water-0x64f0-ocean-and-cliff-buildable-fortress": {
+   "hall": "bases",
+   "shelf": "placement",
+   "rank": 1,
+   "also": [],
+   "units": ["zergling", "probe", "photon-cannon"],
+   "maps": ["defense", "melee"],
+   "traits": ["no-eud"],
+   "related": ["addon-bit-probe-hologram-decoy-warp"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "chk-grayfog-ramp-probe-enemy-creep-cannon-warp": {
+   "hall": "bases",
+   "shelf": "placement",
+   "rank": 2,
+   "also": ["fog"],
+   "units": ["probe", "photon-cannon"],
+   "maps": ["versus", "melee"],
+   "traits": ["no-eud"],
+   "related": ["addon-bit-probe-hologram-decoy-warp", "chk-vx4-identical-flat-rampless-elevation-curtain", "order133-live-fog-eye-sensor"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "black-fog-build": {
+   "hall": "bases",
+   "shelf": "placement",
+   "rank": 3,
+   "also": ["fog"],
+   "units": ["scv", "supply-depot"],
+   "maps": ["melee", "stealth"],
+   "traits": [],
+   "related": ["brightness-62-fow-photonegative-eclipse", "pathingflags-bit0-remote-chasm-build", "cthingy-sprite129-explored-fog-sonar"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "chk-cv5-4000-bit15-human-drone-indoor-zerg-build": {
+   "hall": "bases",
+   "shelf": "placement",
+   "rank": 4,
+   "also": ["ground"],
+   "units": ["drone"],
+   "maps": ["melee"],
+   "traits": ["no-eud"],
+   "related": ["chk-mtxm-bit15-solid-cliff-interior-drop-prison", "creep-highway", "addon-bit-probe-hologram-decoy-warp"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "fog-gas-bypass-crossrace-extractor-geyser": {
+   "hall": "bases",
+   "shelf": "placement",
+   "rank": 5,
+   "also": [],
+   "units": ["scv", "command-center", "gas-building"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["geyser-parasite-ward-after-demolition", "pathingflags-bit0-remote-chasm-build", "infested-cc-5slot-fortress-printer"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "installation-beacon-build": {
+   "hall": "bases",
+   "shelf": "placement",
+   "rank": 6,
+   "also": [],
+   "units": ["probe", "photon-cannon"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["addon-bit-probe-hologram-decoy-warp", "pathingflags-bit0-remote-chasm-build"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "requirescreep-3tile-depot-bypass-trirace-hug": {
+   "hall": "bases",
+   "shelf": "placement",
+   "rank": 7,
+   "also": ["workers"],
+   "units": ["command-center", "hatchery", "nexus", "mineral"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["disabled-4race-powerdown-and-neutral-hallucination-alarm", "crossrace-addon-dock-nexus-hatchery", "terran-34pct-burn-trirace-scv-extinguisher"],
+   "legacy_category": "03-unit-order"
+  },
+  "active-tile-occupancy": {
+   "hall": "bases",
+   "shelf": "placement",
+   "rank": 8,
+   "also": ["ground"],
+   "units": ["nexus", "pylon"],
+   "maps": ["defense", "melee", "maze"],
+   "traits": [],
+   "related": ["placement-oracle", "addon-bit-probe-hologram-decoy-warp", "creep-paint-erase"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "flying-carrier-secorder38-airborne-factory": {
+   "hall": "bases",
+   "shelf": "production",
+   "rank": 1,
+   "also": ["hangars"],
+   "units": ["siege-tank", "battlecruiser", "zealot", "carrier"],
+   "maps": ["melee"],
+   "traits": ["set-once"],
+   "related": ["carrier-reaver-stop-swap", "scarab-machinegun-carrier", "shuttle-midair-hangar-portal-and-airlifted-base"],
+   "legacy_category": "03-unit-order"
+  },
+  "order78-mobile-brood-mother": {
+   "hall": "bases",
+   "shelf": "production",
+   "rank": 2,
+   "also": [],
+   "units": ["battlecruiser", "larva-egg", "mutalisk", "ultralisk", "archon"],
+   "maps": ["defense", "melee"],
+   "traits": ["set-once"],
+   "related": ["zerg-lob-twin-mitosis-morph", "readysound-106-oob-building-hatch-crossrace-voice-possession"],
+   "legacy_category": "03-unit-order"
+  },
+  "infested-cc-5slot-fortress-printer": {
+   "hall": "bases",
+   "shelf": "production",
+   "rank": 3,
+   "also": [],
+   "units": ["command-center", "sunken-spore"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["airborne-command-bastion-morph-tree", "flying-addon-remote-tether-neutral-hijack", "queen-infest-flying-cc-carrier-mothership"],
+   "legacy_category": "03-unit-order"
+  },
+  "burning-factory-embryo-swap-rubble-birth": {
+   "hall": "bases",
+   "shelf": "production",
+   "rank": 4,
+   "also": [],
+   "units": ["siege-tank", "hydralisk", "barracks-factory"],
+   "maps": ["melee", "story"],
+   "traits": [],
+   "related": ["flying-addon-remote-tether-neutral-hijack", "selection-safe-command", "death-table-train-req"],
+   "legacy_category": "03-unit-order"
+  },
+  "cancel-to-drone-crossrace-hatch": {
+   "hall": "bases",
+   "shelf": "production",
+   "rank": 5,
+   "also": ["morphs"],
+   "units": ["drone", "supply-depot", "pylon"],
+   "maps": ["melee"],
+   "traits": ["set-once"],
+   "related": ["zealot-self-morph-photon-cannon", "zerg-lob-twin-mitosis-morph", "readysound-106-oob-building-hatch-crossrace-voice-possession"],
+   "legacy_category": "03-unit-order"
+  },
+  "order32-zeroloc-warpgate-unit-factory": {
+   "hall": "bases",
+   "shelf": "production",
+   "rank": 6,
+   "also": [],
+   "units": ["zealot", "shuttle", "carrier", "pylon"],
+   "maps": ["melee", "story"],
+   "traits": [],
+   "related": ["khala-templar-hero-warp", "moving-warp-prism", "local-warp-building-skin"],
+   "legacy_category": "03-unit-order"
+  },
+  "crossrace-addon-dock-nexus-hatchery": {
+   "hall": "bases",
+   "shelf": "production",
+   "rank": 7,
+   "also": [],
+   "units": ["hatchery", "nexus", "gateway"],
+   "maps": ["versus", "melee"],
+   "traits": [],
+   "related": ["terran-34pct-burn-trirace-scv-extinguisher", "requirescreep-3tile-depot-bypass-trirace-hug", "cimage-dir252-frame0-mirror"],
+   "legacy_category": "03-unit-order"
+  },
+  "chk-unit-infinite-remote-addon-dock": {
+   "hall": "bases",
+   "shelf": "production",
+   "rank": 8,
+   "also": [],
+   "units": ["siege-tank", "barracks-factory"],
+   "maps": ["defense", "melee"],
+   "traits": ["no-eud"],
+   "related": ["selection-safe-command", "flying-addon-remote-tether-neutral-hijack"],
+   "legacy_category": "03-unit-order"
+  },
+  "cross-chasm-satellite-addon-dock": {
+   "hall": "bases",
+   "shelf": "production",
+   "rank": 9,
+   "also": [],
+   "units": ["command-center", "barracks-factory"],
+   "maps": ["melee", "maze"],
+   "traits": [],
+   "related": ["flying-addon-remote-tether-neutral-hijack", "airborne-command-bastion-morph-tree", "death-table-train-req"],
+   "legacy_category": "03-unit-order"
+  },
+  "condslot-click-autofill-production": {
+   "hall": "bases",
+   "shelf": "production",
+   "rank": 10,
+   "also": ["skills"],
+   "units": ["gateway"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["death-table-train-req", "hero-106ch-fifo-router", "selection-safe-command"],
+   "legacy_category": "05-ui-input"
+  },
+  "living-mineral-titan-airborne-harvest": {
+   "hall": "bases",
+   "shelf": "workers",
+   "rank": 1,
+   "also": [],
+   "units": ["firebat", "battlecruiser", "shuttle", "mineral"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["battlecr-lox-7battery-broadside", "requirescreep-3tile-depot-bypass-trirace-hug"],
+   "legacy_category": "03-unit-order"
+  },
+  "enemy-refinery-gas-heist": {
+   "hall": "bases",
+   "shelf": "workers",
+   "rank": 2,
+   "also": [],
+   "units": ["scv", "gas-building"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["flying-refinery-airborne-geyser-delivery"],
+   "legacy_category": "03-unit-order"
+  },
+  "dragoon-harvest-mineral-and-gas": {
+   "hall": "bases",
+   "shelf": "workers",
+   "rank": 3,
+   "also": [],
+   "units": ["dragoon"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["flying-refinery-airborne-geyser-delivery"],
+   "legacy_category": "03-unit-order"
+  },
+  "order97-mineral-heist-relocation": {
+   "hall": "bases",
+   "shelf": "workers",
+   "rank": 4,
+   "also": [],
+   "units": ["mineral"],
+   "maps": ["melee", "story"],
+   "traits": [],
+   "related": ["requirescreep-3tile-depot-bypass-trirace-hug", "chk-aiscript-rscu-neutral-mineral-geyser-rescue"],
+   "legacy_category": "03-unit-order"
+  },
+  "fallen-worker-loot-economy": {
+   "hall": "bases",
+   "shelf": "workers",
+   "rank": 5,
+   "also": [],
+   "units": ["scv", "probe", "mineral"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["requirescreep-3tile-depot-bypass-trirace-hug", "chk-aiscript-rscu-neutral-mineral-geyser-rescue"],
+   "legacy_category": "03-unit-order"
+  },
+  "useweapon-harvest": {
+   "hall": "bases",
+   "shelf": "workers",
+   "rank": 6,
+   "also": ["barrages"],
+   "units": ["scv"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["w109-native-32f-iframes", "shadow-double-hit"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "sc2-garrison-refinery-auto-mining": {
+   "hall": "bases",
+   "shelf": "workers",
+   "rank": 7,
+   "also": [],
+   "units": ["scv", "gas-building"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["flying-refinery-airborne-geyser-delivery", "chk-aiscript-rscu-neutral-mineral-geyser-rescue"],
+   "legacy_category": "03-unit-order"
+  },
+  "resource-d3-lock-bypass-concurrent-harvest": {
+   "hall": "bases",
+   "shelf": "workers",
+   "rank": 8,
+   "also": [],
+   "units": ["gas-building", "mineral"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["chk-aiscript-rscu-neutral-mineral-geyser-rescue", "requirescreep-3tile-depot-bypass-trirace-hug", "flying-refinery-airborne-geyser-delivery"],
+   "legacy_category": "03-unit-order"
+  },
+  "chk-thg2-id214-live-start-location-depot": {
+   "hall": "bases",
+   "shelf": "workers",
+   "rank": 9,
+   "also": ["unused-art"],
+   "units": ["scv", "drone", "probe"],
+   "maps": ["melee"],
+   "traits": ["no-eud"],
+   "related": ["beta-1998-bw-orphaned-excavation-drill-outpost"],
+   "legacy_category": "06-engine-meta"
+  },
+  "predatory-enemy-archon-assimilation": {
+   "hall": "bases",
+   "shelf": "morphs",
+   "rank": 1,
+   "also": [],
+   "units": ["dark-templar", "archon", "dark-archon"],
+   "maps": ["rpg", "boss"],
+   "traits": [],
+   "related": ["parasitic-boarding-flagship-hijack", "cancel-to-drone-crossrace-hatch", "universal-auto-healer"],
+   "legacy_category": "03-unit-order"
+  },
+  "order42-live-polymorph": {
+   "hall": "bases",
+   "shelf": "morphs",
+   "rank": 2,
+   "also": [],
+   "units": ["marine", "battlecruiser", "ultralisk"],
+   "maps": ["rpg", "boss"],
+   "traits": [],
+   "related": ["order169-runtime-32layer-elevation", "order118-live-ring-hpbar-morph"],
+   "legacy_category": "03-unit-order"
+  },
+  "tank-fortify-turret-crowned-bastion": {
+   "hall": "bases",
+   "shelf": "morphs",
+   "rank": 3,
+   "also": ["turrets"],
+   "units": ["siege-tank", "goliath"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["asymmetric-subunit-dag-movingshot-gunner-bullet-hijack", "floating-turret-frame-oob-invis", "airborne-command-bastion-morph-tree"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "queen-infest-flying-cc-carrier-mothership": {
+   "hall": "bases",
+   "shelf": "morphs",
+   "rank": 4,
+   "also": [],
+   "units": ["queen", "dark-archon", "carrier", "arbiter", "command-center"],
+   "maps": ["versus", "melee"],
+   "traits": [],
+   "related": ["airborne-command-bastion-morph-tree", "observer-techreq-building-mindcontrol", "infested-cc-5slot-fortress-printer"],
+   "legacy_category": "03-unit-order"
+  },
+  "zealot-self-morph-photon-cannon": {
+   "hall": "bases",
+   "shelf": "morphs",
+   "rank": 5,
+   "also": ["construction"],
+   "units": ["zealot", "photon-cannon"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["scv-universal-architect-build", "airborne-command-bastion-morph-tree", "airborne-crossrace-combat-engineer"],
+   "legacy_category": "03-unit-order"
+  },
+  "nonbuilding-cmdcard-multimorph": {
+   "hall": "bases",
+   "shelf": "morphs",
+   "rank": 6,
+   "also": [],
+   "units": ["marine", "firebat", "ghost"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["burrowed-lurker-subterranean-bunker-fire", "hallucination-cmdcard-tripling-mitosis", "parasitic-boarding-flagship-hijack"],
+   "legacy_category": "03-unit-order"
+  },
+  "orders-unk9-stasis-icecube-archon-devour": {
+   "hall": "bases",
+   "shelf": "morphs",
+   "rank": 7,
+   "also": ["status"],
+   "units": ["archon", "dark-archon"],
+   "maps": ["boss", "versus"],
+   "traits": [],
+   "related": ["phantom-stasis-spell-immunity-and-storm-shield", "stasis-baptism-permanent-invincibility"],
+   "legacy_category": "03-unit-order"
+  },
+  "instant-modeswitch-6order-suite": {
+   "hall": "bases",
+   "shelf": "morphs",
+   "rank": 8,
+   "also": [],
+   "units": ["siege-tank"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["orders8-native-modeswitch-shift-queue"],
+   "legacy_category": "03-unit-order"
+  },
+  "moving-warp-prism": {
+   "hall": "bases",
+   "shelf": "pylon-power",
+   "rank": 1,
+   "also": [],
+   "units": ["shuttle", "pylon"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["pylon-shader2a-psifield-morph", "pylon-warp-cop-boundary-blink", "order32-zeroloc-warpgate-unit-factory"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "hallucinated-pylon-1byte-phantom-powergrid": {
+   "hall": "bases",
+   "shelf": "pylon-power",
+   "rank": 2,
+   "also": ["outbreaks"],
+   "units": ["high-templar", "pylon"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["pylon-shader2a-psifield-morph", "pylon-warp-cop-boundary-blink", "hallucination-cmdcard-tripling-mitosis"],
+   "legacy_category": "06-engine-meta"
+  },
+  "pylon-head-fuse-grid-decapitation": {
+   "hall": "bases",
+   "shelf": "pylon-power",
+   "rank": 3,
+   "also": [],
+   "units": ["pylon", "photon-cannon"],
+   "maps": ["defense", "melee", "maze"],
+   "traits": ["set-once"],
+   "related": ["pylon-shader2a-psifield-morph", "pylon-warp-cop-boundary-blink"],
+   "legacy_category": "06-engine-meta"
+  },
+  "rally-unit-psi-power-switchboard": {
+   "hall": "bases",
+   "shelf": "pylon-power",
+   "rank": 4,
+   "also": [],
+   "units": ["pylon", "photon-cannon", "gateway"],
+   "maps": ["defense", "melee", "maze"],
+   "traits": [],
+   "related": ["pylon-shader2a-psifield-morph", "shuttle-portal", "crossrace-addon-dock-nexus-hatchery"],
+   "legacy_category": "06-engine-meta"
+  },
+  "trirace-pylon-powergrid-bunker-paradox": {
+   "hall": "bases",
+   "shelf": "pylon-power",
+   "rank": 5,
+   "also": [],
+   "units": ["marine", "bunker", "barracks-factory", "hatchery", "pylon"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["pylon-shader2a-psifield-morph", "pylon-warp-cop-boundary-blink", "scv-universal-architect-build"],
+   "legacy_category": "06-engine-meta"
+  },
+  "severed-centipede-new-head": {
+   "hall": "forces",
+   "shelf": "bosses",
+   "rank": 1,
+   "also": ["outbreaks"],
+   "units": ["guardian"],
+   "maps": ["boss"],
+   "traits": ["set-once"],
+   "related": ["zerg-lob-twin-mitosis-morph", "boss-flagship-formation"],
+   "legacy_category": "03-unit-order"
+  },
+  "living-army-rolling-ball": {
+   "hall": "forces",
+   "shelf": "bosses",
+   "rank": 2,
+   "also": [],
+   "units": ["archon"],
+   "maps": ["boss", "story"],
+   "traits": [],
+   "related": ["boss-flagship-formation"],
+   "legacy_category": "03-unit-order"
+  },
+  "multipart-boss-same-frame-death-latch": {
+   "hall": "forces",
+   "shelf": "bosses",
+   "rank": 3,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["boss"],
+   "traits": [],
+   "related": ["completed-bit0-human-2tier-aggro-taunt"],
+   "legacy_category": "01-render-visual"
+  },
+  "imgstack-color-stamp-composite-engine": {
+   "hall": "forces",
+   "shelf": "bosses",
+   "rank": 4,
+   "also": ["colors"],
+   "units": ["battlecruiser"],
+   "maps": ["boss", "story"],
+   "traits": [],
+   "related": ["nine-color-compressed-unit-projectile-engine", "chk-thg2-owner176-customscore-zero-eud-256color-disco"],
+   "legacy_category": "01-render-visual"
+  },
+  "targetfinder-movsx-ghost-hitbox-and-oneway-wall": {
+   "hall": "forces",
+   "shelf": "bosses",
+   "rank": 5,
+   "also": ["damage"],
+   "units": ["archon"],
+   "maps": ["boss"],
+   "traits": ["set-once"],
+   "related": ["images2-bit20-clickthrough-and-weakpoint-hitbox", "boss-flagship-formation", "weapons3-splash-targetflags-asymmetry"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "storm-latch-boss-focusfire-cap": {
+   "hall": "forces",
+   "shelf": "bosses",
+   "rank": 6,
+   "also": ["damage"],
+   "units": ["ultralisk", "dragoon"],
+   "maps": ["boss"],
+   "traits": [],
+   "related": ["completed-bit0-human-2tier-aggro-taunt"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "transport-handle-boss-console": {
+   "hall": "forces",
+   "shelf": "bosses",
+   "rank": 7,
+   "also": ["teleports", "panels"],
+   "units": ["supply-depot"],
+   "maps": ["boss", "stealth"],
+   "traits": [],
+   "related": ["chk-unix-negative-hp-shield-pierce-1hit-burn", "completed-bit0-human-2tier-aggro-taunt"],
+   "legacy_category": "03-unit-order"
+  },
+  "human-autocast": {
+   "hall": "forces",
+   "shelf": "autopilot",
+   "rank": 1,
+   "also": [],
+   "units": ["science-vessel", "battlecruiser", "defiler", "high-templar", "arbiter"],
+   "maps": ["rpg", "defense"],
+   "traits": [],
+   "related": ["plague-true-hp-step-drain-and-irradiate-burst", "order66-vampiric-enemy-mana-shield-siphon"],
+   "legacy_category": "03-unit-order"
+  },
+  "human-cyborg-ai-copilot": {
+   "hall": "forces",
+   "shelf": "autopilot",
+   "rank": 2,
+   "also": [],
+   "units": ["ghost", "dropship", "lurker", "high-templar"],
+   "maps": ["rpg", "melee"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "human-ai-terran-pitstop-repair-loop": {
+   "hall": "forces",
+   "shelf": "autopilot",
+   "rank": 3,
+   "also": ["healing"],
+   "units": ["scv", "dropship"],
+   "maps": ["defense", "melee"],
+   "traits": ["set-once"],
+   "related": ["ai-role-inversion-repair", "terran-34pct-burn-trirace-scv-extinguisher"],
+   "legacy_category": "03-unit-order"
+  },
+  "human-medic-mapwide-triage": {
+   "hall": "forces",
+   "shelf": "autopilot",
+   "rank": 4,
+   "also": ["healing"],
+   "units": ["medic"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["medic-triage-nova", "universal-auto-healer"],
+   "legacy_category": "03-unit-order"
+  },
+  "human-militaryai-zerg-burrow-ambush": {
+   "hall": "forces",
+   "shelf": "autopilot",
+   "rank": 5,
+   "also": ["stealth"],
+   "units": ["zergling", "hydralisk", "lurker", "infested-terran"],
+   "maps": ["defense", "stealth"],
+   "traits": ["set-once"],
+   "related": ["popup-ambush-turret", "burrowed-defiler-oneclick-popup-cast", "parasite-enemy-detector-betrayal"],
+   "legacy_category": "03-unit-order"
+  },
+  "human-militaryai-vulture-minefield-logistics": {
+   "hall": "forces",
+   "shelf": "autopilot",
+   "rank": 6,
+   "also": ["mines"],
+   "units": ["vulture", "spider-mine"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["orders7-zerobrake-vulture-mine-carpet", "units10-hover-c1-mine-polarity-flip"],
+   "legacy_category": "03-unit-order"
+  },
+  "arbiter-auto-rescue-recall": {
+   "hall": "forces",
+   "shelf": "autopilot",
+   "rank": 7,
+   "also": ["teleports"],
+   "units": ["reaver", "carrier", "arbiter"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["starport-stargate-anti-air-recall-firewall", "recall-lockdown-cryo-detonator", "queen-infest-flying-cc-carrier-mothership"],
+   "legacy_category": "03-unit-order"
+  },
+  "aiscript-areatown-human-shield-recall": {
+   "hall": "forces",
+   "shelf": "autopilot",
+   "rank": 8,
+   "also": ["healing"],
+   "units": ["shield-battery"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["airborne-orbital-shield-tanker-station", "order66-vampiric-enemy-mana-shield-siphon"],
+   "legacy_category": "03-unit-order"
+  },
+  "aiscript-human-fog-piercing-hunt": {
+   "hall": "forces",
+   "shelf": "autopilot",
+   "rank": 9,
+   "also": ["stealth"],
+   "units": ["observer"],
+   "maps": ["defense", "stealth"],
+   "traits": [],
+   "related": ["global-passive-truesight", "e4-phase-cloak-detector-immunity-and-selective-truesight"],
+   "legacy_category": "06-engine-meta"
+  },
+  "boss-flagship-formation": {
+   "hall": "forces",
+   "shelf": "computer-ai",
+   "rank": 1,
+   "also": ["bosses"],
+   "units": ["vulture", "archon"],
+   "maps": ["boss", "story"],
+   "traits": [],
+   "related": ["ai-target-strength", "targetfinder-movsx-ghost-hitbox-and-oneway-wall", "chk-ownr04-rescueactive-hidden-force-order-immune-bodyguard"],
+   "legacy_category": "03-unit-order"
+  },
+  "chk-convoy-dismount-fight-remount": {
+   "hall": "forces",
+   "shelf": "computer-ai",
+   "rank": 2,
+   "also": ["transports"],
+   "units": ["marine", "dropship"],
+   "maps": ["defense", "story"],
+   "traits": ["no-eud"],
+   "related": ["allied-shared-transport", "midair-passenger-rescue-transfer", "chk-aiscript-dwhe-human-notech-corsair-web"],
+   "legacy_category": "03-unit-order"
+  },
+  "chk-order-slot3-sleeping-guards": {
+   "hall": "forces",
+   "shelf": "computer-ai",
+   "rank": 3,
+   "also": [],
+   "units": ["zealot"],
+   "maps": ["defense", "stealth"],
+   "traits": ["no-eud"],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "aiscript-human-ally-defense-beacon": {
+   "hall": "forces",
+   "shelf": "computer-ai",
+   "rank": 4,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": ["ai-target-strength", "ai-role-inversion-repair", "chk-forc-ff-shadow-force-zero-multi-hidden-ai"],
+   "legacy_category": "03-unit-order"
+  },
+  "open-door-global-ai-wakeup": {
+   "hall": "forces",
+   "shelf": "computer-ai",
+   "rank": 5,
+   "also": [],
+   "units": [],
+   "maps": ["defense", "stealth", "maze"],
+   "traits": ["no-eud"],
+   "related": ["ai-target-strength"],
+   "legacy_category": "06-engine-meta"
+  },
+  "ai-50pct-cowardice-vs-6-expendables": {
+   "hall": "forces",
+   "shelf": "computer-ai",
+   "rank": 6,
+   "also": [],
+   "units": ["medic", "zergling", "ultralisk"],
+   "maps": ["defense"],
+   "traits": ["no-eud"],
+   "related": ["ai-target-strength", "chk-aiscript-dwhe-human-notech-corsair-web", "ai-role-inversion-repair"],
+   "legacy_category": "06-engine-meta"
+  },
+  "acid-spore4-global-ai-frenzy": {
+   "hall": "forces",
+   "shelf": "computer-ai",
+   "rank": 7,
+   "also": ["aggro"],
+   "units": ["science-vessel", "hydralisk", "mutalisk"],
+   "maps": ["defense"],
+   "traits": ["no-eud"],
+   "related": ["ai-target-strength"],
+   "legacy_category": "06-engine-meta"
+  },
+  "p9-p11-combat-ai": {
+   "hall": "forces",
+   "shelf": "computer-ai",
+   "rank": 8,
+   "also": [],
+   "units": ["dark-templar", "reaver"],
+   "maps": ["defense"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "order165-same-tick-survival-ai-order-purge": {
+   "hall": "forces",
+   "shelf": "computer-ai",
+   "rank": 9,
+   "also": [],
+   "units": ["marine", "scv", "siege-tank"],
+   "maps": ["any"],
+   "traits": [],
+   "related": ["ai-target-strength", "ai-role-inversion-repair", "chk-aiscript-dwhe-human-notech-corsair-web"],
+   "legacy_category": "06-engine-meta"
+  },
+  "aiscript-safe-upgrade-stop-hotswap": {
+   "hall": "forces",
+   "shelf": "computer-ai",
+   "rank": 10,
+   "also": ["upgrades"],
+   "units": [],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["oob-weapon-upgrades", "oob-custom-armor-upgrades", "ai-target-strength"],
+   "legacy_category": "06-engine-meta"
+  },
+  "parasitic-boarding-flagship-hijack": {
+   "hall": "forces",
+   "shelf": "ownership",
+   "rank": 1,
+   "also": ["morphs"],
+   "units": ["dark-templar"],
+   "maps": ["rpg", "versus", "stealth"],
+   "traits": [],
+   "related": ["predatory-enemy-archon-assimilation", "oob-space21-dynamic-11slot-irradiate-hijack", "nonbuilding-cmdcard-multimorph"],
+   "legacy_category": "03-unit-order"
+  },
+  "order161-king-faction-defection": {
+   "hall": "forces",
+   "shelf": "ownership",
+   "rank": 2,
+   "also": [],
+   "units": ["siege-tank", "zealot"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["subunit-chain-mindcontrol-domino"],
+   "legacy_category": "03-unit-order"
+  },
+  "observer-techreq-building-mindcontrol": {
+   "hall": "forces",
+   "shelf": "ownership",
+   "rank": 3,
+   "also": ["rewired-spells"],
+   "units": ["observer", "command-center", "bunker"],
+   "maps": ["versus", "stealth"],
+   "traits": [],
+   "related": ["oob-space21-dynamic-11slot-irradiate-hijack", "queen-infest-flying-cc-carrier-mothership", "subunit-chain-mindcontrol-domino"],
+   "legacy_category": "05-ui-input"
+  },
+  "seamless-order-preserve-give": {
+   "hall": "forces",
+   "shelf": "ownership",
+   "rank": 4,
+   "also": [],
+   "units": ["marine", "scv", "barracks-factory"],
+   "maps": ["any"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "silo-order37-direct-owner-conduit": {
+   "hall": "forces",
+   "shelf": "ownership",
+   "rank": 5,
+   "also": [],
+   "units": ["marine", "siege-tank"],
+   "maps": ["any"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "companion-link-precision-give": {
+   "hall": "forces",
+   "shelf": "ownership",
+   "rank": 6,
+   "also": ["toolbox"],
+   "units": ["marine"],
+   "maps": ["any"],
+   "traits": [],
+   "related": ["csprite-0x10-zorder-click-flip", "local-to-sync-channels-suite"],
+   "legacy_category": "06-engine-meta"
+  },
+  "chk-aiscript-rscu-neutral-mineral-geyser-rescue": {
+   "hall": "forces",
+   "shelf": "ownership",
+   "rank": 7,
+   "also": ["workers"],
+   "units": ["gas-building", "mineral"],
+   "maps": ["melee"],
+   "traits": ["no-eud"],
+   "related": ["disabled-4race-powerdown-and-neutral-hallucination-alarm", "resource-d3-lock-bypass-concurrent-harvest", "requirescreep-3tile-depot-bypass-trirace-hug"],
+   "legacy_category": "06-engine-meta"
+  },
+  "self-hostility-civil-war-amnesty": {
+   "hall": "forces",
+   "shelf": "alliances",
+   "rank": 1,
+   "also": [],
+   "units": ["marine", "siege-tank", "photon-cannon"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "order162-friendly-fire-ally-betrayal": {
+   "hall": "forces",
+   "shelf": "alliances",
+   "rank": 2,
+   "also": ["aggro"],
+   "units": ["goliath"],
+   "maps": ["versus", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "chk-trig-alliance12-oob-enemy-betrayal": {
+   "hall": "forces",
+   "shelf": "alliances",
+   "rank": 3,
+   "also": [],
+   "units": ["dragoon"],
+   "maps": ["versus"],
+   "traits": ["no-eud"],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "goliath-native-ctf-flag-run": {
+   "hall": "forces",
+   "shelf": "alliances",
+   "rank": 4,
+   "also": [],
+   "units": ["goliath"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "live-expansion-flag-original-bw-timeslip": {
+   "hall": "forces",
+   "shelf": "alliances",
+   "rank": 5,
+   "also": [],
+   "units": ["medic", "hydralisk", "lurker", "barracks-factory"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["battle-rewind-fallen-army-returns"],
+   "legacy_category": "06-engine-meta"
+  },
+  "runtime-game-header-rules": {
+   "hall": "forces",
+   "shelf": "alliances",
+   "rank": 6,
+   "also": [],
+   "units": [],
+   "maps": ["versus", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "direct-outcome-latch-bypass": {
+   "hall": "forces",
+   "shelf": "alliances",
+   "rank": 7,
+   "also": [],
+   "units": [],
+   "maps": ["versus"],
+   "traits": ["per-player"],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "chk-trig-flag02-silent-outcome4-lock": {
+   "hall": "forces",
+   "shelf": "alliances",
+   "rank": 8,
+   "also": [],
+   "units": [],
+   "maps": ["versus"],
+   "traits": ["no-eud"],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "chk-forc-ff-shadow-force-zero-multi-hidden-ai": {
+   "hall": "forces",
+   "shelf": "alliances",
+   "rank": 9,
+   "also": ["computer-ai"],
+   "units": [],
+   "maps": ["defense", "story"],
+   "traits": ["no-eud"],
+   "related": ["order165-same-tick-survival-ai-order-purge", "aiscript-human-ally-defense-beacon"],
+   "legacy_category": "06-engine-meta"
+  },
+  "chk-ownr04-rescueactive-hidden-force-order-immune-bodyguard": {
+   "hall": "forces",
+   "shelf": "alliances",
+   "rank": 10,
+   "also": ["computer-ai"],
+   "units": ["marine"],
+   "maps": ["stealth", "story"],
+   "traits": ["no-eud"],
+   "related": ["boss-flagship-formation", "chk-convoy-dismount-fight-remount"],
+   "legacy_category": "03-unit-order"
+  },
+  "terrain-video": {
+   "hall": "terrain",
+   "shelf": "ground",
+   "rank": 1,
+   "also": [],
+   "units": [],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["chk-vx4-identical-flat-rampless-elevation-curtain"],
+   "legacy_category": "01-render-visual"
+  },
+  "realtime-terrain-swap": {
+   "hall": "terrain",
+   "shelf": "ground",
+   "rank": 2,
+   "also": [],
+   "units": [],
+   "maps": ["story"],
+   "traits": ["per-player"],
+   "related": [],
+   "legacy_category": "04-terrain-vision"
+  },
+  "creep-paint-erase": {
+   "hall": "terrain",
+   "shelf": "ground",
+   "rank": 3,
+   "also": [],
+   "units": [],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["order77-creep-bound-larva-syndrome-shrinking-ring", "chk-cv5-4000-bit15-human-drone-indoor-zerg-build", "active-tile-occupancy"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "grdsprol-marine-box-lidar-contour": {
+   "hall": "terrain",
+   "shelf": "ground",
+   "rank": 4,
+   "also": [],
+   "units": [],
+   "maps": ["stealth", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "04-terrain-vision"
+  },
+  "nonselect-floor-decal": {
+   "hall": "terrain",
+   "shelf": "ground",
+   "rank": 5,
+   "also": [],
+   "units": [],
+   "maps": ["story"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "04-terrain-vision"
+  },
+  "creep-highway": {
+   "hall": "terrain",
+   "shelf": "ground",
+   "rank": 6,
+   "also": [],
+   "units": ["drone", "overlord", "hatchery"],
+   "maps": ["melee"],
+   "traits": [],
+   "related": ["chk-cv5-4000-bit15-human-drone-indoor-zerg-build", "parasite-enemy-detector-betrayal", "order77-creep-bound-larva-syndrome-shrinking-ring"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "chk-mtxm-bit15-invisible-permanent-creep": {
+   "hall": "terrain",
+   "shelf": "ground",
+   "rank": 7,
+   "also": [],
+   "units": ["larva-egg"],
+   "maps": ["melee", "maze"],
+   "traits": ["no-eud"],
+   "related": ["chk-cv5-4000-bit15-human-drone-indoor-zerg-build", "order77-creep-bound-larva-syndrome-shrinking-ring", "chk-vx4-identical-flat-rampless-elevation-curtain"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "chk-mtxm-bit15-solid-cliff-interior-drop-prison": {
+   "hall": "terrain",
+   "shelf": "ground",
+   "rank": 8,
+   "also": ["passages"],
+   "units": ["marine", "siege-tank", "goliath", "dropship", "bunker"],
+   "maps": ["stealth", "maze"],
+   "traits": ["no-eud"],
+   "related": ["chk-vf4-minitile-16px-unit-size-sieve-corridor", "chk-cv5-4000-bit15-human-drone-indoor-zerg-build", "chk-vx4-identical-flat-rampless-elevation-curtain"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "cv5-bit4-identical-flat-tile-ghost-cover": {
+   "hall": "terrain",
+   "shelf": "ground",
+   "rank": 9,
+   "also": ["damage"],
+   "units": ["dragoon"],
+   "maps": ["versus"],
+   "traits": ["no-eud"],
+   "related": ["chk-vf4-minitile-16px-unit-size-sieve-corridor", "order77-creep-bound-larva-syndrome-shrinking-ring", "chk-vx4-identical-flat-rampless-elevation-curtain"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "order133-live-fog-eye-sensor": {
+   "hall": "terrain",
+   "shelf": "fog",
+   "rank": 1,
+   "also": [],
+   "units": ["marine", "ultralisk", "observer"],
+   "maps": ["stealth", "maze"],
+   "traits": [],
+   "related": ["chk-grayfog-ramp-probe-enemy-creep-cannon-warp", "selective-invis-xray", "black-fog-build"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "sharedvision-selfstrip-blindswap-flashlight": {
+   "hall": "terrain",
+   "shelf": "fog",
+   "rank": 2,
+   "also": [],
+   "units": ["observer"],
+   "maps": ["versus", "stealth"],
+   "traits": ["per-player"],
+   "related": ["selective-invis-xray"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "brightness-62-fow-photonegative-eclipse": {
+   "hall": "terrain",
+   "shelf": "fog",
+   "rank": 3,
+   "also": [],
+   "units": [],
+   "maps": ["stealth", "story"],
+   "traits": [],
+   "related": ["selective-invis-xray", "black-fog-build", "chk-grayfog-ramp-probe-enemy-creep-cannon-warp"],
+   "legacy_category": "01-render-visual"
+  },
+  "fog-snapshot-mode13-vanish-and-xray-mirror-city": {
+   "hall": "terrain",
+   "shelf": "fog",
+   "rank": 4,
+   "also": ["shapes"],
+   "units": [],
+   "maps": ["stealth", "story"],
+   "traits": [],
+   "related": ["cimage-dir252-frame0-mirror", "csprite-0x10-zorder-click-flip"],
+   "legacy_category": "01-render-visual"
+  },
+  "chk-vx4-identical-flat-rampless-elevation-curtain": {
+   "hall": "terrain",
+   "shelf": "fog",
+   "rank": 5,
+   "also": ["ground"],
+   "units": ["marine"],
+   "maps": ["stealth", "maze"],
+   "traits": ["no-eud"],
+   "related": ["chk-mtxm-bit15-solid-cliff-interior-drop-prison", "chk-grayfog-ramp-probe-enemy-creep-cannon-warp", "selective-invis-xray"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "cthingy-sprite129-explored-fog-sonar": {
+   "hall": "terrain",
+   "shelf": "fog",
+   "rank": 6,
+   "also": [],
+   "units": ["high-templar"],
+   "maps": ["stealth", "story"],
+   "traits": [],
+   "related": ["chk-grayfog-ramp-probe-enemy-creep-cannon-warp", "black-fog-build"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "geyser-parasite-ward-after-demolition": {
+   "hall": "terrain",
+   "shelf": "fog",
+   "rank": 7,
+   "also": [],
+   "units": ["queen", "gas-building"],
+   "maps": ["versus", "melee", "stealth"],
+   "traits": [],
+   "related": ["fog-gas-bypass-crossrace-extractor-geyser"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "placement-size-signed-overflow-fog-xray-and-freeze": {
+   "hall": "terrain",
+   "shelf": "fog",
+   "rank": 8,
+   "also": ["stealth"],
+   "units": ["siege-tank", "battlecruiser", "ultralisk"],
+   "maps": ["versus", "stealth"],
+   "traits": [],
+   "related": ["selective-invis-xray", "beta-floor-hatch-204-selfcloak-vault", "chk-grayfog-ramp-probe-enemy-creep-cannon-warp"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "mstate-3-turret-root-blackout": {
+   "hall": "terrain",
+   "shelf": "fog",
+   "rank": 9,
+   "also": ["status"],
+   "units": ["marine", "siege-tank", "science-vessel"],
+   "maps": ["defense", "stealth"],
+   "traits": [],
+   "related": ["selective-invis-xray"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "minimap-ghost-and-spy": {
+   "hall": "terrain",
+   "shelf": "fog",
+   "rank": 10,
+   "also": ["stealth"],
+   "units": ["ultralisk"],
+   "maps": ["versus", "stealth"],
+   "traits": [],
+   "related": ["selective-invis-xray", "e4-phase-cloak-detector-immunity-and-selective-truesight"],
+   "legacy_category": "06-engine-meta"
+  },
+  "arbiter-lockdown-unveils-hidden-army": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 1,
+   "also": [],
+   "units": ["arbiter"],
+   "maps": ["stealth"],
+   "traits": ["set-once"],
+   "related": ["recall-lockdown-cryo-detonator", "arbiter-auto-rescue-recall"],
+   "legacy_category": "03-unit-order"
+  },
+  "popup-ambush-turret": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 2,
+   "also": [],
+   "units": ["marine", "siege-tank", "goliath", "dragoon", "photon-cannon"],
+   "maps": ["defense", "stealth"],
+   "traits": [],
+   "related": ["human-militaryai-zerg-burrow-ambush", "phase-dive-gasmine", "burrowed-defiler-oneclick-popup-cast"],
+   "legacy_category": "03-unit-order"
+  },
+  "selective-invis-xray": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 3,
+   "also": ["fog"],
+   "units": ["marine"],
+   "maps": ["stealth"],
+   "traits": ["per-player"],
+   "related": ["minimap-ghost-and-spy", "placement-size-signed-overflow-fog-xray-and-freeze", "charon-sprol505-projectile-fx-split"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "e4-phase-cloak-detector-immunity-and-selective-truesight": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 4,
+   "also": [],
+   "units": ["marine", "dark-templar"],
+   "maps": ["versus", "stealth"],
+   "traits": ["per-player"],
+   "related": ["minimap-ghost-and-spy", "aiscript-human-fog-piercing-hunt"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "weapon34-fog-stealth-sniper": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 5,
+   "also": [],
+   "units": ["ghost"],
+   "maps": ["versus", "stealth"],
+   "traits": [],
+   "related": ["minimap-ghost-and-spy", "placement-size-signed-overflow-fog-xray-and-freeze"],
+   "legacy_category": "02-combat-weapon"
+  },
+  "csprite-flag40-solid-cloak-and-zero-shimmer-stealth": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 6,
+   "also": [],
+   "units": ["wraith", "science-vessel", "zealot"],
+   "maps": ["stealth"],
+   "traits": [],
+   "related": ["drawmode5-d3d11-red-channel-xray-prism"],
+   "legacy_category": "01-render-visual"
+  },
+  "drawmode2-4-cloaking-tick-self-cloak-and-anti-cloak-strip": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 7,
+   "also": [],
+   "units": ["wraith"],
+   "maps": ["stealth"],
+   "traits": [],
+   "related": ["drawmode5-d3d11-red-channel-xray-prism"],
+   "legacy_category": "01-render-visual"
+  },
+  "order116-universal-burrow-cloak": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 8,
+   "also": [],
+   "units": ["marine", "battlecruiser", "zealot", "dragoon"],
+   "maps": ["versus", "stealth"],
+   "traits": [],
+   "related": ["order15-universal-overlay-stack"],
+   "legacy_category": "03-unit-order"
+  },
+  "beta-floor-hatch-204-selfcloak-vault": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 9,
+   "also": ["unused-art", "passages"],
+   "units": [],
+   "maps": ["stealth", "maze"],
+   "traits": ["no-eud"],
+   "related": ["placement-size-signed-overflow-fog-xray-and-freeze", "beta-1998-bw-orphaned-excavation-drill-outpost"],
+   "legacy_category": "01-render-visual"
+  },
+  "parasite-enemy-detector-betrayal": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 10,
+   "also": [],
+   "units": ["overlord", "lurker"],
+   "maps": ["versus", "stealth"],
+   "traits": ["no-eud"],
+   "related": ["unburrow-mc-standing-spellproof-lurker", "creep-highway", "human-militaryai-zerg-burrow-ambush"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "optical-flare-2byte-building-detector-lobotomy-and-bunker-myopia": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 11,
+   "also": ["status"],
+   "units": ["medic", "bunker", "missile-turret", "sunken-spore", "photon-cannon"],
+   "maps": ["defense", "stealth"],
+   "traits": ["set-once"],
+   "related": ["orders15-medic-valkyrie-4salvo-barrage", "unburrow-mc-standing-spellproof-lurker", "stasis-cryo-warp-cannon"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "global-passive-truesight": {
+   "hall": "terrain",
+   "shelf": "stealth",
+   "rank": 12,
+   "also": [],
+   "units": ["overlord"],
+   "maps": ["melee", "stealth"],
+   "traits": [],
+   "related": ["creep-highway", "aiscript-human-fog-piercing-hunt"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "split-range-skillshot-15": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 1,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["hero-queue-actionbar", "hallucination-cmdcard-tripling-mitosis"],
+   "legacy_category": "05-ui-input"
+  },
+  "hero-106ch-fifo-router": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 2,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["hero-queue-actionbar", "condslot-click-autofill-production", "hallucination-cmdcard-tripling-mitosis"],
+   "legacy_category": "05-ui-input"
+  },
+  "hotkey-cooldown-fallthrough": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 3,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg", "versus"],
+   "traits": [],
+   "related": ["hero-queue-actionbar", "hallucination-cmdcard-tripling-mitosis"],
+   "legacy_category": "05-ui-input"
+  },
+  "vector-target-cursor": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 4,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["hero-queue-actionbar"],
+   "legacy_category": "05-ui-input"
+  },
+  "req-ff0d-native-12caster-smartcast": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 5,
+   "also": ["orders"],
+   "units": ["high-templar"],
+   "maps": ["versus", "melee"],
+   "traits": [],
+   "related": ["trampoline-larva-select", "hallucination-cmdcard-tripling-mitosis", "orders8-native-modeswitch-shift-queue"],
+   "legacy_category": "05-ui-input"
+  },
+  "attack-order16-squad-cocast-dispatch": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 6,
+   "also": ["rewired-spells"],
+   "units": ["science-vessel", "queen", "defiler", "high-templar", "dark-archon", "arbiter"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": ["burrowed-defiler-oneclick-popup-cast", "hallucination-cmdcard-tripling-mitosis", "universal-squad-stimpack"],
+   "legacy_category": "05-ui-input"
+  },
+  "squad-synergy-card": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 7,
+   "also": [],
+   "units": ["marine", "firebat", "medic"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["hallucination-cmdcard-tripling-mitosis", "nonbuilding-cmdcard-multimorph"],
+   "legacy_category": "05-ui-input"
+  },
+  "scr-var-250page-button-os-rollback": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 8,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": ["per-player"],
+   "related": ["hero-queue-actionbar", "hallucination-cmdcard-tripling-mitosis", "condslot-click-autofill-production"],
+   "legacy_category": "05-ui-input"
+  },
+  "trigger-ghost-placement": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 9,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["hero-queue-actionbar"],
+   "legacy_category": "05-ui-input"
+  },
+  "death-table-train-req": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 10,
+   "also": ["production"],
+   "units": ["barracks-factory"],
+   "maps": ["defense", "melee"],
+   "traits": [],
+   "related": ["condslot-click-autofill-production", "cross-chasm-satellite-addon-dock", "hallucination-cmdcard-tripling-mitosis"],
+   "legacy_category": "05-ui-input"
+  },
+  "mapwide-64-hologram-anchor-overlay": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 11,
+   "also": [],
+   "units": [],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["hero-queue-actionbar", "hallucination-cmdcard-tripling-mitosis"],
+   "legacy_category": "05-ui-input"
+  },
+  "chk-tecx-energycost-shl8-u16-wrap-free-cast": {
+   "hall": "interface",
+   "shelf": "skills",
+   "rank": 12,
+   "also": ["rewired-spells"],
+   "units": ["battlecruiser", "high-templar"],
+   "maps": ["rpg"],
+   "traits": ["no-eud"],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "wireframe-inventory-8": {
+   "hall": "interface",
+   "shelf": "panels",
+   "rank": 1,
+   "also": ["skills"],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["hero-106ch-fifo-router"],
+   "legacy_category": "05-ui-input"
+  },
+  "hero-queue-actionbar": {
+   "hall": "interface",
+   "shelf": "panels",
+   "rank": 2,
+   "also": ["skills"],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["hero-106ch-fifo-router", "hotkey-cooldown-fallthrough"],
+   "legacy_category": "05-ui-input"
+  },
+  "ghost-party-panel": {
+   "hall": "interface",
+   "shelf": "panels",
+   "rank": 3,
+   "also": [],
+   "units": ["marine", "firebat", "ghost", "medic"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": ["nonbuilding-cmdcard-multimorph"],
+   "legacy_category": "05-ui-input"
+  },
+  "channeling-buff-gauge": {
+   "hall": "interface",
+   "shelf": "panels",
+   "rank": 4,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "status-selection-remote-mana": {
+   "hall": "interface",
+   "shelf": "panels",
+   "rank": 5,
+   "also": [],
+   "units": ["marine", "battlecruiser", "high-templar"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "wireframe-grp-header-228-oob-unlock": {
+   "hall": "interface",
+   "shelf": "panels",
+   "rank": 6,
+   "also": [],
+   "units": ["hatchery", "nexus", "pylon", "gateway"],
+   "maps": ["any"],
+   "traits": ["per-player"],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "chk-unix-phantom-shield-10000-hide-hp-text": {
+   "hall": "interface",
+   "shelf": "panels",
+   "rank": 7,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg"],
+   "traits": ["no-eud"],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "disabled-4race-powerdown-and-neutral-hallucination-alarm": {
+   "hall": "interface",
+   "shelf": "panels",
+   "rank": 8,
+   "also": ["voice"],
+   "units": ["gas-building", "mineral"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["requirescreep-3tile-depot-bypass-trirace-hug", "chk-aiscript-rscu-neutral-mineral-geyser-rescue", "order125-ghostless-trirace-nuke-advisor"],
+   "legacy_category": "05-ui-input"
+  },
+  "selcircle-snapshot-quadcolor-black-ring": {
+   "hall": "interface",
+   "shelf": "rings",
+   "rank": 1,
+   "also": [],
+   "units": ["dragoon"],
+   "maps": ["rpg", "versus"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "01-render-visual"
+  },
+  "order118-live-ring-hpbar-morph": {
+   "hall": "interface",
+   "shelf": "rings",
+   "rank": 2,
+   "also": [],
+   "units": ["marine", "battlecruiser", "ultralisk"],
+   "maps": ["rpg", "boss"],
+   "traits": [],
+   "related": ["order42-live-polymorph", "order169-runtime-32layer-elevation"],
+   "legacy_category": "01-render-visual"
+  },
+  "selcircle-iscript-pulse-reticle-and-pool-guard": {
+   "hall": "interface",
+   "shelf": "rings",
+   "rank": 3,
+   "also": [],
+   "units": [],
+   "maps": ["boss", "story"],
+   "traits": ["set-once"],
+   "related": ["cimage-tmprm-clickable-flicker"],
+   "legacy_category": "01-render-visual"
+  },
+  "hpbar-width-scale": {
+   "hall": "interface",
+   "shelf": "rings",
+   "rank": 4,
+   "also": [],
+   "units": ["zergling"],
+   "maps": ["rpg", "boss"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "noclick-hpbar-persist": {
+   "hall": "interface",
+   "shelf": "rings",
+   "rank": 5,
+   "also": [],
+   "units": ["medic", "scv", "dropship", "science-vessel"],
+   "maps": ["rpg"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "dragbox-elevation-index0-priority-magnet": {
+   "hall": "interface",
+   "shelf": "orders",
+   "rank": 1,
+   "also": [],
+   "units": ["high-templar", "archon"],
+   "maps": ["versus"],
+   "traits": [],
+   "related": ["req-ff0d-native-12caster-smartcast"],
+   "legacy_category": "05-ui-input"
+  },
+  "orders8-native-modeswitch-shift-queue": {
+   "hall": "interface",
+   "shelf": "orders",
+   "rank": 2,
+   "also": [],
+   "units": ["vulture", "spider-mine", "siege-tank", "lurker", "high-templar"],
+   "maps": ["versus", "melee"],
+   "traits": ["set-once"],
+   "related": ["instant-modeswitch-6order-suite", "req-ff0d-native-12caster-smartcast", "spidermine-spell-homing"],
+   "legacy_category": "05-ui-input"
+  },
+  "orderqueuecount-unlimited-shift-queue": {
+   "hall": "interface",
+   "shelf": "orders",
+   "rank": 3,
+   "also": [],
+   "units": ["marine", "vulture"],
+   "maps": ["rpg"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "trampoline-larva-select": {
+   "hall": "interface",
+   "shelf": "orders",
+   "rank": 4,
+   "also": [],
+   "units": ["marine", "firebat", "siege-tank"],
+   "maps": ["any"],
+   "traits": [],
+   "related": ["req-ff0d-native-12caster-smartcast"],
+   "legacy_category": "05-ui-input"
+  },
+  "selection-safe-command": {
+   "hall": "interface",
+   "shelf": "orders",
+   "rank": 5,
+   "also": ["production"],
+   "units": ["marine", "barracks-factory"],
+   "maps": ["any"],
+   "traits": [],
+   "related": ["chk-unit-infinite-remote-addon-dock", "condslot-click-autofill-production"],
+   "legacy_category": "05-ui-input"
+  },
+  "spawn-subunit-flag-unselectable-nocollide": {
+   "hall": "interface",
+   "shelf": "orders",
+   "rank": 6,
+   "also": [],
+   "units": ["marine", "zealot"],
+   "maps": ["maze"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "03-unit-order"
+  },
+  "images2-bit20-clickthrough-and-weakpoint-hitbox": {
+   "hall": "interface",
+   "shelf": "orders",
+   "rank": 7,
+   "also": ["bosses"],
+   "units": ["science-vessel", "battlecruiser", "archon"],
+   "maps": ["boss", "versus"],
+   "traits": [],
+   "related": ["targetfinder-movsx-ghost-hitbox-and-oneway-wall"],
+   "legacy_category": "01-render-visual"
+  },
+  "cursor-god-hand-grab-throw": {
+   "hall": "interface",
+   "shelf": "camera",
+   "rank": 1,
+   "also": [],
+   "units": [],
+   "maps": ["versus", "maze"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "tank-turret-cursor-follow": {
+   "hall": "interface",
+   "shelf": "camera",
+   "rank": 2,
+   "also": [],
+   "units": [],
+   "maps": ["rpg", "versus"],
+   "traits": ["per-player"],
+   "related": ["pylon-shader2a-psifield-morph"],
+   "legacy_category": "01-render-visual"
+  },
+  "cursor-marker-iscript-click-ring-hijack": {
+   "hall": "interface",
+   "shelf": "camera",
+   "rank": 3,
+   "also": ["blasts"],
+   "units": ["barracks-factory"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["cross-iscript-ring-burst"],
+   "legacy_category": "05-ui-input"
+  },
+  "inputmanager-write-100hz-camera-and-ui-events": {
+   "hall": "interface",
+   "shelf": "camera",
+   "rank": 4,
+   "also": [],
+   "units": [],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "chk-zero-unit-observer-camera-split": {
+   "hall": "interface",
+   "shelf": "camera",
+   "rank": 5,
+   "also": [],
+   "units": [],
+   "maps": ["story"],
+   "traits": ["no-eud", "per-player"],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "text-buffer-inplace-fade-typing": {
+   "hall": "interface",
+   "shelf": "text",
+   "rank": 1,
+   "also": [],
+   "units": [],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "aiscript-live-dynamic-chat": {
+   "hall": "interface",
+   "shelf": "text",
+   "rank": 2,
+   "also": [],
+   "units": [],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "rx-directed-chat-firewall-matrix": {
+   "hall": "interface",
+   "shelf": "text",
+   "rank": 3,
+   "also": [],
+   "units": [],
+   "maps": ["versus", "stealth"],
+   "traits": ["per-player"],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "pure-read-per-player-leaderboard": {
+   "hall": "interface",
+   "shelf": "text",
+   "rank": 4,
+   "also": [],
+   "units": [],
+   "maps": ["versus"],
+   "traits": ["per-player"],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "paused-local-countdown-tri-hud": {
+   "hall": "interface",
+   "shelf": "text",
+   "rank": 5,
+   "also": [],
+   "units": [],
+   "maps": ["versus", "story"],
+   "traits": ["per-player"],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "sfx1144-1645-paid-announcer-5cast-live-unit-lipsync-booth": {
+   "hall": "interface",
+   "shelf": "voice",
+   "rank": 1,
+   "also": [],
+   "units": ["marine", "battlecruiser", "ultralisk", "zealot", "carrier"],
+   "maps": ["story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "order106-dynamic-1144-sfx-synthesizer": {
+   "hall": "interface",
+   "shelf": "voice",
+   "rank": 2,
+   "also": [],
+   "units": ["corsair"],
+   "maps": ["versus", "story"],
+   "traits": ["per-player"],
+   "related": ["beta-corsair-elbfirec-wing-laser-and-ground-attack", "chk-aiscript-dwhe-human-notech-corsair-web"],
+   "legacy_category": "05-ui-input"
+  },
+  "flag82-per-instance-portrait-router": {
+   "hall": "interface",
+   "shelf": "voice",
+   "rank": 3,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["rpg", "story"],
+   "traits": ["per-player", "set-once"],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "readysound-106-oob-building-hatch-crossrace-voice-possession": {
+   "hall": "interface",
+   "shelf": "voice",
+   "rank": 4,
+   "also": ["production"],
+   "units": ["larva-egg"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["zerg-lob-twin-mitosis-morph", "order78-mobile-brood-mother", "cancel-to-drone-crossrace-hatch"],
+   "legacy_category": "05-ui-input"
+  },
+  "mineral-cost-oob-portrait-transmission": {
+   "hall": "interface",
+   "shelf": "voice",
+   "rank": 5,
+   "also": [],
+   "units": ["barracks-factory"],
+   "maps": ["boss", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "campaign-index-57f244-28-32-mass-advisor-portrait-morph": {
+   "hall": "interface",
+   "shelf": "voice",
+   "rank": 6,
+   "also": [],
+   "units": ["hatchery", "nexus"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["scv-universal-architect-build"],
+   "legacy_category": "05-ui-input"
+  },
+  "order125-ghostless-trirace-nuke-advisor": {
+   "hall": "interface",
+   "shelf": "voice",
+   "rank": 7,
+   "also": ["nukes"],
+   "units": ["scv"],
+   "maps": ["story"],
+   "traits": [],
+   "related": ["shared-nuclear-silo", "disabled-4race-powerdown-and-neutral-hallucination-alarm"],
+   "legacy_category": "05-ui-input"
+  },
+  "portrait61-1997-beta-nbiker-debug-f00-t00-and-orphan-casc-voice-vault": {
+   "hall": "interface",
+   "shelf": "voice",
+   "rank": 8,
+   "also": ["unused-art"],
+   "units": ["vulture"],
+   "maps": ["rpg", "story"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "bgm-safe-speech-mute": {
+   "hall": "interface",
+   "shelf": "voice",
+   "rank": 9,
+   "also": [],
+   "units": ["battlecruiser"],
+   "maps": ["story"],
+   "traits": ["set-once"],
+   "related": [],
+   "legacy_category": "05-ui-input"
+  },
+  "aiscript-zero-loc-spawn": {
+   "hall": "tools",
+   "shelf": "toolbox",
+   "rank": 1,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["story", "any"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "dynamic-uid-printer": {
+   "hall": "tools",
+   "shelf": "toolbox",
+   "rank": 2,
+   "also": ["outbreaks"],
+   "units": ["battlecruiser", "ultralisk", "zealot"],
+   "maps": ["rpg", "any"],
+   "traits": [],
+   "related": ["acid-spore-sixth-stack-living-bomb", "order148-instant-clone-curse"],
+   "legacy_category": "06-engine-meta"
+  },
+  "engine-astar-waypoints": {
+   "hall": "tools",
+   "shelf": "toolbox",
+   "rank": 3,
+   "also": ["motion"],
+   "units": ["marine"],
+   "maps": ["defense", "maze", "any"],
+   "traits": [],
+   "related": ["air-unit-ground-navmesh-bind"],
+   "legacy_category": "06-engine-meta"
+  },
+  "placement-oracle": {
+   "hall": "tools",
+   "shelf": "toolbox",
+   "rank": 4,
+   "also": ["placement"],
+   "units": ["pylon"],
+   "maps": ["defense", "maze", "any"],
+   "traits": [],
+   "related": ["active-tile-occupancy", "requirescreep-3tile-depot-bypass-trirace-hug"],
+   "legacy_category": "04-terrain-vision"
+  },
+  "local-to-sync-channels-suite": {
+   "hall": "tools",
+   "shelf": "toolbox",
+   "rank": 5,
+   "also": [],
+   "units": [],
+   "maps": ["any"],
+   "traits": [],
+   "related": ["companion-link-precision-give"],
+   "legacy_category": "06-engine-meta"
+  },
+  "reserved-cannot-pool": {
+   "hall": "tools",
+   "shelf": "toolbox",
+   "rank": 6,
+   "also": [],
+   "units": ["siege-tank"],
+   "maps": ["boss", "any"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "06-engine-meta"
+  },
+  "deterministic-death-attribution-and-ally-splash-rollback": {
+   "hall": "tools",
+   "shelf": "toolbox",
+   "rank": 7,
+   "also": [],
+   "units": [],
+   "maps": ["versus", "any"],
+   "traits": [],
+   "related": [],
+   "legacy_category": "02-combat-weapon"
+  },
+  "chk-mrgn-highword-0x40000000-consumer-split": {
+   "hall": "tools",
+   "shelf": "toolbox",
+   "rank": 8,
+   "also": [],
+   "units": ["marine"],
+   "maps": ["maze", "any"],
+   "traits": ["no-eud"],
+   "related": [],
+   "legacy_category": "04-terrain-vision"
+  }
+ }
+}

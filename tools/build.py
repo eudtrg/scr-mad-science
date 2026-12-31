@@ -313,11 +313,13 @@ def write_shared(slug: str, src_dir: Path) -> list[list[str]]:
     if base.name in maps:
         copy_if_changed(base, out / f"{slug}-base.scx")
         pairs.append([f"{slug}-base.scx", f"{slug}-base.scx"])
-    eds = (src_dir / "src" / "build.eds").read_text(encoding="utf-8")
-    eds = re.sub(r"(?m)^input:.*$", f"input: {slug}-base.scx", eds)
-    eds = re.sub(r"(?m)^output:.*$", f"output: {slug}.scx", eds)
-    write_if_changed(out / "build.eds", eds)
-    pairs.append(["build.eds", "build.eds"])
+    eds_path = src_dir / "src" / "build.eds"
+    if eds_path.is_file():
+        eds = eds_path.read_text(encoding="utf-8")
+        eds = re.sub(r"(?m)^input:.*$", f"input: {slug}-base.scx", eds)
+        eds = re.sub(r"(?m)^output:.*$", f"output: {slug}.scx", eds)
+        write_if_changed(out / "build.eds", eds)
+        pairs.append(["build.eds", "build.eds"])
     order = {"tech.eps": 0, "main.eps": 1, "stage.eps": 2}
     sources = [name for name in directory_files(src_dir / "src") if name.endswith((".eps", ".py"))]
     for name in sorted(sources, key=lambda n: (order.get(n, 9), n)):
@@ -368,7 +370,8 @@ def link_maker(slug: str, refs: list, concepts: list, used_refs: set, concept_ti
     def link(url: str, text: str, image: bool = False) -> str:
         if image:
             if url.endswith("video.mp4"):
-                return (f'<video class="demo" src="files/{slug}/video.mp4" controls autoplay muted loop '
+                return (f'<video class="demo" src="files/{slug}/video.mp4" poster="files/{slug}/thumb.webp" '
+                        f'controls autoplay muted loop '
                         f'playsinline preload="metadata" aria-label="{text}"></video>')
             return f'<img src="{html.escape(url)}" alt="{text}">'
         if url.startswith("ref:"):
@@ -416,9 +419,91 @@ def write_outputs(outputs: dict[Path, str]) -> None:
         list(pool.map(write_batch, (files[i::4] for i in range(4))))
 
 
+def poster_is_wide(path: Path) -> bool:
+    """Read the WebP canvas size without decoding the poster."""
+    with path.open("rb") as f:
+        header = f.read(30)
+    chunk = header[12:16]
+    if len(header) < 30 or header[8:12] != b"WEBP":
+        raise ValueError(f"Invalid poster: {path}")
+    if chunk == b"VP8 ":
+        width = int.from_bytes(header[26:28], "little") & 0x3fff
+        height = int.from_bytes(header[28:30], "little") & 0x3fff
+    elif chunk == b"VP8L":
+        bits = int.from_bytes(header[21:25], "little")
+        width, height = (bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1
+    elif chunk == b"VP8X":
+        width = int.from_bytes(header[24:27], "little") + 1
+        height = int.from_bytes(header[27:30], "little") + 1
+    else:
+        raise ValueError(f"Unknown WebP format: {path}")
+    return width > height * 2
+
+
+def unique_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate key in taxonomy: {key}")
+        obj[key] = value
+    return obj
+
+
+def load_taxonomy(site):
+    tax = json.loads((ROOT / "taxonomy.json").read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+    items = tax["items"]
+    slugs = {i["slug"] for i in site["items"]}
+    if slugs != items.keys() or len(site["items"]) != len(slugs) or len(slugs) != tax["item_count"]:
+        raise SystemExit(f"Slug mismatch: site={len(site['items'])} unique={len(slugs)} "
+                         f"taxonomy={len(items)} expected={tax['item_count']} "
+                         f"missing={sorted(slugs - items.keys())} extra={sorted(items.keys() - slugs)}")
+
+    halls = sorted(tax["halls"], key=lambda h: h["order"])
+    shelves = {s["id"]: s for s in tax["shelves"]}
+    ordered = [shelves[s] for h in halls for s in h["shelves"]]
+    order = [slug for s in ordered for slug in s["items"]]
+    if len(order) != len(slugs) or set(order) != slugs:
+        raise SystemExit("Every slug must have exactly one primary shelf")
+    for h in halls:
+        for sid in h["shelves"]:
+            for rank, slug in enumerate(shelves[sid]["items"], 1):
+                it = items[slug]
+                if (shelves[sid]["hall"], it["hall"], it["shelf"], it["rank"]) != (h["id"], h["id"], sid, rank):
+                    raise SystemExit(f"Inconsistent topic or rank for {slug}")
+    # Keep bilingual search vocabulary without shipping filter definitions.
+    terms = []
+    term_ids = {}
+    for axis, facet in tax["facets"].items():
+        for option in facet["options"]:
+            term_ids[axis, option["id"]] = len(terms)
+            words = list(option["label"].values())
+            for aliases in option.get("aliases", {}).values():
+                words.extend(aliases)
+            terms.append(words)
+    hall_ids = {h["id"]: i for i, h in enumerate(halls)}
+    shelf_ids = {s["id"]: i for i, s in enumerate(ordered)}
+    meta = {
+        "halls": [{"id": h["id"], "label": h["label"], "count": h["count"],
+                   "shelves": [shelf_ids[s] for s in h["shelves"]]} for h in halls],
+        "shelves": [{k: s[k] for k in ("id", "hall", "label", "count", "keywords")} for s in ordered],
+        "terms": terms,
+        "ui": {k: tax["ui"][k] for k in ("result_count", "see_also", "related", "previous", "next")},
+    }
+    cards = {}
+    for slug in order:
+        it = items[slug]
+        cards[slug] = {
+            "slug": slug, "hall": hall_ids[it["hall"]], "shelf": shelf_ids[it["shelf"]],
+            "also": [shelf_ids[s] for s in it["also"]],
+            "terms": [term_ids[axis, key] for axis in tax["facets"] for key in it[axis]],
+        }
+    return items, meta, cards
+
+
 def main() -> None:
     directory_files.cache_clear()
     site = json.loads((ROOT / "site.json").read_text(encoding="utf-8"))
+    taxonomy, meta, cards = load_taxonomy(site)
     DIST.mkdir(parents=True, exist_ok=True)
     FILES.mkdir(parents=True, exist_ok=True)
 
@@ -433,14 +518,14 @@ def main() -> None:
     data_items = []
     raw: dict[str, dict] = {}          # slug -> lang -> markdown body (full items)
     for it in site["items"]:
-        slug, cat = it["slug"], it["category"]
+        slug = it["slug"]
         for filename in ("video.mp4", "thumb.webp"):
             src = ITEMS / slug / filename
             if filename in directory_files(src.parent):
                 dst = FILES / slug / filename
                 copy_if_changed(src, dst)
                 keep_files.add(dst)
-        rec = {"slug": slug, "category": cat, "full": f"{slug}.md" in directory_files(CONTENT / "ideas")}
+        rec = {"slug": slug, "full": f"{slug}.md" in directory_files(CONTENT / "ideas")}
         data_items.append(rec)
 
     version = ""
@@ -518,18 +603,28 @@ def main() -> None:
             rec.setdefault("files", {})[lang] = prepare_lang(
                 outputs, slug, lang, readme, cfiles, reference_md(ids, ref, lang) if ids else ""
             )
+        # The standalone reader loads one language on demand. Article links
+        # still load individual cards with their article backlinks.
+        outputs[DATA / f"concepts.{lang}.json"] = compact([
+            {"name": name, "title": c["title"], "html": c["html"]}
+            for name, c in cons_lang.items() if not c.get("missing")
+        ])
         for name, c in cons_lang.items():
             concepts_out.setdefault(name, {})[lang] = c["title"]
             outputs[DATA / "concepts" / f"{name}.{lang}.json"] = compact(
                 {k: v for k, v in c.items() if k not in ("md", "refs")}
             )
 
-    catalog = []
+    records = {rec["slug"]: rec for rec in data_items}
+    catalog = list(cards.values())
     src_order = {"tech.eps": 0, "main.eps": 1, "stage.eps": 2, "build.eds": 3}
     for rec in data_items:
         slug = rec["slug"]
-        card = {k: rec[k] for k in ("slug", "category", "full")}
-        catalog.append(card)
+        card = cards[slug]
+        card["full"] = rec["full"]
+        if poster_is_wide(ITEMS / slug / "thumb.webp"):
+            card["wide"] = True
+        topic = taxonomy[slug]
         shared = write_shared(slug, ITEMS / slug) if rec["full"] else []
         for rel, _ in shared:
             keep_files.add(FILES / slug / rel)
@@ -543,6 +638,8 @@ def main() -> None:
             if rec["full"]:
                 files = rec["files"][lang] + shared
                 outputs[DATA / "items" / f"{slug}.{lang}.json"] = compact({
+                    **{k: topic[k] for k in ("hall", "shelf", "units", "maps", "traits", "rank", "also")},
+                    "related": [{"slug": s, "title": records[s][lang]["title"]} for s in topic["related"][:3]],
                     "html": article["html"] + attach_html(slug, files),
                     "refs": [ref_summary(out_ref[lang][rid]) for rid in article["refs"]],
                     "concepts": [{"name": n, "title": concepts_out[n][lang]} for n in article["concepts"]],
@@ -568,7 +665,8 @@ def main() -> None:
                 p.rmdir()
             except OSError:
                 pass
-    data = {"site": {k: v for k, v in site.items() if k != "items"}, "items": catalog,
+    data = {"site": {k: site[k] for k in ("title", "title_en", "links")},
+            "items": catalog, **meta,
             "labels": {l: {k: v for k, v in LABELS[l].items() if k != "runsVal"} for l in LANGS}}
     tpl = (Path(__file__).parent / "template.html").read_text(encoding="utf-8")
     # The bilingual summaries alone exceed the HTML budget. Keep them inline

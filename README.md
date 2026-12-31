@@ -1,10 +1,11 @@
 # 기괴한 연구소 · Mad Science Facility
 
 StarCraft: Remastered (`1.23.10.13515`) 유즈맵 기법 아카이브입니다.  
-A curated gallery of StarCraft: Remastered (`1.23.10.13515`) custom map techniques.
+A bilingual archive of StarCraft: Remastered (`1.23.10.13515`) custom map techniques.
 
-- **233편의 기법** (한국어 · English) — 6개 분야(화면 · 전투 · 유닛 · 지형·시야 · UI·입력 · 엔진·시스템), 전편 60fps 시연 영상·빌드 맵·원본 맵·epScript 소스 첨부
-- **18종의 공통 개념 카드** — 여러 기법이 함께 쓰는 핵심 메커니즘을 정리해 글 본문과 두 창 보기로 연결
+- **377편의 기법** (한국어 · English) — 큰 분류 10개와 작은 분류 48개, 전편 60fps 시연 영상·빌드 맵·원본 맵·epScript 소스 첨부
+- **한·영 통합 검색** — 제목, 요약, 분류 이름, 키워드, 유닛 별칭을 두 언어로 동시에 검색합니다.
+- **18종의 공통 개념 카드** — 검색창 옆 ‘개념 카드’에서 모두 읽거나, 글을 읽으며 본문에 연결된 카드를 열 수 있습니다.
 - **인라인 사전 보기 & 소스 뷰어** — [SCR UMS Reference](https://eudtrg.github.io/scr-ums-reference) 다운로드 자료와 `tech.eps`·`main.eps`·`stage.eps`·`build.eds` 전문을 페이지 안에서 바로 열람·복사
 - **브라우저 ZIP 다운로드** — 별도 서버 없이 브라우저에서 각 기법의 `README.md`, 관련 개념 카드, `reference.md`, 맵(`.scx`), 소스 코드를 묶어 내려받기
 
@@ -27,11 +28,14 @@ URL 해시로 특정 항목이나 오른쪽 창을 바로 열 수 있습니다:
 
 언어 전환은 상단 `KOR | ENG` 단추 또는 `?lang=en` / `?lang=ko` 쿼리로 바꿀 수 있습니다.
 
+첫 화면에서 전체 377편을 작은 분류별로 볼 수 있습니다. `?hall=looks`는 ‘겉모습과 연출’, `?shelf=colors`는 ‘색과 팀색’을 엽니다. 검색어는 `?q=carrier`처럼 주소에 남고, 분류를 선택하면 해당 범위에서 검색합니다.
+
 ## 폴더 구조 · Repository Layout
 
 | 경로 | 설명 |
 |---|---|
-| `site.json` | 사이트 제목, 분류, 항목 목록 |
+| `site.json` | 사이트 제목, 기존 분류, 항목 목록 |
+| `taxonomy.json` | 분류와 읽는 순서, 검색어, 관련 기법, 한·영 화면 문구의 원본 |
 | `content/ideas/<slug>.md` · `.en.md` | 기법 해설 글 (한글 · 영문) |
 | `content/concepts/<name>.md` · `.en.md` | 공통 개념 카드 18종 (한글 · 영문) |
 | `items/<slug>/` | 각 기법의 공개 자산 (`src/`, `map/`, `video.mp4`, `thumb.webp`) |
