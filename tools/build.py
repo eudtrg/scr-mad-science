@@ -458,6 +458,10 @@ def load_taxonomy(site):
                          f"taxonomy={len(items)} expected={tax['item_count']} "
                          f"missing={sorted(slugs - items.keys())} extra={sorted(items.keys() - slugs)}")
 
+    added = [it.get("added") for it in items.values()]
+    if not all(type(n) is int for n in added) or sorted(added) != list(range(1, len(items) + 1)):
+        raise SystemExit("Addition order must contain each integer from 1 to the item count exactly once")
+
     halls = sorted(tax["halls"], key=lambda h: h["order"])
     shelves = {s["id"]: s for s in tax["shelves"]}
     ordered = [shelves[s] for h in halls for s in h["shelves"]]
@@ -494,6 +498,7 @@ def load_taxonomy(site):
         it = items[slug]
         cards[slug] = {
             "slug": slug, "hall": hall_ids[it["hall"]], "shelf": shelf_ids[it["shelf"]],
+            "added": it["added"],
             "also": [shelf_ids[s] for s in it["also"]],
             "terms": [term_ids[axis, key] for axis in tax["facets"] for key in it[axis]],
         }

@@ -94,7 +94,12 @@ summary::-webkit-details-marker{display:none}
 .tree summary:hover:after{border-color:var(--lab)}
 .tree .num{font-size:13px}
 .results{min-width:0}
-.results>.line{margin:5px 0 0;padding-bottom:18px;border-bottom:1px solid var(--border-strong)}
+.results>.line{flex-wrap:wrap;margin:5px 0 0;padding-bottom:18px;border-bottom:1px solid var(--border-strong)}
+.result-tools{display:flex;align-items:center;gap:12px;margin-left:auto}
+.sort{display:flex;gap:2px;padding:2px;border:1px solid var(--border-strong);border-radius:9px}
+.sort button{padding:5px 10px;border-radius:6px;font-size:13px;line-height:1.5;font-weight:600;color:var(--muted)}
+.sort button:hover{color:var(--text);background:var(--surface2)}
+.sort button[aria-pressed=true]{color:var(--lab);background:var(--lab-soft)}
 .results section,.results>.cards{margin-top:24px}
 .results section>h3{font-size:19px;margin:0 0 14px}
 .results section .num{margin-left:10px}
@@ -407,7 +412,7 @@ const initialLang = lang;
 const prefersQuiet = matchMedia("(prefers-reduced-motion: reduce)");
 const mediaBase = document.documentElement.dataset.videoBase;
 let state, shown = [], reading = [];
-const fresh = () => ({kind:"all", id:"", q:""});
+const fresh = () => ({kind:"all", id:"", q:"", sort:""});
 
 function readLocation() {
   const p = new URLSearchParams(location.search);
@@ -415,6 +420,8 @@ function readLocation() {
   const requestedLang = p.get("lang");
   lang = ["ko","en"].includes(requestedLang) ? requestedLang : initialLang;
   next.q = p.get("q") || "";
+  const sort = p.get("sort");
+  if (sort === "new" || sort === "old") next.sort = sort;
   for (const key of ["shelf","hall"]) {
     if (D[labels[key]].some(o => o.id === p.get(key))) {
       next.kind = key;
@@ -431,6 +438,8 @@ function address(s) {
   if (p.has("lang") || lang !== initialLang) p.set("lang",lang);
   if (s.kind !== "all") p.set(s.kind,s.id);
   if (s.q) p.set("q",s.q);
+  if (s.sort) p.set("sort",s.sort);
+  else p.delete("sort");
   return location.pathname + (p.size ? "?" + p : "");
 }
 
@@ -530,19 +539,14 @@ function mobileNav(hall) {
   return topics + `<nav class="rail shelves" aria-label="${local("작은 분류","Subtopics")}">${shelves}</nav>`;
 }
 
-function render() {
-  stopPreview();
-  const items = scopeItems();
-  const {kind,id,q} = state;
-  const topic = D[labels[kind]]?.find(x => x.id === id);
-  const hall = kind === "shelf" ? D.halls.find(h => h.id === topic.hall) : topic;
+function groupedCards(items,hall) {
+  const {kind,q} = state;
   const groups = new Map();
   for (const it of items) {
     if (!groups.has(it.shelf)) groups.set(it.shelf,[]);
     groups.get(it.shelf).push(it);
   }
   // The catalog already follows shelf and rank order.
-  shown = items.slice();
   let index = 0;
   const sections = Array.from(groups,([i,group]) => {
     const sh = D.shelves[i];
@@ -556,17 +560,38 @@ function render() {
     if (extras.length) also = `<section class="extra"><h3>${ui("see_also")}</h3><div class="cards">${extras.map(it => card(it,true)).join("")}</div></section>`;
     shown.push(...extras);
   }
+  return sections + also;
+}
+
+function render() {
+  stopPreview();
+  const {kind,id,q,sort} = state;
+  const topic = D[labels[kind]]?.find(x => x.id === id);
+  const hall = kind === "shelf" ? D.halls.find(h => h.id === topic.hall) : topic;
+  shown = scopeItems();
+  const count = ui("result_count",shown.length);
+  if (sort) shown.sort((a,b) => sort === "new" ? b.added - a.added : a.added - b.added);
+  const sections = sort && shown.length
+    ? `<div class="cards">${shown.map((it,i) => card(it,true,i < 8)).join("")}</div>`
+    : groupedCards(shown,hall);
   const empty = `<div class="empty-state"><p>${local("검색 결과가 없습니다.","No results found.")}</p>
     <button class="pill" data-clear>${local("검색어 지우기","Clear search")}</button></div>`;
-  const count = ui("result_count",items.length);
   $("brand").href = address(fresh());
   if ($("q").value !== q) $("q").value = q;
   $("announce").textContent = count;
   $("grid").innerHTML = `<div class="browse">${sidebar(hall)}
     <div class="results">
       ${mobileNav(hall)}
-      <div class="line"><h2 class="result-title">${topic ? label(topic) : T().all}</h2><span class="count">${count}</span></div>
-      ${sections || empty}${also}
+      <div class="line">
+        <h2 class="result-title">${topic ? label(topic) : T().all}</h2>
+        <div class="result-tools"><span class="count">${count}</span>
+          <div class="sort" role="group" aria-label="${local("정렬","Sort")}">
+            <button data-sort="new" aria-pressed="${sort==="new"}">${local("최신순","Newest")}</button>
+            <button data-sort="old" aria-pressed="${sort==="old"}">${local("오래된순","Oldest")}</button>
+          </div>
+        </div>
+      </div>
+      ${sections || empty}
     </div></div>`;
   for (const current of document.querySelectorAll(".rail :is(.current,[aria-current])")) {
     const rail = current.parentNode;
@@ -685,6 +710,13 @@ function handleClick(e) {
     e.preventDefault();
     navigate(b.id==="brand" ? fresh() : destination(d.nav,d.id));
     $("grid").focus({preventScroll:true});
+  } else if (d.sort) {
+    const url = new URL(location.href);
+    if (state.sort === d.sort) url.searchParams.delete("sort");
+    else url.searchParams.set("sort",d.sort);
+    history.pushState(null,"",url);
+    restore();
+    $("grid").querySelector(`[data-sort="${d.sort}"]`).focus({preventScroll:true});
   } else if (d.lang) setLang(d.lang);
   else if (b.hasAttribute("data-clear")) {
     navigate({...state,q:""});
