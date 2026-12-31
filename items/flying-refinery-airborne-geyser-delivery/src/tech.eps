@@ -1,0 +1,182 @@
+// Flying Terran Refinery (Airborne Geyser Delivery) pure technique library.
+//
+// Core mechanism (one-time setup before Refinery creation, zero per-frame patches):
+//   1) units.dat[22][110]  (0x664080 + 110*4, 4B): |= 0x20 (Flying Building flag)
+//   2) units.dat[28][110]  (0x662098 + 110,   1B): = 2     (Right-click Move when airborne)
+//   3) flingy.dat[6][105]  (0x6C9858 + 105,   1B): = 1     (Flingy.dat move control; vanilla
+//                                                           flingy 105 already carries CC-grade
+//                                                           top_speed=427, accel=33, halt=2763, turn=27)
+//   4) images.dat[7][307]  (0x66EC48 + 307*4, 4B): = 134   (Terran Starport iscript: Init=frame 0,
+//                                                           Death=end, LiftOff=frames 4,1,2,3 + sigorder 16,
+//                                                           Landing=frames 3,2,1,4,0 + sigorder 16 —
+//                                                           100% compatible with Refinery's 5-frame GRP 0..4)
+//   5) s_button[110]       (0x5187E8 + 110*12):    5-button Terran flyer card (Move, Stop, Patrol,
+//                                                  Land, Lift Off) so clicking the Refinery exposes
+//                                                  the native clickable Lift Off / Land commands.
+//
+// Because the engine never clears CUnit+0xDC InAir (0x04) or CSprite+0x0F elevation (12) when a
+// Terran Refinery dies and morphs into Vespene Geyser (188), shooting down the airborne Refinery
+// transforms it into a neutral airborne Vespene Geyser floating in midair.
+
+const UID_REFINERY    = 110;
+const UID_GEYSER      = 188;
+const FLINGY_REFINERY = 105;
+const IMG_REFINERY    = 307;
+const ISCRIPT_STARPORT = 134;
+
+const UNITS_FLAGS     = 0x664080; // units.dat[22] Special Ability Flags (4B x 228)
+const UNITS_RCLICK    = 0x662098; // units.dat[28] Right-Click Action    (1B x 228)
+const FLINGY_CTRL     = 0x6C9858; // flingy.dat[6] Move Control          (1B x 209)
+const IMAGES_ISCRIPT  = 0x66EC48; // images.dat[7] Iscript ID            (4B x 999, < 411)
+
+const S_BUTTON_BASE   = 0x5187E8; // s_button[uid] (12B: count, BUTTON*, 0xFFFF)
+const S_BUTTON_REF    = 0x518D10; // S_BUTTON_BASE + 110 * 12
+const BTN_BUF         = 0x5166F8; // Unused hero button buffer (5 buttons x 20B = 100B)
+const CUR_BTNSET      = 0x68C14C; // Active command-card refresh register (2B)
+
+const FLAG_BUILDING   = 0x00000001;
+const FLAG_FLYER      = 0x00000004;
+const FLAG_FLYING_BLD = 0x00000020;
+const STATUS_GROUNDED = 0x00000002;
+const STATUS_IN_AIR   = 0x00000004;
+
+// Vanilla 1.16 command-card condition/action identifiers
+const FN_COND_LIFTED   = 0x00428420;
+const FN_COND_CAN_LAND = 0x004283F0;
+const FN_COND_CAN_LIFT = 0x004287D0;
+const FN_ACT_MOVE      = 0x00424440;
+const FN_ACT_STOP      = 0x004233F0;
+const FN_ACT_PATROL    = 0x00424140;
+const FN_ACT_LAND      = 0x00423C30;
+const FN_ACT_LIFT      = 0x00423230;
+
+const ICON_MOVE = 228;
+const ICON_STOP = 229;
+const ICON_PAT  = 254;
+const ICON_LIFT = 282;
+const ICON_LAND = 283;
+
+var saved          = 0;
+var bakFlags       = 0;
+var bakGeyserFlags = 0;
+var bakRClick      = 0;
+var bakFlingyCtrl = 0;
+var bakIscript    = 0;
+var bakBtnCount   = 0;
+var bakBtnPtr     = 0;
+var bakBtnConn    = 0;
+
+function writeButtonEntry(addr, pos, icon, condFn, actFn, condVar, actVar, enaStr) {
+    dwwrite(addr + 0x00, pos + icon * 65536);
+    dwwrite(addr + 0x04, condFn);
+    dwwrite(addr + 0x08, actFn);
+    dwwrite(addr + 0x0C, condVar + actVar * 65536);
+    dwwrite(addr + 0x10, enaStr);
+}
+
+function saveDefaults() {
+    if (saved != 0) return;
+    bakFlags       = dwread(UNITS_FLAGS + UID_REFINERY * 4);
+    bakGeyserFlags = dwread(UNITS_FLAGS + UID_GEYSER * 4);
+    bakRClick      = bread(UNITS_RCLICK + UID_REFINERY);
+    bakFlingyCtrl  = bread(FLINGY_CTRL + FLINGY_REFINERY);
+    bakIscript     = dwread(IMAGES_ISCRIPT + IMG_REFINERY * 4);
+    bakBtnCount    = dwread(S_BUTTON_REF + 0);
+    bakBtnPtr      = dwread(S_BUTTON_REF + 4);
+    bakBtnConn     = dwread(S_BUTTON_REF + 8);
+    saved = 1;
+}
+
+// Enable Flying Refinery (call before spawning completed Terran Refinery).
+function enableFlyingRefinery() {
+    saveDefaults();
+    dwwrite(UNITS_FLAGS + UID_REFINERY * 4, bakFlags | FLAG_FLYING_BLD);
+    dwwrite(UNITS_FLAGS + UID_GEYSER * 4, (bakGeyserFlags | FLAG_FLYER) & ~FLAG_BUILDING);
+    bwrite(UNITS_RCLICK + UID_REFINERY, 2);
+    bwrite(FLINGY_CTRL + FLINGY_REFINERY, 1);
+    dwwrite(IMAGES_ISCRIPT + IMG_REFINERY * 4, ISCRIPT_STARPORT);
+
+    writeButtonEntry(BTN_BUF + 0,  1, ICON_MOVE, FN_COND_LIFTED,   FN_ACT_MOVE,   0, 0,            664);
+    writeButtonEntry(BTN_BUF + 20, 2, ICON_STOP, FN_COND_LIFTED,   FN_ACT_STOP,   0, 0,            665);
+    writeButtonEntry(BTN_BUF + 40, 3, ICON_PAT,  FN_COND_LIFTED,   FN_ACT_PATROL, 0, 0,            667);
+    writeButtonEntry(BTN_BUF + 60, 9, ICON_LAND, FN_COND_CAN_LAND, FN_ACT_LAND,   0, UID_REFINERY, 670);
+    writeButtonEntry(BTN_BUF + 80, 9, ICON_LIFT, FN_COND_CAN_LIFT, FN_ACT_LIFT,   0, 0,            671);
+
+    dwwrite(S_BUTTON_REF + 0, 5);
+    dwwrite(S_BUTTON_REF + 4, BTN_BUF);
+    dwwrite(S_BUTTON_REF + 8, 0xFFFF);
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+// Restore all patched fields back to vanilla Terran Refinery defaults.
+function disableFlyingRefinery() {
+    if (saved == 0) return 0;
+    dwwrite(UNITS_FLAGS + UID_REFINERY * 4, bakFlags);
+    dwwrite(UNITS_FLAGS + UID_GEYSER * 4, bakGeyserFlags);
+    bwrite(UNITS_RCLICK + UID_REFINERY, bakRClick);
+    bwrite(FLINGY_CTRL + FLINGY_REFINERY, bakFlingyCtrl);
+    dwwrite(IMAGES_ISCRIPT + IMG_REFINERY * 4, bakIscript);
+    dwwrite(S_BUTTON_REF + 0, bakBtnCount);
+    dwwrite(S_BUTTON_REF + 4, bakBtnPtr);
+    dwwrite(S_BUTTON_REF + 8, bakBtnConn);
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+// --- Read-only unit inspection helpers ---
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUnitId(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getOwner(u) {
+    if (!isAlive(u)) return 255;
+    return bread(u + 0x4C);
+}
+
+function isAirborne(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_IN_AIR) != 0) return 1;
+    return 0;
+}
+
+function isGrounded(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_GROUNDED) != 0) return 1;
+    return 0;
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getHp(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function getResourceAmount(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0xD0);
+}

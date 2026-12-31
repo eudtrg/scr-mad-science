@@ -1,0 +1,91 @@
+// Pure read-only observer for zero-byte vanilla CHK UNIx + PUPx 128-up damage overflow.
+//
+// Zero bytes of game memory, DAT tables, upgrades, or unit fields are modified anywhere.
+// Every effect comes 100% from standard CHK map sections (UNIx + PUPx + UPRP):
+//   - UNIx sets Arclite Shock Cannon (weapon 27) and Scarab (weapon 82) to 65535 base + 65535/upg.
+//   - PUPx sets per-player starting upgrade levels:
+//       * P3 (Left Control): 127 -> (127 * 65535 + 65535) * 256 = 0x7FFF8000 (signed positive)
+//           Direct hit (/1) and splash (/2, /4) all deal massive lethal damage -> total wipeout.
+//       * P1 (Right Experiment): 128 -> (128 * 65535 + 65535) * 256 = 0x80FF7F00 (signed negative!)
+//           Direct hit (/1) falls below 0x80 in signed comparison and clamps to 0.5 HP damage.
+//           Middle (/2) and outer (/4) splash divide unsigned, turning back into huge positive
+//           damage (~8,175..32,703 HP) -> entire outer ring explodes in a donut while center lives!
+//       * P4 (Hallucination Test): 64 -> (64 * 65535 + 65535) * 256 = 0x40FFBF00 (positive)
+//           Real unit takes lethal damage; Hallucination multiplies by 2 -> 0x81FF7E00 (negative!)
+//           so the fragile Hallucination survives direct hits for 0.5 HP while the Real unit dies!
+
+const P1_UNIT_HEAD = 0x6283F8;
+const P2_UNIT_HEAD = 0x6283FC;
+const P5_UNIT_HEAD = 0x628408;
+
+const WPN_DMG_BASE = 0x656EB0;
+const WPN_BON_BASE = 0x657678;
+const UPG_LV_BASE  = 0x58D2B0;
+
+const UID_MARINE   = 0;
+const UID_GOLIATH  = 3;
+const UID_SIEGE    = 30;
+const UID_ZERGLING = 37;
+const UID_ULTRA    = 39;
+const UID_REAVER   = 83;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+const WID_SHOCK_CANNON = 27;
+const WID_SCARAB       = 82;
+
+const UPG_VEH_WEP   = 8;
+const UPG_SCARAB    = 35;
+
+const MARINE_MAX_HP256  = 10240; //  40 * 256 (0 regen!)
+const GOLIATH_MAX_HP256 = 32000; // 125 * 256 (0 regen!)
+
+function getEudWriteCount() {
+    return 0;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUnitId(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getX(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getHp256(u) {
+    if (!isAliveUnit(u)) return 0;
+    return dwread(u + 0x08);
+}
+
+function isHallucination(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & 0x40000000) != 0) return 1;
+    return 0;
+}
+
+function getWeaponBaseDmg(wid) {
+    return wread(WPN_DMG_BASE + wid * 2);
+}
+
+function getWeaponBonusDmg(wid) {
+    return wread(WPN_BON_BASE + wid * 2);
+}
+
+function getUpgradeLevel(playerIdx, upgId) {
+    return bread(UPG_LV_BASE + playerIdx * 46 + upgId);
+}

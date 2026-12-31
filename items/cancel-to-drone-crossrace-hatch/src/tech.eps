@@ -1,0 +1,68 @@
+// Cross-race cancel-to-Drone hatch mechanism via units.dat[44] (Group Flags).
+//
+// When a player cancels an incomplete building, the engine resolves its race via
+// Group Flags (0x6637A0 + uid, 1B) checking bit 0x01 (Zerg) with highest priority:
+//   - Terran Supply Depot (109): 0x12 -> 0x13 (|= 0x01)
+//   - Protoss Pylon       (156): 0x14 -> 0x15 (|= 0x01)
+//
+// Because bit 0x01 is tested before Terran (0x02) and Protoss (0x04), pressing ESC
+// on a constructing Supply Depot or Pylon routes straight into Zerg cancel_morphing_building:
+//   1) Refunds 75% mineral cost
+//   2) Spawns the Zerg crimson blood burst sprite (0xB6) in place
+//   3) Morphs the building CUnit directly into a live, controllable Zerg Drone (uid 41)
+//
+// Zero per-frame hooks, zero fake spawns, zero order injection. Two 1-byte table writes once.
+
+const UID_DEPOT        = 109;
+const UID_PYLON        = 156;
+const UID_DRONE        = 41;
+
+const U_GROUP_FLAGS    = 0x6637A0; // units.dat[44] Group Flags (1B x 228)
+const GROUP_FLAG_ZERG  = 0x01;
+
+var saved              = 0;
+var enabled            = 0;
+var bakDepotFlags      = 0;
+var bakPylonFlags      = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function saveStockGroupFlags() {
+    if (saved != 0) return 1;
+    bakDepotFlags = bread(U_GROUP_FLAGS + UID_DEPOT);
+    bakPylonFlags = bread(U_GROUP_FLAGS + UID_PYLON);
+    saved = 1;
+    return 1;
+}
+
+function enableCrossRaceHatch() {
+    saveStockGroupFlags();
+    bwrite(U_GROUP_FLAGS + UID_DEPOT, bakDepotFlags | GROUP_FLAG_ZERG);
+    bwrite(U_GROUP_FLAGS + UID_PYLON, bakPylonFlags | GROUP_FLAG_ZERG);
+    enabled = 1;
+    return 1;
+}
+
+function restoreStockGroupFlags() {
+    if (saved == 0) return 0;
+    bwrite(U_GROUP_FLAGS + UID_DEPOT, bakDepotFlags);
+    bwrite(U_GROUP_FLAGS + UID_PYLON, bakPylonFlags);
+    enabled = 0;
+    return 1;
+}
+
+function getDepotGroupFlags() {
+    return bread(U_GROUP_FLAGS + UID_DEPOT);
+}
+
+function getPylonGroupFlags() {
+    return bread(U_GROUP_FLAGS + UID_PYLON);
+}
+
+function isCrossRaceHatchEnabled() {
+    return enabled;
+}

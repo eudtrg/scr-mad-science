@@ -1,0 +1,14 @@
+import stage;
+
+function onPluginStart() {
+    stage.initStage();
+}
+
+function beforeTriggerExec() {
+    dwwrite(0x6509A0, 0);
+    stage.stepStage();
+}
+
+function afterTriggerExec() {
+    stage.drawHud();
+}

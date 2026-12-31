@@ -1,0 +1,507 @@
+// Two enemy gas bases at once, mirrored. The only difference is one Parasite.
+//   Left : the Extractor is destroyed as it is
+//   Right: the Queen puts a Parasite on the Extractor first
+// After that both sides get the same events: Zergling column, Medic, new Extractor.
+//   [J] full run   [K] both Queens cast, the right one at an empty geyser   [L] reset
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_TO   = $L("Location 2");
+const LOC_ROOM = $L("Location 3");
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const PLAYER_T   = 0x57EEE8;
+const ORE        = 0x57F0F0;
+const SIGHT      = 0x663238;    // sight range, 1 byte per type
+const BUILD_TIME = 0x660428;    // build time, 2 bytes per type
+const FOG_CLOCK  = 0x51CE98;    // frames until all sight is painted again, normally counts down from 100
+const TECH_P2    = 0x58F154;    // second player's Restoration
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const UID_WRAITH   = 8;
+const UID_MEDIC    = 34;
+const UID_LING     = 37;
+const UID_DRONE    = 41;
+const UID_QUEEN    = 45;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+const ORD_ATTACK_UNIT = 10;
+const ORD_REST        = 23;
+const ORD_BUILD_ZERG  = 25;
+const ORD_PARASITE    = 120;
+const ORD_LOOK        = 133;    // "right-click into fog": it stays on the unit while the spot is dark
+const ORD_RESTORATION = 180;
+const INVINCIBLE      = 0x04000000;
+
+const CAM_X  = 1040;
+const CAM_Y  = 992;
+const MIRROR = 2080;            // left x = MIRROR - right x
+
+// Right-panel coordinates; the left panel mirrors them.
+const GAS_X   = 1280;
+const GAS_Y   = 896;
+const QUEEN_X = 1164;
+const QUEEN_Y = 984;
+const WRAITHS = 4;
+const WR_X    = [1142, 1192, 1138, 1188];
+const WR_Y    = [ 838,  822,  898,  880];
+const EXIT_Y  = 240;            // flyers leave far to the north
+const LINGS   = 8;
+const LANE_X  = 1192;           // the column walks around the geyser
+const LANE_FAR_X = 1384;
+const LANE_TOP_Y = 772;
+const LANE_LOW_Y = 1000;
+const LING_Y   = 740;           // the column waits above the screen, already lined up in its lane
+const LING_GAP = 40;
+const VIEW_TOP = 800;           // only Zerglings on the screen are counted
+const VIEW_LEFT  = 720;
+const VIEW_RIGHT = 1360;
+const MEDIC_X = 1400;
+const MEDIC_Y = 960;
+const MEDIC_STAND_X = 1256;
+const DRONE_X = 1296;
+const DRONE_Y = 786;
+
+const GAS_HP     = 64;          // three Wraith volleys
+const FAST_BUILD = 76;
+const FOG_REPAINT = 8;
+
+const REST     = 12;            // ticks to clear the field after a reset
+const T_CAST   = 12;
+const T_ATTACK = 52;
+// Ticks after both Extractors fell:
+const A_LINGS  = 38;
+const A_MEDIC  = 60;
+const A_DARK   = 72;            // the flyers' own sight is gone for sure
+const A_CAST   = 100;
+const A_DRONE  = 90;
+const A_FAR    = 105;
+const AFTER_CURE = 38;
+const LIMIT    = 520;
+const K_LENGTH = 100;
+
+// Fog sensors: 0..7 left Zerglings, 8..15 right Zerglings, 16/17 next to the geyser, 18/19 eight tiles away.
+const EYES = 20;
+
+const hud    = StringBuffer(1024);
+const eyeU   = EUDArray(20);
+const eyeSee = EUDArray(20);
+const gasU   = EUDArray(2);
+const queenU = EUDArray(2);
+const medicU = EUDArray(2);
+const droneU = EUDArray(2);
+const para   = EUDArray(2);
+const kind   = EUDArray(2);
+const same   = EUDArray(2);     // 1 geyser is the same unit, 2 neutral and invincible, 4 rebuilt on the same unit
+const seen   = EUDArray(2);
+const refused = EUDArray(2);
+const wraithU = EUDArray(8);
+const lingU   = EUDArray(16);
+const lingLeg = EUDArray(16);
+
+var tick, scene, sTick, phase, ready, done, errors, camLeft, resets, restoredOk, startAt;
+var prevJ, prevK, prevL;
+var hitAt, atkAt, fellAt, buildAt, doneAt, curedAt, darkAt, maxSeenL, maxSeenR, farSeen, tried;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function sideX(s, x) {
+    if (s == 0) return MIRROR - x;
+    return x;
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function faceTo(u, dir) {
+    if (u == 0) return;
+    bwrite(u + 0x21, dir);
+    bwrite(u + 0x23, dir);
+}
+
+function giveOrder(u, ord, x, y, target) {
+    if (T.isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function walkTo(u, uid, owner, x, y) {
+    if (T.isAlive(u) == 0) return;
+    boxLoc(LOC_WORK, wread(u + 0x28), wread(u + 0x2A), 4);
+    boxLoc(LOC_TO, x, y, 4);
+    Order(uid, owner, LOC_WORK, Move, LOC_TO);
+}
+
+// ---------------------------------------------------------------------------
+// Fog sensors: does the first player see this spot right now? The answer comes one frame later.
+// ---------------------------------------------------------------------------
+function lookAt(i, x, y) {
+    var e = eyeU[i];
+    if (T.isAlive(e) == 0) return;
+    wwrite(e + 0x58, x);
+    wwrite(e + 0x5A, y);
+    dwwrite(e + 0x5C, 0);
+    bwrite(e + 0x4E, 1);
+    bwrite(e + 0x85, 0);
+    bwrite(e + 0x4D, ORD_LOOK);
+}
+
+function readEyes() {
+    for (var i = 0; i < EYES; i++) {
+        eyeSee[i] = 0;
+        if (T.isAlive(eyeU[i]) && bread(eyeU[i] + 0x4D) != ORD_LOOK) eyeSee[i] = 1;
+    }
+    for (var s = 0; s < 2; s++) {
+        var n = 0;
+        for (var k = 0; k < LINGS; k++) {
+            var g = lingU[s * LINGS + k];
+            if (T.isAlive(g) == 0 || wread(g + 0x2A) < VIEW_TOP) continue;
+            if (wread(g + 0x28) < VIEW_LEFT || wread(g + 0x28) > VIEW_RIGHT) continue;
+            n += eyeSee[s * LINGS + k];
+        }
+        seen[s] = n;
+    }
+}
+
+function aimEyes() {
+    for (var i = 0; i < 16; i++) {
+        var g = lingU[i];
+        if (T.isAlive(g)) lookAt(i, wread(g + 0x28), wread(g + 0x2A));
+    }
+    for (var s = 0; s < 2; s++) {
+        lookAt(16 + s, sideX(s, GAS_X), GAS_Y + 80);
+        lookAt(18 + s, sideX(s, GAS_X), GAS_Y - 256);
+    }
+}
+
+// ---------------------------------------------------------------------------
+function clearRoom() {
+    setloc(LOC_ROOM, 400, 64, 1680, 1180);
+    RemoveUnitAt(All, "(any unit)", LOC_ROOM, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ROOM, P2);
+    RemoveUnitAt(All, "(any unit)", LOC_ROOM, P12);
+    RemoveUnitAt(All, T.UID_GEYSER, LOC_ROOM, P12);
+}
+
+function beginScene(n) {
+    clearRoom();
+    for (var s = 0; s < 2; s++) {
+        gasU[s] = 0; queenU[s] = 0; medicU[s] = 0; droneU[s] = 0;
+        para[s] = 0; kind[s] = 0; same[s] = 0; seen[s] = 0; refused[s] = 0;
+    }
+    for (var i = 0; i < 8; i++) wraithU[i] = 0;
+    for (var k = 0; k < 16; k++) { lingU[k] = 0; lingLeg[k] = 0; }
+    T.restoreAll();
+    if (T.isRestored()) restoredOk += 1;
+    T.enableGeyserWard();
+    scene = n;
+    phase = 0; ready = 0; done = 0; sTick = 0;
+    hitAt = 0; atkAt = 0; fellAt = 0; buildAt = 0; doneAt = 0; curedAt = 0; darkAt = 0;
+    maxSeenL = 0; maxSeenR = 0; farSeen = 0; tried = 0;
+    startAt = tick + REST;
+    camLeft = 4;
+    aimCamera();
+}
+
+function spawnQueen(s) {
+    var q = spawnU(UID_QUEEN, P1, sideX(s, QUEEN_X), QUEEN_Y);
+    if (q != 0) wwrite(q + 0xA2, 200 * 256);
+    if (s == 0) faceTo(q, 224); else faceTo(q, 32);
+    queenU[s] = q;
+}
+
+// Destroying an Extractor leaves its geyser behind, on the same unit.
+function spawnGeyser(x, y) {
+    var u = spawnU(T.UID_EXTRACTOR, P2, x, y);
+    boxLoc(LOC_WORK, x, y, 16);
+    KillUnitAt(All, T.UID_EXTRACTOR, LOC_WORK, P2);
+    return u;
+}
+
+function populate() {
+    if (Bring(P12, AtLeast, 1, "(any unit)", LOC_ROOM)) errors += 100;     // a geyser of the last run is still here
+    for (var s = 0; s < 2; s++) {
+        var gx = sideX(s, GAS_X);
+        if (scene == 2 && s == 1) {
+            gasU[s] = spawnGeyser(gx, GAS_Y);
+        } else {
+            gasU[s] = spawnU(T.UID_EXTRACTOR, P2, gx, GAS_Y);
+        }
+        spawnQueen(s);
+        if (scene == 2) continue;
+
+        if (gasU[s] != 0) dwwrite(gasU[s] + 0x08, GAS_HP * 256);
+        for (var i = 0; i < WRAITHS; i++) {
+            var w = spawnU(UID_WRAITH, P1, sideX(s, WR_X[i]), WR_Y[i]);
+            if (s == 0) faceTo(w, 192); else faceTo(w, 64);
+            wraithU[s * WRAITHS + i] = w;
+        }
+        for (var k = 0; k < LINGS; k++) {
+            lingU[s * LINGS + k] = spawnU(UID_LING, P2, sideX(s, LANE_X), LING_Y - LING_GAP * k);
+        }
+        var m = spawnU(UID_MEDIC, P2, sideX(s, MEDIC_X), MEDIC_Y);
+        if (m != 0) wwrite(m + 0xA2, 200 * 256);
+        medicU[s] = m;
+        droneU[s] = spawnU(UID_DRONE, P2, sideX(s, DRONE_X), DRONE_Y);
+    }
+    dwwrite(FOG_CLOCK, 1);
+}
+
+// Four legs around the geyser: down the lane, below it to the outer edge, up, back above the screen.
+function stepColumn(s) {
+    for (var k = 0; k < LINGS; k++) {
+        var i = s * LINGS + k;
+        var g = lingU[i];
+        if (T.isAlive(g) == 0) continue;
+        var x = wread(g + 0x28);
+        if (s == 0) x = MIRROR - x;
+        var y = wread(g + 0x2A);
+        var leg = lingLeg[i];
+        var next = leg;
+        if (leg == 0) next = 2;
+        else if (leg == 1 && x <= LANE_X + 14)     next = 2;
+        else if (leg == 2 && y >= LANE_LOW_Y - 14) next = 3;
+        else if (leg == 3 && x >= LANE_FAR_X - 14) next = 4;
+        else if (leg == 4 && y <= LANE_TOP_Y + 14) next = 1;
+        if (next == leg) continue;
+        lingLeg[i] = next;
+        if (next == 1)      walkTo(g, UID_LING, P2, sideX(s, LANE_X), LANE_TOP_Y);
+        else if (next == 2) walkTo(g, UID_LING, P2, sideX(s, LANE_X), LANE_LOW_Y);
+        else if (next == 3) walkTo(g, UID_LING, P2, sideX(s, LANE_FAR_X), LANE_LOW_Y);
+        else                walkTo(g, UID_LING, P2, sideX(s, LANE_FAR_X), LANE_TOP_Y);
+    }
+}
+
+function castParasite(s) {
+    giveOrder(queenU[s], ORD_PARASITE, sideX(s, GAS_X), GAS_Y, gasU[s]);
+}
+
+function startBuild(s) {
+    var d = droneU[s];
+    if (T.isAlive(d) == 0) return;
+    for (var i = 0; i < 5; i++) wwrite(d + 0x98 + 2 * i, 228);
+    bwrite(d + 0xA4, 0);
+    wwrite(d + 0x98, T.UID_EXTRACTOR);
+    giveOrder(d, ORD_BUILD_ZERG, sideX(s, GAS_X), GAS_Y, 0);
+}
+
+function watchGas() {
+    for (var s = 0; s < 2; s++) {
+        var u = gasU[s];
+        para[s] = T.isWatched(u);
+        kind[s] = T.typeOf(u);
+        if (T.isWard(u)) same[s] = same[s] | 3;
+        else if (kind[s] == T.UID_GEYSER) same[s] = same[s] | 1;
+        if (fellAt != 0 && kind[s] == T.UID_EXTRACTOR && T.isCompleted(u)) same[s] = same[s] | 4;
+    }
+    if (hitAt == 0 && para[1] != 0) hitAt = sTick;
+}
+
+function stepRun() {
+    if (sTick == T_CAST) castParasite(1);
+    for (var s = 0; s < 2; s++) {
+        if (hitAt != 0 && sTick == hitAt + 8) {
+            walkTo(queenU[s], UID_QUEEN, P1, sideX(s, QUEEN_X), EXIT_Y);
+        }
+    }
+    if (hitAt != 0 && atkAt == 0 && sTick >= T_ATTACK && sTick >= hitAt + 12) {
+        atkAt = sTick;
+        for (var i = 0; i < 8; i++) {
+            var a = i / WRAITHS;
+            giveOrder(wraithU[i], ORD_ATTACK_UNIT, sideX(a, GAS_X), GAS_Y, gasU[a]);
+        }
+    }
+    if (atkAt != 0 && fellAt == 0) {
+        if (kind[0] != T.UID_GEYSER || kind[1] != T.UID_GEYSER) return;
+        fellAt = sTick;
+        for (var w = 0; w < 8; w++) {
+            var b = w / WRAITHS;
+            var c = w - b * WRAITHS;
+            walkTo(wraithU[w], UID_WRAITH, P1, sideX(b, WR_X[c]), EXIT_Y);
+        }
+    }
+    if (fellAt == 0) return;
+
+    var age = sTick - fellAt;
+    for (var s = 0; s < 2; s++) {
+        if (age >= A_LINGS) stepColumn(s);
+        if (age == A_MEDIC) walkTo(medicU[s], UID_MEDIC, P2, sideX(s, MEDIC_STAND_X), MEDIC_Y);
+        if (age == A_CAST) {
+            tried = 1;
+            giveOrder(medicU[s], ORD_RESTORATION, sideX(s, GAS_X), GAS_Y, gasU[s]);
+        }
+        // Refused: the order is over, no energy was spent.
+        if (age == A_CAST + 30 && T.isAlive(medicU[s])) {
+            if (bread(medicU[s] + 0x4D) != ORD_RESTORATION && wread(medicU[s] + 0xA2) == 200 * 256) refused[s] = 1;
+        }
+        if (age == A_DRONE) startBuild(s);
+    }
+    if (age == A_FAR) farSeen = eyeSee[18] * 10 + eyeSee[19];
+    if (age >= A_DARK) {
+        if (seen[0] > maxSeenL) maxSeenL = seen[0];
+        if (seen[1] > maxSeenR) maxSeenR = seen[1];
+    }
+    if (buildAt == 0 && kind[1] == T.UID_EXTRACTOR) buildAt = sTick;
+    if (buildAt != 0 && doneAt == 0 && T.isCompleted(gasU[1])) doneAt = sTick;
+    if (buildAt != 0 && curedAt == 0 && para[1] == 0) { curedAt = sTick; dwwrite(FOG_CLOCK, 1); }
+    if (curedAt != 0 && darkAt == 0 && eyeSee[17] == 0) darkAt = sTick;
+    if (curedAt != 0 && done == 0 && sTick >= curedAt + AFTER_CURE) done = 1;
+}
+
+function stepEmpty() {
+    if (sTick == T_CAST) { castParasite(0); castParasite(1); }
+    if (sTick == K_LENGTH) done = 1;
+}
+
+// =========================================================================
+function initStage() {
+    T.backupOriginals();
+    bwrite(PLAYER_T + 36, 2);
+    dwwrite(ORE + 4, 5000);
+    bwrite(TECH_P2, 1);
+    bwrite(SIGHT + UID_REVEALER, 1);
+    wwrite(BUILD_TIME + T.UID_EXTRACTOR * 2, FAST_BUILD);
+
+    for (var i = 0; i < EYES; i++) eyeU[i] = spawnU(UID_REVEALER, P1, 640 + 64 * i, 1856);
+    makeInvincible(spawnU(UID_DEPOT, P1, 256, 1664));
+    makeInvincible(spawnU(UID_DEPOT, P2, 512, 1664));
+
+    // Nobody fights on their own: only the shots ordered by the stage are fired.
+    setcurpl(0);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(1);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(0);
+    beginScene(1);
+    startAt = 0;
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var j = 0;
+    var k = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_J) != 0) j = 1;
+    if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (j != 0 && prevJ == 0) beginScene(1);
+    else if (k != 0 && prevK == 0) beginScene(2);
+    else if (l != 0 && prevL == 0) { resets += 1; beginScene(scene); }
+    prevJ = j; prevK = k; prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (phase == 0) {
+        if (tick >= startAt) { populate(); phase = 1; }
+        else clearRoom();
+        return;
+    }
+    sTick += 1;
+    if (sTick % FOG_REPAINT == 0) dwwrite(FOG_CLOCK, 1);
+    readEyes();
+    watchGas();
+    if (sTick == 2) ready = scene;
+    if (scene == 1) stepRun(); else stepEmpty();
+    aimEyes();
+    if (done == 0 && sTick >= LIMIT) { errors += 1; done = 2; }
+}
+
+function energyOf(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return wread(u + 0xA2) / 256;
+}
+
+function observe() {
+    var cureLag = 0;            // 1 = the Parasite went away on the very tick the building was finished
+    var darkLag = 0;            // ticks from that moment until the fog is back
+    if (curedAt != 0 && doneAt != 0) cureLag = curedAt - doneAt + 1;
+    if (darkAt != 0) darkLag = darkAt - curedAt;
+    SetDeaths(P8, SetTo, tick,                    200);
+    SetDeaths(P8, SetTo, scene,                   201);
+    SetDeaths(P8, SetTo, ready,                   202);
+    SetDeaths(P8, SetTo, sTick,                   203);
+    SetDeaths(P8, SetTo, done,                    204);
+    SetDeaths(P8, SetTo, para[0],                 205);
+    SetDeaths(P8, SetTo, para[1],                 206);
+    SetDeaths(P8, SetTo, kind[0],                 207);
+    SetDeaths(P8, SetTo, kind[1],                 208);
+    SetDeaths(P8, SetTo, seen[0],                 209);
+    SetDeaths(P8, SetTo, seen[1],                 210);
+    SetDeaths(P8, SetTo, eyeSee[16],              211);
+    SetDeaths(P8, SetTo, eyeSee[17],              212);
+    SetDeaths(P8, SetTo, farSeen,                 213);
+    SetDeaths(P8, SetTo, same[0] * 10 + same[1],  214);
+    SetDeaths(P8, SetTo, hitAt,                   215);
+    SetDeaths(P8, SetTo, fellAt,                  216);
+    SetDeaths(P8, SetTo, buildAt,                 217);
+    SetDeaths(P8, SetTo, doneAt,                  218);
+    SetDeaths(P8, SetTo, cureLag,                 219);
+    SetDeaths(P8, SetTo, darkLag,                 220);
+    SetDeaths(P8, SetTo, energyOf(queenU[0]),     221);
+    SetDeaths(P8, SetTo, energyOf(queenU[1]),     222);
+    SetDeaths(P8, SetTo, refused[0] * 10 + refused[1], 223);
+    SetDeaths(P8, SetTo, maxSeenL * 10 + maxSeenR, 224);
+    SetDeaths(P8, SetTo, restoredOk,              225);
+    SetDeaths(P8, SetTo, resets,                  226);
+    SetDeaths(P8, SetTo, errors,                  227);
+}
+
+// Both lines stay under 85 characters, so they never wrap onto the playfield.
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 2) {
+        if (sTick > T_CAST + 40) hud.printfAt(9, "\x03Both Queens cast Parasite \x04| Extractor: \x07{}\x04 | Empty geyser: {}, refused", para[0], para[1]);
+        else                     hud.printAt(9, "\x03Both Queens cast Parasite \x04| Left: Extractor | Right: empty geyser");
+        hud.printAt(10, "\x04[J] Full run  \x07[K] Empty geyser  \x04[L] Reset");
+    } else {
+        if (curedAt != 0)
+            hud.printfAt(9, "\x03Zerglings in sight \x04L {} R {} | \x03Right: \x07Rebuilt, the Parasite is gone", seen[0], seen[1]);
+        else if (buildAt != 0)
+            hud.printfAt(9, "\x03Zerglings in sight \x04L {} R {} | \x03Right: \x07Rebuilding, still watched", seen[0], seen[1]);
+        else if (tried != 0)
+            hud.printfAt(9, "\x03Zerglings in sight \x04L {} R {} | \x03Right: \x07Geyser refuses Restoration", seen[0], seen[1]);
+        else if (fellAt != 0)
+            hud.printfAt(9, "\x03Zerglings in sight \x04L {} R {} | \x03Right: \x07Invincible geyser watches", seen[0], seen[1]);
+        else if (hitAt != 0)
+            hud.printfAt(9, "\x03Zerglings in sight \x04L {} R {} | \x03Right: \x07Parasite on the Extractor", seen[0], seen[1]);
+        else
+            hud.printfAt(9, "\x03Zerglings in sight \x04L {} R {} | \x03Right: \x04Extractor", seen[0], seen[1]);
+        hud.printAt(10, "\x07[J] Full run  \x04[K] Empty geyser  [L] Reset | Left: no Parasite  \x07Right: Parasite");
+    }
+    setcurpl(cp);
+}

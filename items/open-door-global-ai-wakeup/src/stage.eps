@@ -1,0 +1,504 @@
+// Open-Door Global AI Wakeup Stage (Pure Vanilla CHK + Standard Triggers, EUD 0B)
+//   Left isolated room (x=22..27, y=26..32): Closed Installation Door + Terran Beacon + P1 Marine,
+//                                            severed by a 2-tile chasm (x=28..29) from main plaza.
+//   Right main plaza   (x=30..42, y=25..34): 30 P2 melee ground units (12 Zealots, 14 Zerglings,
+//                                            4 Ultralisks) + 1 P2 Mutalisk + P1 Hero (Fenix Zealot).
+//   Off-screen cell    (x=50..51, y=28..29): 2 P3 Zerglings that automatically mark the hero
+//                                            unreachable via stock suicide AI, then are removed.
+import tech as T;
+
+const LOC_SRC    = $L("Location 1");
+const LOC_DOOR   = $L("Location 2");
+const LOC_BEACON = $L("Location 3");
+const LOC_ARENA  = $L("Location 4");
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const KEY_L      = 0x4C;
+
+// Camera: world_y [832..1056] -> screen_y [28..252] -> video_y [42..378] (strictly inside 42..380)
+const CAM_X = 1024;
+const CAM_Y = 996;
+
+// Left isolated door chamber coordinates
+const DOOR_X   = 800;   // screen (96, 108)
+const DOOR_Y   = 912;
+const MARINE_X = 748;   // screen (44, 220)
+const MARINE_Y = 1024;
+const BEACON_X = 816;   // screen (112, 220)
+const BEACON_Y = 1024;
+
+// Right main plaza hero & air control coordinates
+const HERO_START_X = 1264;  // screen (560, 140) - starts east, within off-screen stamper acquire range
+const HERO_START_Y = 944;
+const MUTA_START_X = 1200;  // screen (496, 64)
+const MUTA_START_Y = 868;
+
+// Off-screen sealed stamper cell (tiles 43..45, 28..30; world_x=1376..1472, off-screen right)
+const STAMPER_X1 = 1424;
+const STAMPER_Y1 = 944;
+
+// 30 P2 melee ground units encircling promenade y=944 around center (1152, 944):
+//   0..5   : 6 Zealots   (top inner row,    y=876, dy=-68, max dist 121 <= 128 acquire)
+//   6..11  : 6 Zealots   (bottom inner row, y=1012, dy=+68, max dist 121 <= 128 acquire)
+//   12..18 : 7 Zerglings (top outer row,    y=846, dy=-98, max dist 155 <= 160 acquire)
+//   19..25 : 7 Zerglings (bottom outer row, y=1040, dy=+96, max dist 153 <= 160 acquire)
+//   26..29 : 4 Ultralisks (left/right flanks, max dist 170 <= 192 acquire, >=76 from path)
+const GROUND_COUNT = 30;
+const GROUND_UID = [
+    65, 65, 65, 65, 65, 65,
+    65, 65, 65, 65, 65, 65,
+    37, 37, 37, 37, 37, 37, 37,
+    37, 37, 37, 37, 37, 37, 37,
+    39, 39, 39, 39
+];
+const GROUND_X = [
+    1052, 1092, 1132, 1172, 1212, 1252,
+    1052, 1092, 1132, 1172, 1212, 1252,
+    1040, 1078, 1116, 1152, 1188, 1226, 1264,
+    1040, 1078, 1116, 1152, 1188, 1226, 1264,
+    1008, 1008, 1296, 1296
+];
+const GROUND_Y = [
+     876,  876,  876,  876,  876,  876,
+    1012, 1012, 1012, 1012, 1012, 1012,
+     848,  848,  848,  848,  848,  848,  848,
+    1038, 1038, 1038, 1038, 1038, 1038, 1038,
+     870, 1018,  870, 1018
+];
+
+const grounds = EUDArray(30);
+const hud     = StringBuffer(1024);
+
+var uDoor     = 0;
+var uBeacon   = 0;
+var uMarine   = 0;
+var uHero     = 0;
+var uMuta     = 0;
+var uStamp1   = 0;
+var uStamp2   = 0;
+
+var tick            = 0;
+var phase           = 0;
+var p2Hostile       = 0;
+var doorTriggerSent = 0;
+var pendingAiStart  = 0;
+var pendingReset    = 0;
+var resetCount      = 0;
+var keyLPrev        = 0;
+var errors          = 0;
+
+// Telemetry values
+var heroAlive           = 0;
+var heroBit80           = 0;
+var stamperAlive        = 0;
+var stamperStampedTick  = 0;
+var groundAlive         = 0;
+var groundAtkNow        = 0;
+var airAlive            = 0;
+var airAtkNow           = 0;
+var walkGroundAtkPeak   = 0;
+var walkAirAtkFrames    = 0;
+var walkHeroDmgTaken    = 0;
+var walkGroundMovedPeak = 0;
+var heroStartHpShield   = 480;
+var doorFound           = 0;
+var doorOpened          = 0;
+var doorOpenTick        = 0;
+var wakeupTick          = 0;
+var wakeupGroundAtkPeak = 0;
+var wakeupMovedCount    = 0;
+var heroX               = 0;
+var heroY               = 0;
+var heroHpShield        = 0;
+var marineOnBeacon      = 0;
+var doorOrder           = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setP2Alliance(status) {
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, status);
+    setcurpl(P2); SetAllianceStatus(P1, status);
+    setcurpl(cp);
+}
+
+function resetMetrics() {
+    phase               = 0;
+    p2Hostile           = 0;
+    doorTriggerSent     = 0;
+    heroBit80           = 0;
+    stamperStampedTick  = 0;
+    groundAtkNow        = 0;
+    airAtkNow           = 0;
+    walkGroundAtkPeak   = 0;
+    walkAirAtkFrames    = 0;
+    walkHeroDmgTaken    = 0;
+    walkGroundMovedPeak = 0;
+    doorOpened          = 0;
+    doorOpenTick        = 0;
+    wakeupTick          = 0;
+    wakeupGroundAtkPeak = 0;
+    wakeupMovedCount    = 0;
+    marineOnBeacon      = 0;
+}
+
+function clearStageUnits() {
+    setloc(LOC_ARENA, 640, 768, 1728, 1152);
+    RemoveUnitAt(All, T.UID_FENIX,     LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_MARINE,    LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_ZEALOT,    LOC_ARENA, P2);
+    RemoveUnitAt(All, T.UID_ZERGLING,  LOC_ARENA, P2);
+    RemoveUnitAt(All, T.UID_ULTRALISK, LOC_ARENA, P2);
+    RemoveUnitAt(All, T.UID_MUTALISK,  LOC_ARENA, P2);
+    RemoveUnitAt(All, T.UID_ZERGLING,  LOC_ARENA, P3);
+    RemoveUnitAt(All, T.UID_ULTRALISK, LOC_ARENA, P3);
+
+    uHero   = 0;
+    uMarine = 0;
+    uMuta   = 0;
+    uStamp1 = 0;
+    uStamp2 = 0;
+    for (var i = 0; i < GROUND_COUNT; i++) {
+        grounds[i] = 0;
+    }
+}
+
+function populateStage() {
+    // Keep P2 allied only during the initial ~1s while off-screen P3 stamps unreachable flag
+    setP2Alliance(Ally);
+
+    // Ensure preplaced Installation Door (205) is closed
+    if (doorFound != 0 && T.isDoorOpened(uDoor) != 0) {
+        boxLoc(LOC_DOOR, DOOR_X, DOOR_Y, 64);
+        SetDoodadState(Enable, T.UID_DOOR, P12, LOC_DOOR);
+    }
+
+    // Left chamber: Terran Beacon + invincible P1 Marine (so P3 AI can only ever target Hero!)
+    if (!T.isAliveUnit(uBeacon)) {
+        uBeacon = spawnUnit(T.UID_BEACON, P1, BEACON_X, BEACON_Y);
+        boxLoc(LOC_SRC, BEACON_X, BEACON_Y, 48);
+        SetInvincibility(Enable, T.UID_BEACON, P1, LOC_SRC);
+    }
+    uMarine = spawnUnit(T.UID_MARINE, P1, MARINE_X, MARINE_Y);
+    boxLoc(LOC_SRC, MARINE_X, MARINE_Y, 32);
+    SetInvincibility(Enable, T.UID_MARINE, P1, LOC_SRC);
+
+    // Right main plaza: P1 Hero + 30 P2 ground units + 1 P2 Mutalisk
+    uHero = spawnUnit(T.UID_FENIX, P1, HERO_START_X, HERO_START_Y);
+    heroStartHpShield = T.getHpShield(uHero);
+
+    for (var i = 0; i < GROUND_COUNT; i++) {
+        grounds[i] = spawnUnit(GROUND_UID[i], P2, GROUND_X[i], GROUND_Y[i]);
+    }
+    uMuta = spawnUnit(T.UID_MUTALISK, P2, MUTA_START_X, MUTA_START_Y);
+
+    // Off-screen sealed 3x3 cell: solo P3 Ultralisk (6-tile acquire = 192px; Hero is 160px west).
+    // With 32px of clear room to walk west to the chasm edge and zero colliding buddies,
+    // it hits the unreachable edge cleanly and stamps unreachable flag on Hero with zero EUD writes.
+    uStamp1 = spawnUnit(T.UID_ULTRALISK, P3, STAMPER_X1, STAMPER_Y1);
+    uStamp2 = 0;
+    pendingAiStart = 0;
+
+    aimCamera();
+}
+
+function startStamperAI() {
+    const cp = getcurpl();
+    setcurpl(P3);
+    RunAIScript("Send All Units on Strategic Suicide Missions");
+    setcurpl(cp);
+}
+
+function pollKeyL() {
+    if (bread(VK_ARRAY + KEY_L) != 0) {
+        if (keyLPrev == 0) {
+            keyLPrev = 1;
+            return 1;
+        }
+        return 0;
+    }
+    keyLPrev = 0;
+    return 0;
+}
+
+function triggerReset() {
+    resetCount += 1;
+    clearStageUnits();
+    resetMetrics();
+    if (doorFound != 0 && T.isDoorOpened(uDoor) != 0) {
+        boxLoc(LOC_DOOR, DOOR_X, DOOR_Y, 64);
+        SetDoodadState(Enable, T.UID_DOOR, P12, LOC_DOOR);
+    }
+    pendingReset = 6;
+}
+
+function sampleTelemetry() {
+    heroAlive = T.isAliveUnit(uHero);
+    heroBit80 = T.hasUnreachableFlag(uHero);
+    heroX = T.getX(uHero);
+    heroY = T.getY(uHero);
+    heroHpShield = T.getHpShield(uHero);
+
+    var sAlive = 0;
+    if (T.isAliveUnit(uStamp1)) sAlive += 1;
+    if (T.isAliveUnit(uStamp2)) sAlive += 1;
+    stamperAlive = sAlive;
+
+    if (doorFound != 0) {
+        doorOrder = T.getOrderRaw(uDoor);
+        var openedNow = T.isDoorOpened(uDoor);
+        if (openedNow != 0 && doorOpened == 0) {
+            doorOpened = 1;
+            doorOpenTick = tick;
+            if (phase == 1) phase = 2;
+        } else if (openedNow == 0) {
+            doorOpened = 0;
+        }
+    }
+
+    // Phase 0 -> Phase 1: the instant P3 off-screen AI stamps unreachable flag on Hero,
+    // remove P3 stampers right away, then switch P2 to Enemy once tick >= 24 (after initial Hold)
+    if (phase == 0 && heroBit80 == 1) {
+        if (stamperStampedTick == 0) {
+            stamperStampedTick = tick;
+            RemoveUnit(T.UID_ULTRALISK, P3);
+            RemoveUnit(T.UID_ZERGLING, P3);
+            uStamp1 = 0;
+            uStamp2 = 0;
+            stamperAlive = 0;
+        }
+        if (tick >= 24) {
+            setP2Alliance(Enemy);
+            p2Hostile = 1;
+            phase = 1;
+        }
+    }
+
+    // Standard trigger: P1 Marine steps onto Terran Beacon -> Set Doodad State(Disable) opens Door
+    boxLoc(LOC_BEACON, BEACON_X, BEACON_Y, 44);
+    if (Bring(P1, AtLeast, 1, T.UID_MARINE, LOC_BEACON)) {
+        marineOnBeacon = 1;
+        if (doorTriggerSent == 0 && phase >= 1) {
+            boxLoc(LOC_DOOR, DOOR_X, DOOR_Y, 64);
+            SetDoodadState(Disable, T.UID_DOOR, P12, LOC_DOOR);
+            doorTriggerSent = 1;
+        }
+    } else {
+        marineOnBeacon = 0;
+    }
+
+    // Phase 2 -> Phase 3: detect engine global unreachable-flag reset after door opened
+    if (phase == 2 && doorOpened == 1 && heroBit80 == 0 && heroAlive == 1) {
+        wakeupTick = tick;
+        phase = 3;
+    }
+
+    // Observe P2 30 ground units
+    var gAlive = 0;
+    var gAtk   = 0;
+    var gMoved8  = 0;
+    var gMoved24 = 0;
+    for (var i = 0; i < GROUND_COUNT; i++) {
+        var u = grounds[i];
+        if (T.isAliveUnit(u)) {
+            gAlive += 1;
+            var ord = T.getOrderRaw(u);
+            var ot  = T.getOrderTargetRaw(u);
+            var at  = T.getAutoTargetRaw(u);
+            var ux  = T.getX(u);
+            var uy  = T.getY(u);
+            var dx  = absDiff(ux, GROUND_X[i]);
+            var dy  = absDiff(uy, GROUND_Y[i]);
+            var dist = dx + dy;
+            if (dist >= 8) gMoved8 += 1;
+            if (dist >= 24) gMoved24 += 1;
+
+            var attacking = 0;
+            if (T.isAttackOrder(ord) != 0) attacking = 1;
+            if (uHero != 0 && (ot == uHero || at == uHero)) attacking = 1;
+            if (attacking != 0) gAtk += 1;
+        }
+    }
+    groundAlive  = gAlive;
+    groundAtkNow = gAtk;
+
+    // Observe P2 Mutalisk air control unit
+    airAlive = T.isAliveUnit(uMuta);
+    var mAtk = 0;
+    if (airAlive != 0) {
+        var mord = T.getOrderRaw(uMuta);
+        var mot  = T.getOrderTargetRaw(uMuta);
+        var mat  = T.getAutoTargetRaw(uMuta);
+        if (T.isAttackOrder(mord) != 0 || (uHero != 0 && (mot == uHero || mat == uHero))) {
+            mAtk = 1;
+        }
+    }
+    airAtkNow = mAtk;
+
+    // Record per-phase peak telemetry
+    if (phase == 1 && doorOpened == 0 && heroBit80 == 1) {
+        if (gAtk > walkGroundAtkPeak) walkGroundAtkPeak = gAtk;
+        if (gMoved8 > walkGroundMovedPeak) walkGroundMovedPeak = gMoved8;
+        if (mAtk != 0) walkAirAtkFrames += 1;
+        if (heroAlive != 0 && heroStartHpShield > heroHpShield) {
+            var dmg = heroStartHpShield - heroHpShield;
+            if (dmg > walkHeroDmgTaken) walkHeroDmgTaken = dmg;
+        }
+    }
+
+    if (phase == 3) {
+        if (gAtk > wakeupGroundAtkPeak) wakeupGroundAtkPeak = gAtk;
+        if (gMoved24 > wakeupMovedCount) wakeupMovedCount = gMoved24;
+    }
+}
+
+function initStage() {
+    // Find preplaced Installation Door (205) spawned from CHK THG2 before clearing anything
+    uDoor = T.findUnitByType(T.UID_DOOR);
+    if (uDoor != 0) doorFound = 1;
+
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+
+    const cp = getcurpl();
+    for (var a = 0; a < 6; a++) {
+        setcurpl(a);
+        for (var b = 0; b < 6; b++) {
+            if (a != b) SetAllianceStatus(b, Ally);
+        }
+    }
+    // P3 is immediately Enemy to P1 so off-screen P3 Zerglings target Hero on frame 2
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+    SetResources(P3, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible anchors for P1..P6 (unarmed non-transport air Observer works on Installation)
+    for (var k = 0; k < 6; k++) {
+        var ax = 128 + k * 64;
+        spawnUnit(T.UID_OBSERVER, k, ax, 160);
+        boxLoc(LOC_SRC, ax, 160, 48);
+        SetInvincibility(Enable, T.UID_OBSERVER, k, LOC_SRC);
+    }
+
+    // Full vision over stage for P1, P2, and P3 (revealer placed outside walkable footprint)
+    for (var p = 0; p < 3; p++) {
+        boxLoc(LOC_SRC,  800, 800, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, p);
+        boxLoc(LOC_SRC, 1088, 800, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, p);
+        boxLoc(LOC_SRC, 1280, 800, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, p);
+        boxLoc(LOC_SRC, 1440, 800, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, p);
+    }
+
+    populateStage();
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (pollKeyL() == 1) {
+        triggerReset();
+        return;
+    }
+
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) populateStage();
+        return;
+    }
+
+    if (pendingAiStart > 0) {
+        pendingAiStart -= 1;
+        if (pendingAiStart == 0) startStamperAI();
+    }
+
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                200);
+    SetDeaths(P8, SetTo, phase,               201);
+    SetDeaths(P8, SetTo, heroAlive,           202);
+    SetDeaths(P8, SetTo, heroBit80,           203);
+    SetDeaths(P8, SetTo, stamperAlive,        204);
+    SetDeaths(P8, SetTo, stamperStampedTick,  205);
+    SetDeaths(P8, SetTo, groundAlive,         206);
+    SetDeaths(P8, SetTo, groundAtkNow,        207);
+    SetDeaths(P8, SetTo, airAlive,            208);
+    SetDeaths(P8, SetTo, airAtkNow,           209);
+    SetDeaths(P8, SetTo, walkGroundAtkPeak,   210);
+    SetDeaths(P8, SetTo, walkAirAtkFrames,    211);
+    SetDeaths(P8, SetTo, walkHeroDmgTaken,    212);
+    SetDeaths(P8, SetTo, doorFound,           213);
+    SetDeaths(P8, SetTo, doorOpened,          214);
+    SetDeaths(P8, SetTo, doorOpenTick,        215);
+    SetDeaths(P8, SetTo, wakeupTick,          216);
+    SetDeaths(P8, SetTo, wakeupGroundAtkPeak, 217);
+    SetDeaths(P8, SetTo, wakeupMovedCount,    218);
+    SetDeaths(P8, SetTo, heroX,               219);
+    SetDeaths(P8, SetTo, heroY,               220);
+    SetDeaths(P8, SetTo, heroHpShield,        221);
+    SetDeaths(P8, SetTo, marineOnBeacon,      222);
+    SetDeaths(P8, SetTo, resetCount,          223);
+    SetDeaths(P8, SetTo, p2Hostile,           224);
+    SetDeaths(P8, SetTo, errors,              225);
+    SetDeaths(P8, SetTo, doorOrder,           226);
+    SetDeaths(P8, SetTo, walkGroundMovedPeak, 227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 4) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == 0) {
+        hud.printfAt(9, "\x03Isolated Chamber Door: \x07Closed \x04| Preparing Enemy AI Patrol...");
+    } else if (phase == 1) {
+        hud.printfAt(9, "\x03Door Closed: \x07{}/{} Ground Ignore Hero \x04| Air Attacks! \x04| Step on Left Beacon",
+            groundAlive - groundAtkNow, groundAlive);
+    } else if (phase == 2) {
+        hud.printfAt(9, "\x03Isolated Door: \x07OPEN! \x04| Global Path Reset Armed ({}/{} Sleeping)",
+            groundAlive - groundAtkNow, groundAlive);
+    } else {
+        hud.printfAt(9, "\x03Global Wakeup! \x07{}/{} Ground Enemies Rush Hero! \x04| Peak Swarm: \x07{}",
+            groundAtkNow, groundAlive, wakeupGroundAtkPeak);
+    }
+
+    hud.printAt(10, "\x07Walk Hero Past 30 Enemies -> Move Marine to Left Beacon   \x04[L] Reset");
+    setcurpl(cp);
+}

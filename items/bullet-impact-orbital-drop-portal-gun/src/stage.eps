@@ -1,0 +1,407 @@
+// One continuous scene. Both Dragoons fire the same bullet at the same Pylon.
+//   Upper lane: stock Dragoon, one hit per shot.
+//   Lower lane: every shot opens a portal, and the army waiting at (0,0) keeps dropping out of it.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+
+const NEXT_UNIT  = 0x628438;
+const P1_LIST    = 0x6283F8;    // head of the P1 unit list
+const PLAYER_T   = 0x57EEE8;
+const ALLIANCE   = 0x58D634;
+const MAX_HP     = 0x662350;
+const MAX_SHIELD = 0x660E00;
+const UNIT_BOX   = 0x6617C8;
+const WPN_RANGE  = 0x657470;
+const WPN_DAMAGE = 0x656EB0;
+const WPN_COOL   = 0x656FB8;
+
+const UID_MARINE   = 0;
+const UID_GOLIATH  = 3;
+const UID_ZEALOT   = 65;
+const UID_DRAGOON  = 66;
+const UID_FENIX    = 78;        // same body and bullet as the Dragoon, but its own weapon row
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_PYLON    = 156;
+const UID_CANNON   = 162;
+const UID_FORGE    = 166;
+const WPN_STOCK    = 67;
+
+const ORD_MOVE    = 6;
+const ORD_ATTACK  = 10;
+const ORD_NOTHING = 23;
+
+const FRONT_X = 1024;
+const BASE_X  = 1408;
+const CAM_Y   = 992;
+const PAN     = 8;
+
+const GUN_X = 904;
+const TOP_Y = 864;
+const LOW_Y = 992;
+const HIT_X = 1168;
+const A_X = 1456;
+const A_Y = 928;
+const B_X = 1632;
+const B_Y = 928;
+
+const T_FRONT = 36;             // the camera leaves the staging corner
+const T_SHOT  = 42;
+const WINDUP  = 12;             // the bullet has left the gun by then
+// ticks after the first drop
+const D_SHOT_A = 55;
+const D_PAN    = 66;
+const D_SHOT_B = 100;
+const D_GO_3   = 108;
+const D_NEAR_4 = 44;
+const D_GO_4   = 142;
+const D_GO_5   = 150;
+const CHARGE   = 6;              // ticks between the drop and the attack order across the river
+
+const N_ARMY = 39;              // 9 tanks, 6 Goliaths, 6 tanks, 12 Marines, 6 Goliaths
+const G2 = 9;
+const G3 = 15;
+const G4 = 21;
+const G5 = 33;
+const N_FOE = 24;
+const FAR = 600;                // anything right of this has been dropped
+
+const hud    = StringBuffer(1024);
+const army   = EUDArray(N_ARMY);
+const exitOf = EUDArray(N_ARMY);  // portal number that dropped it, 0 = still at the corner
+const dropT  = EUDArray(N_ARMY);
+const foe    = EUDArray(N_FOE);
+const top    = EUDArray(4);
+const forge  = EUDArray(2);
+const portal = EUDArray(3);
+const openT  = EUDArray(3);
+const goneT  = EUDArray(3);
+const drops  = EUDArray(3);
+
+var tick, errors, camX, foeN;
+var gun, stock, shotAt, shots, stockShots;
+var firstT, opened, closed, landed, sieged, sieged9T, wave1, wave2T, siegeShotT, rifleT;
+var recallOrd, recallXY, foes, foesMax, topAlive, topHp, endT, restored;
+
+function box(x, y, r) { setloc(LOC_WORK, x - r, y - r, x + r, y + r); }
+
+function aimCamera(x, y) {
+    box(x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    box(x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function live(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+function order(u, ord, target, x, y) {
+    if (live(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function addFoe(uid, x, y) {
+    foe[foeN] = spawnU(uid, P2, x, y);
+    foeN += 1;
+}
+
+// ---------------------------------------------------------------------------
+function fire(target, x, y) {
+    order(gun, ORD_ATTACK, target, x, y);
+    shotAt = 0;
+}
+
+function stepGuns() {
+    var a = 0;
+    if (firstT != 0) a = tick - firstT;
+    if (tick == T_SHOT) {
+        fire(foe[0], HIT_X, LOW_Y);
+        order(stock, ORD_ATTACK, top[0], HIT_X, TOP_Y);
+    }
+    if (firstT != 0 && a == D_SHOT_A) fire(foe[1], A_X, A_Y);
+    if (firstT != 0 && a == D_SHOT_B) fire(foe[2], B_X, B_Y);
+    // One bullet per order: stop as soon as it has left the gun.
+    if (bread(gun + 0x4D) == ORD_ATTACK) {
+        if (shotAt == 0 && bread(gun + 0x55) > 20) { shotAt = tick; shots += 1; }
+        if (shotAt != 0 && tick == shotAt + WINDUP) order(gun, ORD_NOTHING, 0, GUN_X, LOW_Y);
+    }
+}
+
+function stepPortals() {
+    T.claimPortals();
+    var h = dwread(P1_LIST);
+    if (h != 0 && opened < 3) {
+        if (wread(h + 0x64) == T.UID_WEB) {
+            var known = 0;
+            for (var i = 0; i < opened; i++) { if (portal[i] == h) known = 1; }
+            if (known == 0) {
+                portal[opened] = h;
+                openT[opened] = tick;
+                if (opened == 0) { recallOrd = bread(h + 0x4D); recallXY = dwread(h + 0x58); }
+                opened += 1;
+            }
+        }
+    }
+    for (var k = 0; k < opened; k++) {
+        if (goneT[k] == 0 && live(portal[k]) == 0) { goneT[k] = tick; closed += 1; }
+    }
+    if (closed == 3 && restored == 0) { T.restoreAll(); restored = 1; }
+}
+
+function nearestPortal(x, y) {
+    var best = 0;
+    var bestD = 100000;
+    for (var k = 0; k < opened; k++) {
+        if (goneT[k] != 0) continue;
+        var px = wread(portal[k] + 0x28);
+        var py = wread(portal[k] + 0x2A);
+        var d = 0;
+        if (px > x) d = px - x; else d = x - px;
+        if (py > y) d += py - y; else d += y - py;
+        if (d < bestD) { bestD = d; best = k + 1; }
+    }
+    return best;
+}
+
+// The whole block walks in parallel, so nobody queues for the same spot.
+function march(first, last, dx, dy) {
+    for (var i = first; i < last; i++) {
+        if (exitOf[i] == 0) order(army[i], ORD_MOVE, 0, wread(army[i] + 0x28) - dx, wread(army[i] + 0x2A) - dy);
+    }
+}
+
+// A unit that stopped one step short of the Recall box would block everyone behind it.
+function urge(first, last) {
+    for (var i = first; i < last; i++) {
+        if (exitOf[i] != 0 || live(army[i]) == 0) continue;
+        if (bread(army[i] + 0x4D) != ORD_MOVE) order(army[i], ORD_MOVE, 0, 24, 24);
+    }
+}
+
+// Whoever has nothing to do attacks the next living enemy on that side of the river.
+function hunt() {
+    for (var i = G2; i < N_ARMY; i++) {
+        if (i >= G3 && i < G4) continue;
+        if (exitOf[i] == 0 || tick < dropT[i] + CHARGE) continue;
+        if (live(army[i]) == 0) continue;
+        if (bread(army[i] + 0x4D) == ORD_ATTACK) continue;
+        var t = 0;
+        if (exitOf[i] == 1) {
+            if (live(foe[3])) t = foe[3];
+            else if (live(foe[0])) t = foe[0];
+        } else {
+            if (live(forge[i & 1])) t = forge[i & 1];
+            else if (live(forge[1 - (i & 1)])) t = forge[1 - (i & 1)];
+            for (var k = 1; k < foeN; k++) {
+                if (t != 0 || (k >= 3 && k < 6)) continue;
+                if (live(foe[k])) t = foe[k];
+            }
+        }
+        if (t != 0) order(army[i], ORD_ATTACK, t, wread(t + 0x28), wread(t + 0x2A));
+    }
+}
+
+function stepArmy() {
+    var s = 0;
+    for (var i = 0; i < N_ARMY; i++) {
+        var u = army[i];
+        if (live(u) == 0) continue;
+        if (exitOf[i] == 0) {
+            if (wread(u + 0x28) < FAR) continue;
+            exitOf[i] = nearestPortal(wread(u + 0x28), wread(u + 0x2A));
+            if (exitOf[i] != 0) drops[exitOf[i] - 1] += 1;
+            landed += 1;
+            dropT[i] = tick;
+            if (firstT == 0) firstT = tick;
+            if (i >= G2 && wave2T == 0) wave2T = tick;
+        }
+        if (wread(u + 0x64) == T.UID_SIEGED) {
+            s += 1;
+            if (siegeShotT == 0) {
+                var g = dwread(u + 0x70);
+                if (g != 0) { if (bread(g + 0x55) != 0) siegeShotT = tick; }
+            }
+        }
+        if (i >= G4 && i < G5 && rifleT == 0) { if (bread(u + 0x55) != 0) rifleT = tick; }
+    }
+    sieged = s;
+    if (firstT == 0) return;
+    var a = tick - firstT;
+    if (a == 2) wave1 = landed;
+    if (s >= 9 && sieged9T == 0) sieged9T = tick;
+    if (a == 2) march(G2, G3, 92, 16);
+    if (a == D_NEAR_4) march(G4, G5, 106, 0);
+    // Tanks go straight up in their own columns: a tank that stops early would siege on the spot.
+    if (a == D_GO_3) march(G3, G4, 0, 82);
+    if (a == D_GO_4) march(G4, G5, 72, 6);
+    if (a == D_GO_5) march(G5, N_ARMY, 250, 16);
+    if ((a & 3) == 0) {
+        if (a > 12) urge(G2, G3);
+        if (a > D_GO_4 + 4) urge(G4, G5);
+        if (a > D_GO_5 + 4) urge(G5, N_ARMY);
+    }
+    if (a % 6 == 0) hunt();
+}
+
+function stepFoes() {
+    var f = 0;
+    for (var i = 0; i < foeN; i++) { if (live(foe[i])) f += 1; }
+    foes = f;
+    if (f > foesMax) foesMax = f;
+    if (f == 0 && foesMax != 0 && endT == 0) endT = tick;
+    var t = 0;
+    for (var k = 0; k < 4; k++) { if (live(top[k])) t += 1; }
+    topAlive = t;
+    if (live(top[0])) topHp = (dwread(top[0] + 0x08) >> 8) + (dwread(top[0] + 0x60) >> 8);
+}
+
+function stepCamera() {
+    if (tick <= 3) { camX = FRONT_X; aimCamera(320, 192); }
+    if (tick == T_FRONT || tick == T_FRONT + 1) aimCamera(FRONT_X, CAM_Y);
+    if (firstT == 0) return;
+    if (tick >= firstT + D_PAN && camX < BASE_X) { camX += PAN; aimCamera(camX, CAM_Y); }
+}
+
+// ---------------------------------------------------------------------------
+function initStage() {
+    T.arm();
+    bwrite(PLAYER_T + 36, 2);
+    bwrite(PLAYER_T + 72, 2);
+    // The upper lane is out of bounds for the army below, so the comparison stays clean.
+    bwrite(ALLIANCE + 2, 1);
+    bwrite(ALLIANCE + 24, 1);
+    // Both guns: same reach, damage and cooldown.
+    dwwrite(WPN_RANGE + 4 * T.WPN_PORTAL, 736);
+    dwwrite(WPN_RANGE + 4 * WPN_STOCK, 736);
+    wwrite(WPN_DAMAGE + 2 * WPN_STOCK, 20);
+    bwrite(WPN_COOL + WPN_STOCK, 30);
+    // 31 pixels instead of 32: a 3x3 block of tanks then touches the 64-pixel Recall box.
+    dwwrite(UNIT_BOX + 8 * T.UID_TANK, 15 + 15 * 65536);
+    dwwrite(MAX_HP + 4 * UID_PYLON, 200 * 256);
+    dwwrite(MAX_HP + 4 * UID_FORGE, 80 * 256);
+    dwwrite(MAX_HP + 4 * UID_CANNON, 50 * 256);
+    wwrite(MAX_SHIELD + 2 * UID_CANNON, 30);
+    wwrite(MAX_SHIELD + 2 * UID_PYLON, 100);
+    wwrite(MAX_SHIELD + 2 * UID_FORGE, 40);
+
+    for (var r = 0; r < 3; r++) spawnU(UID_REVEALER, P1, 1120 + 224 * r, 720);
+    spawnU(UID_DEPOT, P1, 160, 1800);
+    spawnU(UID_DEPOT, P2, 288, 1800);
+    spawnU(UID_DEPOT, P3, 416, 1800);
+
+    gun   = spawnU(UID_DRAGOON, P1, GUN_X, LOW_Y);
+    stock = spawnU(UID_FENIX, P1, GUN_X, TOP_Y);
+    order(gun, ORD_NOTHING, 0, GUN_X, LOW_Y);
+    order(stock, ORD_NOTHING, 0, GUN_X, TOP_Y);
+
+    top[0] = spawnU(UID_PYLON, P3, HIT_X, TOP_Y);
+    top[1] = spawnU(UID_CANNON, P3, 1248, TOP_Y);
+    for (var h = 0; h < 2; h++) top[h + 2] = spawnU(UID_ZEALOT, P3, HIT_X - 56, TOP_Y - 14 + 28 * h);
+
+    addFoe(UID_PYLON, HIT_X, LOW_Y);
+    addFoe(UID_PYLON, A_X, A_Y);
+    addFoe(UID_PYLON, B_X, B_Y);
+    addFoe(UID_CANNON, 1248, LOW_Y);
+    for (var y = 0; y < 2; y++) addFoe(UID_ZEALOT, HIT_X - 56, LOW_Y - 14 + 28 * y);
+    addFoe(UID_CANNON, 1536, 832);
+    addFoe(UID_CANNON, 1536, 1024);
+    addFoe(UID_FORGE, 1712, 832);
+    forge[0] = foe[foeN - 1];
+    addFoe(UID_FORGE, 1712, 1024);
+    forge[1] = foe[foeN - 1];
+    for (var z = 0; z < 8; z++) addFoe(UID_ZEALOT, 1532 + 26 * (z % 2), 884 + 28 * (z / 2));
+
+    for (var i = 0; i < 9; i++) army[i] = spawnU(T.UID_TANK, P1, 15 + (i % 3) * 31, 15 + (i / 3) * 31);
+    for (var g = 0; g < 6; g++) army[G2 + g] = spawnU(UID_GOLIATH, P1, 112 + (g % 2) * 34, 16 + (g / 2) * 34);
+    for (var k = 0; k < 6; k++) army[G3 + k] = spawnU(T.UID_TANK, P1, 15 + (k % 3) * 31, 112 + (k / 3) * 32);
+    for (var e = 0; e < 6; e++) army[G5 + e] = spawnU(UID_GOLIATH, P1, 270 + (e % 2) * 34, 16 + (e / 2) * 34);
+    for (var m = 0; m < 12; m++) army[G4 + m] = spawnU(UID_MARINE, P1, 188 + (m % 3) * 20, 14 + (m / 3) * 22);
+}
+
+function stepStage() {
+    tick += 1;
+    stepCamera();
+    stepPortals();
+    stepGuns();
+    stepArmy();
+    stepFoes();
+}
+
+function note(n, v) { SetDeaths(P8, SetTo, v, n); }
+
+function observe() {
+    note(200, tick);
+    note(201, errors);
+    note(202, shots);
+    note(203, opened);
+    note(204, recallOrd);
+    note(205, recallXY);
+    note(206, firstT);
+    note(207, wave1);
+    note(208, sieged9T);
+    note(209, siegeShotT);
+    note(210, wave2T);
+    note(211, landed);
+    note(212, drops[0]);
+    note(213, drops[1]);
+    note(214, drops[2]);
+    note(215, sieged);
+    note(216, rifleT);
+    note(217, foes);
+    note(218, foesMax);
+    note(219, topAlive);
+    note(220, topHp);
+    note(221, endT);
+    note(222, closed);
+    var life = 0;
+    if (goneT[0] != 0) life = goneT[0] - openT[0];
+    note(223, life);
+    note(224, restored);
+    note(225, openT[0]);
+    note(226, openT[1]);
+    note(227, openT[2]);
+    note(199, T.isStock());
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (tick < T_FRONT) {
+        hud.printAt(9, "\x03Map corner (0,0): \x04the whole army waits here, far from the front.");
+        hud.printAt(10, "\x04No Arbiter, no transport.");
+    } else {
+        hud.printAt(9, "\x03Top: \x04normal shot (Fenix)   \x03Bottom: \x07each shot opens a Recall portal");
+        if (firstT == 0) {
+            hud.printAt(10, "\x04Same damage & range, separate Pylons.");
+        } else if (opened < 2) {
+            hud.printfAt(10, "\x04Top: 20 damage a shot.   \x07Bottom: {} units dropped, {} tanks sieged", landed, sieged);
+        } else {
+            hud.printfAt(10, "\x07{} portals, {} units dropped   \x04Enemies left: {}", opened, landed, foes);
+        }
+    }
+    setcurpl(cp);
+}

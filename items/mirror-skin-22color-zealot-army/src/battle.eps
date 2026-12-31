@@ -1,0 +1,268 @@
+import tech as T;
+
+const CAM_X = 1024;
+const CAM_Y = 1024;
+const FROM = $L("Location 1");
+const TO = $L("Location 2");
+const VIEW = $L("Location 3");
+const NEXT_UNIT = 0x628438;
+const DEATHS = 0x58A364;
+const COUNTS = 0x582324;
+const MAX_LIFE = 0x662350;
+const HAS_SHIELD = 0x6647B0;
+const WEAPON_HIT = 0x656EB0;
+const REVEALER = 101;
+const LIFE = 1800;
+const ARBITER = 71;
+const REAVER = 83;
+const CARRIER = 72;
+const INTERCEPTOR = 73;
+const SCARAB = 85;
+const ATTACK_MOVE = 14;
+const GUARD = 2;
+const X = [976,960,976,960,976,960, 891,873,891,873,891,873, 807,807,
+           942,935,942, 812, 762,762];
+const Y = [892,925,958,991,1024,1057, 891,925,959,993,1027,1061, 932,1016,
+           911,983,1055, 991, 919,1045];
+const LIMIT_X = [1180,1060,1000,1090,1030,995];
+// Five lanes, three ground ranks, one air wing. One replacement per empty berth.
+const FOES = 20;
+const ENEMY = [0,38,39,38,0, 3,5,0,5,3, 38,39,0,38,0, 8,43,12,43,8];
+const ENEMY_HP = [34,48,108,48,34, 74,88,34,88,74, 48,108,34,48,34, 63,56,175,56,63];
+const FOE_TYPES = [5,3,0,8,12,38,43,39];
+const WEAPONS = [0,7,8,11,15,16,19,20,38,48,40];
+const DAMAGE = [3,5,4,8,4,4,6,6,4,4,7];
+const foe = EUDArray(FOES);
+const generation = EUDArray(FOES);
+var reinforcements = 0;
+var errors = 0;
+var enemies = 0;
+var kills = 0;
+var depots = 0;
+var interceptors = 0;
+var scarabs = 0;
+var outOfBounds = 0;
+
+function box(loc, x, y) { setloc(loc, x - 2, y - 2, x + 2, y + 2); }
+
+function look() {
+    setcurpl(P1);
+    CenterView(VIEW);
+}
+
+function init() {
+    box(VIEW, CAM_X, CAM_Y);
+    setcurpl(P1); SetAllianceStatus(P7, Ally); SetAllianceStatus(P8, Ally);
+    setcurpl(P7); SetAllianceStatus(P1, Ally); SetAllianceStatus(P8, Enemy);
+    setcurpl(P8); SetAllianceStatus(P1, Ally); SetAllianceStatus(P7, Enemy);
+    setcurpl(P1);
+    // Skip order 130 before creation so the Arbiter never starts cloak order 131.
+    bwrite(0x662EA0 + ARBITER, GUARD);
+    bwrite(0x662268 + ARBITER, GUARD);
+    for (var k = 0; k < T.KINDS; k++) {
+        var id = T.UID[k];
+        bwrite(HAS_SHIELD + id, 0);
+        dwwrite(MAX_LIFE + id * 4, LIFE * 256);
+    }
+    for (var w = 0; w < 11; w++) wwrite(WEAPON_HIT + WEAPONS[w] * 2, DAMAGE[w]);
+}
+
+function spawn(id, player, x, y) {
+    box(FROM, x, y);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, id, FROM, player);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    if (wread(u + 0x64) != id || bread(u + 0x4C) != player) return 0;
+    return u;
+}
+
+function face(u, dir) {
+    bwrite(u + 0x21, dir);
+    bwrite(u + 0x23, dir);
+}
+
+function direct(u, order, spot, target) {
+    dwwrite(u + 0x58, spot);
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x4D, order);
+}
+
+function lane(i) { return 896 + (i % 5) * 40; }
+
+function enemyAlive(i) {
+    var f = foe[i];
+    if (T.alive(f) == 0) return 0;
+    if (bread(f + 0x4C) != 7 || bread(f + 0xA5) != generation[i] ||
+        wread(f + 0x64) != ENEMY[i]) return 0;
+    return 1;
+}
+
+function deploy(i, opening) {
+    var x = 1055 + (i / 5) * 78;
+    if (opening == 0) x = 1225 + (i / 5) * 38;
+    if (i >= 15) x = 1181;
+    if (opening == 0 && i >= 15) x = 1295;
+    var y = lane(i);
+    var f = spawn(ENEMY[i], P8, x, y);
+    if (f == 0) {
+        if (opening == 1) errors += 1;
+        return;
+    }
+    foe[i] = f;
+    generation[i] = bread(f + 0xA5);
+    face(f, 192);
+    dwwrite(f + 0x08, ENEMY_HP[i] * 256);
+    direct(f, ATTACK_MOVE, 846 + y * 65536, 0);
+    if (opening == 0) reinforcements += 1;
+}
+
+// Use native hangar actions. The two bytes count docked and launched children.
+function restock(i) {
+    var u = T.unit[i];
+    var id = T.UID[T.KIND[i]];
+    var n = bread(u + 0xC8);
+    if (id == CARRIER) n += bread(u + 0xC9);
+    var cap = 5;
+    if (id == CARRIER) cap = 8;
+    if (n < cap) {
+        box(FROM, wread(u + 0x28), wread(u + 0x2A));
+        ModifyUnitHangarCount(cap - n, 1, id, P7, FROM);
+    }
+}
+
+function openBattle() {
+    box(FROM, 848, 972); CreateUnit(1, REVEALER, FROM, P1);
+    box(FROM, 1200, 972); CreateUnit(1, REVEALER, FROM, P1);
+    CreateUnit(1, REVEALER, VIEW, P7);
+    CreateUnit(1, REVEALER, VIEW, P8);
+    look();
+    for (var i = 0; i < T.SLOTS; i++) {
+        var id = T.UID[T.KIND[i]];
+        var u = spawn(id, P7, X[i], Y[i]);
+        T.unit[i] = u;
+        if (u == 0) { errors += 1; continue; }
+        face(u, 64);
+        dwwrite(u + 0x08, LIFE * 256);
+        dwwrite(u + 0x60, 0);
+        if (id == CARRIER || id == REAVER) restock(i);
+        else direct(u, ATTACK_MOVE, 1096 + Y[i] * 65536, 0);
+    }
+    for (var j = 0; j < FOES; j++) deploy(j, 1);
+}
+
+// Native attack orders for hangar units are 53 and 59. Pick a nearby ground
+// target for each Reaver and let Carrier AI choose again when its mark dies.
+function aim(i, u) {
+    var best = 0;
+    var score = 9999;
+    var x = wread(u + 0x28);
+    var y = wread(u + 0x2A);
+    var order = 59;
+    var end = 15;
+    if (T.KIND[i] == 5) { order = 53; end = FOES; }
+    for (var j = 0; j < end; j++) {
+        var f = foe[j];
+        if (f == 0) continue;
+        var fx = wread(f + 0x28);
+        var fy = wread(f + 0x2A);
+        var d = 0;
+        if (fx > x) d = fx - x; else d = x - fx;
+        if (fy > y) d += fy - y; else d += y - fy;
+        if (d < score) { best = f; score = d; }
+    }
+    if (best != 0) direct(u, order, dwread(best + 0x28), best);
+}
+
+// A narrow buffer inside the shot leaves time for flying units to turn.
+// A hard boundary catches knock-on displacement from crowded spawn lanes.
+function contain(u, id, owner, home, y) {
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    if (uy < 860 || uy > 1085 || ux < 730 || ux > 1315) {
+        box(FROM, ux, uy);
+        box(TO, home, y);
+        MoveUnit(1, id, owner, FROM, TO);
+        outOfBounds += 1;
+        return 1;
+    }
+    if (uy < 873 || uy > 1072 || ux < 746 || ux > 1302) {
+        direct(u, 6, home + y * 65536, 0);
+        return 1;
+    }
+    return 0;
+}
+
+function tickBattle(t) {
+    var wave = 0;
+    if (t != 0 && t % 18 == 0) wave = 1;
+    enemies = 0;
+    for (var j = 0; j < FOES; j++) {
+        if (enemyAlive(j) == 0) {
+            foe[j] = 0;
+            if (wave == 1) deploy(j, 0);
+        }
+        var f = foe[j];
+        if (f == 0) continue;
+        enemies += 1;
+        if (contain(f, ENEMY[j], P8, 1140, lane(j)) == 1) continue;
+        if (t % 8 == 0 && bread(f + 0x4D) <= 3)
+            direct(f, ATTACK_MOVE, 862 + lane(j) * 65536, 0);
+    }
+    for (var i = 0; i < T.SLOTS; i++) {
+        if (T.valid(i) == 0) continue;
+        var u = T.unit[i];
+        var k = T.KIND[i];
+        var id = T.UID[k];
+        if (id == ARBITER && bread(u + 0xA6) == 131) bwrite(u + 0xA6, 23);
+        if ((id == CARRIER || id == REAVER) && wave == 1) restock(i);
+        if (T.kept[i] == 1) continue;
+        if (contain(u, id, P7, X[i], Y[i]) == 1) continue;
+        var o = bread(u + 0x4D);
+        if (wread(u + 0x28) > LIMIT_X[k]) {
+            if (o != 6) direct(u, 6, X[i] + Y[i] * 65536, 0);
+        } else if (id == CARRIER || id == REAVER) {
+            if (t % 6 == 0 && (o == 50 || o == 58 || o <= 3)) aim(i, u);
+        } else if (t % 8 == 0 && o <= 3) {
+            direct(u, ATTACK_MOVE, 1096 + Y[i] * 65536, 0);
+        }
+    }
+}
+
+function count(id, p) { return dwread(COUNTS + id * 48 + p * 4); }
+
+function census() {
+    kills = 0;
+    for (var k = 0; k < 8; k++) kills += dwread(DEATHS + FOE_TYPES[k] * 48 + 7 * 4);
+    interceptors = count(INTERCEPTOR, 6);
+    scarabs = count(SCARAB, 6);
+    // There should be no depots anywhere, including any slot outside the arena.
+    depots = 0;
+    for (var p = 0; p < 12; p++) depots += count(109, p);
+}
+
+function remaining() {
+    var n = 0;
+    foreach (ptr, epd : EUDLoopPlayerUnit(P7)) {
+        if (wread(ptr + 0x64) != REVEALER && T.alive(ptr) == 1) n += 1;
+    }
+    return n;
+}
+
+function detonate() {
+    // Six air bursts above the melee line. These neutral effects die in the
+    // same trigger pass and cannot score as enemy kills or take a combat turn.
+    for (var i = 0; i < 6; i++) {
+        if (T.valid(i) == 1) {
+            var u = T.unit[i];
+            box(FROM, wread(u + 0x28), wread(u + 0x2A));
+            CreateUnit(1, 60, FROM, P12);
+        }
+    }
+    KillUnit(60, P12);
+    KillUnit(INTERCEPTOR, P7);
+    KillUnit(SCARAB, P7);
+    for (var k = 0; k < T.KINDS; k++) KillUnit(T.UID[k], P7);
+}

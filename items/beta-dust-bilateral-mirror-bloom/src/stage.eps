@@ -1,0 +1,1029 @@
+// Two-act showcase for hidden beta landing/liftoff dust overlays on airships (Twilight terrain):
+//   [J] Act 1 (Stock Barracks vs 9-Slot Bilateral Mirror Constellations):
+//       Left:  Stock Terran Barracks lifts off and lands on flat Twilight ground under untouched
+//              stock dust tables -> brief grey puffs fade completely into empty dark ground.
+//       Right: Airborne Science Vessel fires two separated zero-overlap 1-tick mirror bursts:
+//              Center (.lou, slots 0..4): 5 crisp mirrored sprites (Cyan Turrets, Green Flags,
+//              Silver Psi Core), then flies 168px right and fires Right (.lod, slots 5..8):
+//              5 crisp mirrored sprites (Crimson Flags, Gold Arches) — all 9 slots (0x1FF) used
+//              with zero overlap and zero added units, then Vessel retreats cleanly above both!
+//   [K] Act 2 (Valkyrie Curved Flight Mirror Corridor + Ground Squad Passage):
+//       Valkyrie flies a smooth 4-waypoint arc pulsing dropship.lou (17-direction wing offsets)
+//       to stamp 4 bright jewel-colored mirrored twin gates (Cyan Turret, Amber Chrysalis,
+//       Crimson ComSat, Neon Green Flag), then 5 Vultures charge cleanly through all 4 gates
+//       with zero blockage.
+//   [L] Stock Reset & Zero-Leak Cleanup:
+//       Reclaims all standalone bloom sprites cleanly, removes actors, restores all modified
+//       tables to exact stock, and verifies zero leaks.
+import tech as T;
+
+const WORK = $L("Location 1");
+const DEST = $L("Location 2");
+
+// Camera and HUD-safe stage bounds (video_y 42..380 -> world_y in [885, 1055])
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Act 1 positions (Barracks aligned to 4x3 tile grid: 832 % 32 == 0, 976 % 32 == 16)
+//   Center .lou cluster (1044, 976) and Right .lod cluster (1212, 976) are 168px apart (ZERO overlap!)
+//   Vessel retreats clear ABOVE both clusters at (1128, 896) so all 10 mirrored sprites shine unobstructed.
+const A1_BARRACKS_X = 832;
+const A1_BARRACKS_Y = 976;
+const A1_VESSEL_X1  = 1044;
+const A1_VESSEL_Y1  = 976;
+const A1_VESSEL_X2  = 1212;
+const A1_VESSEL_Y2  = 976;
+const A1_VESSEL_PKX = 1128;
+const A1_VESSEL_PKY = 896;
+
+// Act 2 Valkyrie curved 4-gate corridor waypoints + clear top-right park point
+const A2_WP_CNT = 4;
+const A2_WP_X   = [ 860,  964, 1068, 1172];
+const A2_WP_Y   = [ 996,  954,  954,  996];
+const A2_START_X = 816;
+const A2_START_Y = 1006;
+const A2_PARK_X  = 1268;
+const A2_PARK_Y  = 904;
+
+// Act 2 Ground squad (5 Vultures in 5 parallel lanes, >=34px apart) charge straight through all 4 gates
+const A2_SQ_CNT = 5;
+const A2_SQ_UID = [2, 2, 2, 2, 2];
+const A2_SQ_SX  = [796, 772, 804, 772, 796];
+const A2_SQ_SY  = [942, 966, 990, 1014, 1038];
+const A2_END_Y  = [938, 964, 990, 1016, 1042];
+
+// Unit & Order IDs
+const UID_MARINE   = 0;
+const UID_VULTURE  = 2;
+const UID_VESSEL   = 9;
+const UID_VALKYRIE = 58;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_BARRACKS = 111;
+const UID_NEXUS    = 154;
+const UID_PYLON    = 156;
+
+const ORD_MOVE    = 6;
+const ORD_NOTHING = 23;
+const ORD_LAND    = 71;
+const ORD_LIFTOFF = 72;
+const INVINCIBLE  = 0x04000000;
+
+// Standard memory addresses
+const UNIT_START_DIR = 0x6605F0;
+const UNIT_CNT       = 0x6283F0;
+const DYING_TAIL     = 0x62842C;
+const NEXT_UNIT      = 0x628438;
+const SPR_POOL_BASE  = 0x629D98;
+const SPR_POOL_END   = 0x629D98 + 2500 * 36;
+const SPR_FREE_HEAD  = 0x63FE30;
+const ALLIES         = 0x58D634;
+const KEYS           = 0x596A18;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Watched sprite pool slots captured from initial free list at map boot (FIFO allocation)
+const WATCH_MAX = 256;
+const poolWatch = EUDArray(WATCH_MAX);
+const snapSid   = EUDArray(WATCH_MAX);
+const isBloomW  = EUDArray(WATCH_MAX);
+var watchCount  = 0;
+
+// Active bloom sprites tracked for exact counting and clean GC reclamation
+const BLOOM_MAX   = 96;
+const bloomPtrs   = EUDArray(BLOOM_MAX);
+const bloomWIdx   = EUDArray(BLOOM_MAX);
+const gcClearPtrs = EUDArray(BLOOM_MAX);
+var bloomActive   = 0;
+var gcClearCnt    = 0;
+
+// Pending pulse state (armed in stepStage, finalized at start of next tick after engine order step)
+//   0 = none
+//   1 = Act 1 Cluster 1 (.lou, 5 sprites on slots 323..327)
+//   2 = Act 1 Cluster 2 (.lod, 5 sprites on slots 328..331)
+//   5 = Act 2 Valkyrie Gate (.lou, 2 twin sprites on slots 323/325)
+var pulsePending     = 0;
+var pulseUnit        = 0;
+var pulseSavedFlags  = 0;
+var pulseSavedSpeed  = 0;
+var pulseUnitCntPre  = 0;
+var postRestoreStage = 0;   // 2 = run Order 150 elevation restore after shadow restore
+var postRestoreUnit  = 0;
+var postRestoreFlags = 0;
+var postRestoreSpeed = 0;
+
+// Actors
+var barracks         = 0;
+var vessel           = 0;
+var vesselSavedFlags = 0;
+var vesselSavedSpeed = 0;
+var valkyrie         = 0;
+var valkSavedFlags   = 0;
+var valkSavedSpeed   = 0;
+const squad    = EUDArray(A2_SQ_CNT);
+const squadWP  = EUDArray(A2_SQ_CNT);
+const squadFin = EUDArray(A2_SQ_CNT);
+
+// Global stage state
+var tick          = 0;
+var scene         = 0;      // 1 = Act 1, 2 = Act 2, 3 = [L] Reset
+var ready         = 0;
+var age           = 0;
+var request       = 0;
+var pendingAction = 0;      // 1 = build Act 1, 2 = build Act 2, 3 = finalize Reset
+var gcWait        = 0;
+var baseUnits     = 0;
+
+// Act 1 state machine
+var act1Phase = 0;
+var phaseAge  = 0;
+var landAge   = 0;
+
+// Act 2 state machine
+var act2Phase   = 0;
+var valkWP      = 0;
+var valkPause   = 0;
+var valkSettle  = 0;
+var squadActive = 0;
+
+// Telemetry exported via P8 Deaths 200..227
+var barracksLanded = 0;
+var bloomLouCount  = 0;
+var bloomSlotMask  = 0;
+var bloomLodCount  = 0;
+var bloomUnitDelta = 0;
+var vesselAlive    = 0;
+var act1Done       = 0;
+var a2Gates        = 0;
+var a2GateSprites  = 0;
+var valkAlive      = 0;
+var squadPassed    = 0;
+var act2Done       = 0;
+var gcFreed        = 0;
+var unitDelta      = 0;
+var dyingTail      = 0;
+var cleanupOk      = 0;
+var contamErr      = 0;
+var errors         = 0;
+
+function aimCamera() {
+    setloc(WORK, CAM_X - 16, CAM_Y - 16, CAM_X + 16, CAM_Y + 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function diffAbs(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function makeRaw(uid, owner, x, y) {
+    setloc(WORK, x - 4, y - 4, x + 4, y + 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnAirship(uid, owner, x, y, dir32) {
+    var origDir = bread(UNIT_START_DIR + uid);
+    bwrite(UNIT_START_DIR + uid, dir32);
+    T.beginSafeAirSpawn(uid);
+    var u = makeRaw(uid, owner, x, y);
+    T.endSafeAirSpawn(uid);
+    bwrite(UNIT_START_DIR + uid, origDir);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    var dir256 = (dir32 * 8) & 0xFF;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    return u;
+}
+
+// Issues native Move order (do NOT pre-write moveDest +0x10/+0x12 or engine setMoveTarget skips!)
+function issueMove(u, tx, ty) {
+    if (!alive(u)) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+function freezeUnit(u) {
+    if (!alive(u)) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xBC);
+    wwrite(u + 0x10, ux);
+    wwrite(u + 0x12, uy);
+    wwrite(u + 0x18, ux);
+    wwrite(u + 0x1A, uy);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    wwrite(u + 0x58, ux);
+    wwrite(u + 0x5A, uy);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+// ---------- Sprite Pool Watch & Pylon GC ----------
+
+function initSpriteWatch() {
+    watchCount = 0;
+    var cur = dwread(SPR_FREE_HEAD);
+    for (var i = 0; i < WATCH_MAX; i++) {
+        if (cur < SPR_POOL_BASE || cur >= SPR_POOL_END) break;
+        poolWatch[i] = cur;
+        snapSid[i]   = wread(cur + 8);
+        isBloomW[i]  = 0;
+        watchCount  += 1;
+        var nxt = dwread(cur + 4);
+        if (nxt == cur) break;
+        cur = nxt;
+    }
+    if (watchCount < 128) {
+        watchCount = 0;
+        for (var k = 0; k < 2500; k++) {
+            if (watchCount >= WATCH_MAX) break;
+            var sp = SPR_POOL_BASE + (2499 - k) * 36;
+            if (wread(sp + 8) == 0) {
+                poolWatch[watchCount] = sp;
+                snapSid[watchCount]   = 0;
+                isBloomW[watchCount]  = 0;
+                watchCount += 1;
+            }
+        }
+    }
+}
+
+function snapshotPool() {
+    for (var i = 0; i < watchCount; i++) {
+        var s = poolWatch[i];
+        snapSid[i] = wread(s + 8);
+    }
+}
+
+// Collects standalone dust sprites (323..331) newly allocated during the pulse tick.
+function collectNewBlooms(recordMask) {
+    var added = 0;
+    for (var i = 0; i < watchCount; i++) {
+        if (isBloomW[i] != 0) continue;
+        var s = poolWatch[i];
+        var sid = wread(s + 8);
+        if (sid >= 323 && sid <= 331 && snapSid[i] != sid) {
+            isBloomW[i] = 1;
+            if (bloomActive < BLOOM_MAX) {
+                bloomPtrs[bloomActive] = s;
+                bloomWIdx[bloomActive] = i;
+                bloomActive += 1;
+            }
+            added += 1;
+            if (recordMask != 0) {
+                var bit = 1 << (sid - 323);
+                bloomSlotMask |= bit;
+            }
+        }
+    }
+    return added;
+}
+
+// Reclaims up to 10 tracked bloom sprites per tick using off-screen Pylon auxiliary sprite links.
+function runBloomGCStep() {
+    if (bloomActive == 0) return 0;
+    var batch = bloomActive;
+    if (batch > 10) batch = 10;
+    var removed = 0;
+    for (var k = 0; k < batch; k++) {
+        var idx = bloomActive - 1;
+        var sp  = bloomPtrs[idx];
+        var wi  = bloomWIdx[idx];
+        bloomActive -= 1;
+        if (wi < watchCount) isBloomW[wi] = 0;
+        if (sp >= SPR_POOL_BASE && sp < SPR_POOL_END) {
+            var gx = 128 + (k % 5) * 64;
+            var gy = 352 + (k / 5) * 64;
+            var py = makeRaw(UID_PYLON, P1, gx, gy);
+            if (py != 0) {
+                dwwrite(py + 0xD0, sp);
+                if (gcClearCnt < BLOOM_MAX) {
+                    gcClearPtrs[gcClearCnt] = sp;
+                    gcClearCnt += 1;
+                }
+                removed += 1;
+                gcFreed += 1;
+            } else {
+                errors += 1;
+            }
+        }
+    }
+    RemoveUnit(UID_PYLON, P1);
+    return removed;
+}
+
+// Clears residual sprite_id on already-freed GC slots so future reuses cleanly transition 0 -> 323..331.
+function flushFreedSpriteIds() {
+    for (var i = 0; i < gcClearCnt; i++) {
+        var sp = gcClearPtrs[i];
+        if (sp >= SPR_POOL_BASE && sp < SPR_POOL_END) {
+            wwrite(sp + 8, 0);
+        }
+    }
+    gcClearCnt = 0;
+}
+
+// ---------- Synchronized Input ----------
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var key = 0; key < 3; key++) {
+            if (bread(KEYS + 0x4A + key) != 0) {
+                if (!keyDown[key]) sendRequest(key + 1);
+                keyDown[key] = 1;
+            } else {
+                keyDown[key] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+// ---------- Actor Cleanup ----------
+
+function clearStageUnits() {
+    RemoveUnit(UID_BARRACKS, P1);
+    RemoveUnit(UID_VESSEL,   P1);
+    RemoveUnit(UID_VALKYRIE, P1);
+    RemoveUnit(UID_MARINE,   P1);
+    RemoveUnit(UID_VULTURE,  P1);
+    RemoveUnit(UID_PYLON,    P1);
+    barracks = 0;
+    vessel   = 0;
+    valkyrie = 0;
+    for (var i = 0; i < A2_SQ_CNT; i++) {
+        squad[i]    = 0;
+        squadWP[i]  = 0;
+        squadFin[i] = 0;
+    }
+    pulsePending     = 0;
+    postRestoreStage = 0;
+}
+
+// ---------- Pulse Finalizer (runs at very start of next tick after engine order execution) ----------
+
+function processPendingPulse() {
+    if (pulsePending != 0) {
+        var mode = pulsePending;
+        var u    = pulseUnit;
+        var sflg = pulseSavedFlags;
+        var sspd = pulseSavedSpeed;
+        var uPre = pulseUnitCntPre;
+
+        // Guard: if periodic engine orderTimer rebalance delayed Order 74 (.lod) by 1 tick,
+        // keep preset armed and wait 1 tick so Order 74 executes cleanly without being cancelled!
+        if (mode == 2 && alive(u)) {
+            if (bread(u + 0x4D) == 74 && bread(u + 0x4E) == 2) {
+                bwrite(u + 0x85, 0);
+                return;
+            }
+        }
+
+        pulsePending = 0;
+
+        // Immediately restore all tables to stock after the pulse executed!
+        T.restoreStock();
+
+        // Check zero unit creation during the dust pulse
+        var uNow = dwread(UNIT_CNT);
+        if (uNow > uPre) bloomUnitDelta += (uNow - uPre);
+
+        if (mode == 1) {
+            // Act 1 Cluster 1 (.lou, 5 sprites on slots 323..327) finished -> restore shadow & elevation
+            bloomLouCount += collectNewBlooms(1);
+            if (alive(u)) {
+                dwwrite(u + 0xDC, sflg);
+                T.armShadowRestoreOnly(u);
+                postRestoreStage = 2;
+                postRestoreUnit  = u;
+                postRestoreFlags = sflg;
+                postRestoreSpeed = sspd;
+            }
+            return;
+        }
+        if (mode == 2) {
+            // Act 1 Cluster 2 (.lod, 5 sprites on slots 328..331) finished -> restore elevation & topSpeed
+            bloomLodCount += collectNewBlooms(1);
+            if (alive(u)) {
+                T.restoreAirshipState(u, sflg, sspd);
+            }
+            return;
+        }
+        if (mode == 5) {
+            // Act 2 Valkyrie Gate (.lou, 2 twin sprites) finished -> schedule shadow & elevation restore
+            a2GateSprites += collectNewBlooms(0);
+            a2Gates += 1;
+            if (alive(u)) {
+                dwwrite(u + 0xDC, sflg);
+                T.armShadowRestoreOnly(u);
+                postRestoreStage = 2;
+                postRestoreUnit  = u;
+                postRestoreFlags = sflg;
+                postRestoreSpeed = sspd;
+            }
+            return;
+        }
+    }
+
+    if (postRestoreStage == 2) {
+        if (alive(postRestoreUnit) && bread(postRestoreUnit + 0x4D) == 74 && bread(postRestoreUnit + 0x4E) == 3) {
+            bwrite(postRestoreUnit + 0x85, 0);
+            return;
+        }
+        postRestoreStage = 0;
+        if (alive(postRestoreUnit)) {
+            T.restoreAirshipState(postRestoreUnit, postRestoreFlags, postRestoreSpeed);
+        }
+    }
+}
+
+// ---------- Act 1: Stock Barracks vs Separated Zero-Overlap 9-Slot Mirror Constellations ----------
+
+function buildAct1() {
+    pendingAction = 0;
+    T.restoreStock();
+    clearStageUnits();
+
+    // Left: Stock Terran Barracks — lifts off once, lands under stock tables, then stays cleanly on bare ground
+    barracks = makeRaw(UID_BARRACKS, P1, A1_BARRACKS_X, A1_BARRACKS_Y);
+    if (alive(barracks)) {
+        bwrite(barracks + 0x4E, 0);
+        bwrite(barracks + 0x85, 0);
+        bwrite(barracks + 0x4D, ORD_LIFTOFF);
+    }
+
+    // Center-right: Airborne Science Vessel ready at Cluster 1 (.lou) position
+    vessel = spawnAirship(UID_VESSEL, P1, A1_VESSEL_X1, A1_VESSEL_Y1, 16);
+    if (alive(vessel)) {
+        vesselSavedFlags = dwread(vessel + 0xDC);
+        vesselSavedSpeed = dwread(vessel + 0x34);
+        freezeUnit(vessel);
+    }
+
+    act1Phase = 1;
+    phaseAge  = 0;
+    landAge   = 0;
+
+    if (alive(barracks) && alive(vessel)) {
+        ready = 1;
+        vesselAlive = 1;
+    } else {
+        ready = 0;
+        errors += 1;
+    }
+}
+
+function tickAct1() {
+    if (act1Phase == 0) return;
+    phaseAge += 1;
+    vesselAlive = alive(vessel);
+
+    // Phase 1: Wait until Left Barracks finishes liftoff into the air (hovering contrast)
+    if (act1Phase == 1) {
+        if (alive(vessel)) freezeUnit(vessel);
+        var bGrounded = 1;
+        if (alive(barracks)) {
+            if ((dwread(barracks + 0xDC) & 0x02) == 0 && bread(barracks + 0x4D) != ORD_LIFTOFF) {
+                bGrounded = 0;
+            }
+        }
+        if ((bGrounded == 0 && phaseAge >= 20) || phaseAge >= 36) {
+            act1Phase = 2;
+            phaseAge  = 0;
+        }
+        return;
+    }
+
+    // Phase 2: Hold hovering side-by-side 6f, then command Left Barracks to land under exact stock tables
+    if (act1Phase == 2) {
+        if (alive(vessel)) freezeUnit(vessel);
+        if (phaseAge == 6) {
+            if (!T.isStockRestored()) contamErr += 1;
+            if (alive(barracks)) {
+                wwrite(barracks + 0x58, A1_BARRACKS_X);
+                wwrite(barracks + 0x5A, A1_BARRACKS_Y);
+                dwwrite(barracks + 0x5C, 0);
+                bwrite(barracks + 0x4E, 0);
+                bwrite(barracks + 0x85, 0);
+                bwrite(barracks + 0x4D, ORD_LAND);
+            }
+            act1Phase = 3;
+            phaseAge  = 0;
+        }
+        return;
+    }
+
+    // Phase 3: Wait for Left Barracks to touch down (stock grey puffs!), then fire Cluster 1 (.lou, 5 sprites)
+    if (act1Phase == 3) {
+        if (alive(vessel)) freezeUnit(vessel);
+        if (barracksLanded == 0 && alive(barracks)) {
+            if ((dwread(barracks + 0xDC) & 0x02) != 0) {
+                if (!T.isStockRestored()) contamErr += 1;
+                barracksLanded = 1;
+                landAge = 0;
+            }
+        }
+        if (barracksLanded == 1) {
+            landAge += 1;
+            if (landAge == 2) {
+                if (alive(vessel)) {
+                    snapshotPool();
+                    pulseUnitCntPre = dwread(UNIT_CNT);
+                    T.applyPresetLou();
+                    T.armLandLouPulse(vessel, UID_VESSEL);
+                    pulsePending    = 1;
+                    pulseUnit       = vessel;
+                    pulseSavedFlags = vesselSavedFlags;
+                    pulseSavedSpeed = vesselSavedSpeed;
+                }
+                act1Phase = 4;
+                phaseAge  = 0;
+            }
+        } else if (phaseAge >= 44) {
+            barracksLanded = 1;
+            landAge = 1;
+        }
+        return;
+    }
+
+    // Phase 4: Wait until shadow/elevation restore completes + brief pause, then glide 168px right to Cluster 2
+    if (act1Phase == 4) {
+        if (pulsePending == 0 && postRestoreStage == 0 && phaseAge >= 14 && alive(vessel)) {
+            issueMove(vessel, A1_VESSEL_X2, A1_VESSEL_Y2);
+            act1Phase = 5;
+            phaseAge  = 0;
+        }
+        return;
+    }
+
+    // Phase 5: Arrive at Cluster 2 (1212, 976), dead-stop settle 2f so .lod lands cleanly 168px from Cluster 1
+    if (act1Phase == 5) {
+        var arrived = 0;
+        if (alive(vessel)) {
+            var dx = diffAbs(wread(vessel + 0x28), A1_VESSEL_X2);
+            var dy = diffAbs(wread(vessel + 0x2A), A1_VESSEL_Y2);
+            if (dx <= 8 && dy <= 8) arrived = 1;
+        }
+        if (arrived || phaseAge >= 38) {
+            if (alive(vessel)) freezeUnit(vessel);
+            act1Phase = 55;
+            phaseAge  = 0;
+        }
+        return;
+    }
+
+    // Phase 55: 2-tick settle then fire Cluster 2 (.lod, 5 sprites on slots 328..331)
+    if (act1Phase == 55) {
+        if (alive(vessel)) freezeUnit(vessel);
+        if (phaseAge >= 2) {
+            if (alive(vessel)) {
+                snapshotPool();
+                pulseUnitCntPre = dwread(UNIT_CNT);
+                T.applyPresetLod();
+                T.armLiftLodPulse(vessel);
+                pulsePending    = 2;
+                pulseUnit       = vessel;
+                pulseSavedFlags = vesselSavedFlags;
+                pulseSavedSpeed = vesselSavedSpeed;
+            }
+            act1Phase = 6;
+            phaseAge  = 0;
+        }
+        return;
+    }
+
+    // Phase 6: Immediately retreat Science Vessel UP & CLEAR to (1128, 896) so both constellations stand 100% unobstructed
+    if (act1Phase == 6) {
+        if (pulsePending == 0 && phaseAge == 3 && alive(vessel)) {
+            issueMove(vessel, A1_VESSEL_PKX, A1_VESSEL_PKY);
+        }
+        var parked = 0;
+        if (pulsePending == 0 && phaseAge >= 8 && alive(vessel)) {
+            var pdx = diffAbs(wread(vessel + 0x28), A1_VESSEL_PKX);
+            var pdy = diffAbs(wread(vessel + 0x2A), A1_VESSEL_PKY);
+            if (pdx <= 12 && pdy <= 12) parked = 1;
+        }
+        if (parked || phaseAge >= 28) {
+            if (alive(vessel)) freezeUnit(vessel);
+            act1Done  = 1;
+            act1Phase = 7;
+            phaseAge  = 0;
+        }
+        return;
+    }
+}
+
+// ---------- Act 2: Valkyrie Curved Mirror Corridor + Ground Squad Passage ----------
+
+function buildAct2() {
+    pendingAction = 0;
+    T.restoreStock();
+    clearStageUnits();
+
+    // Spawn Valkyrie at left of curved arc facing NE (dir32 = 4)
+    valkyrie = spawnAirship(UID_VALKYRIE, P1, A2_START_X, A2_START_Y, 4);
+    if (alive(valkyrie)) {
+        valkSavedFlags = dwread(valkyrie + 0xDC);
+        valkSavedSpeed = dwread(valkyrie + 0x34);
+        issueMove(valkyrie, A2_WP_X[0], A2_WP_Y[0]);
+    }
+
+    // Spawn ground squad (5 Vultures well-spaced at corridor entrance)
+    var sqOk = 1;
+    for (var i = 0; i < A2_SQ_CNT; i++) {
+        var u = makeRaw(A2_SQ_UID[i], P1, A2_SQ_SX[i], A2_SQ_SY[i]);
+        squad[i]    = u;
+        squadWP[i]  = 0;
+        squadFin[i] = 0;
+        if (alive(u)) {
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, ORD_NOTHING);
+        } else {
+            sqOk = 0;
+            errors += 1;
+        }
+    }
+
+    act2Phase   = 1;
+    phaseAge    = 0;
+    valkWP      = 0;
+    valkPause   = 0;
+    valkSettle  = 0;
+    squadActive = 0;
+
+    if (alive(valkyrie) && sqOk == 1) {
+        ready     = 1;
+        valkAlive = 1;
+    } else {
+        ready = 0;
+        errors += 1;
+    }
+}
+
+function stepSquadMarch() {
+    if (squadActive == 0) return;
+    var passed = 0;
+    for (var i = 0; i < A2_SQ_CNT; i++) {
+        var u = squad[i];
+        if (!alive(u)) continue;
+        if (squadFin[i] == 1) {
+            passed += 1;
+            continue;
+        }
+        var ux = wread(u + 0x28);
+        if (ux >= 1185) {
+            squadFin[i] = 1;
+            passed += 1;
+        } else if (bread(u + 0x4D) != ORD_MOVE) {
+            var uy = wread(u + 0x2A);
+            setloc(WORK, ux - 12, uy - 12, ux + 12, uy + 12);
+            setloc(DEST, 1264, A2_END_Y[i] - 8, 1284, A2_END_Y[i] + 8);
+            Order(UID_VULTURE, P1, WORK, Move, DEST);
+        }
+    }
+    squadPassed = passed;
+}
+
+function tickAct2() {
+    if (act2Phase == 0) return;
+    phaseAge += 1;
+    valkAlive = alive(valkyrie);
+
+    stepSquadMarch();
+
+    // Phase 1: Valkyrie flies the 4-waypoint curve, pulsing dropship.lou at each waypoint
+    if (act2Phase == 1) {
+        if (valkPause > 0) {
+            if (pulsePending == 0 && postRestoreStage == 0) {
+                valkPause -= 1;
+                if (valkPause == 0 && alive(valkyrie)) {
+                    if (valkWP < A2_WP_CNT) {
+                        issueMove(valkyrie, A2_WP_X[valkWP], A2_WP_Y[valkWP]);
+                    } else {
+                        issueMove(valkyrie, A2_PARK_X, A2_PARK_Y);
+                        act2Phase = 2;
+                        phaseAge  = 0;
+                    }
+                }
+            }
+            return;
+        }
+
+        if (valkSettle > 0) {
+            if (alive(valkyrie)) freezeUnit(valkyrie);
+            valkSettle -= 1;
+            if (valkSettle == 0 && alive(valkyrie)) {
+                snapshotPool();
+                pulseUnitCntPre = dwread(UNIT_CNT);
+                T.applyGatePreset(valkWP);
+                T.armLandLouPulse(valkyrie, UID_VALKYRIE);
+                pulsePending    = 5;
+                pulseUnit       = valkyrie;
+                pulseSavedFlags = valkSavedFlags;
+                pulseSavedSpeed = valkSavedSpeed;
+
+                valkWP   += 1;
+                valkPause = 1;
+                phaseAge  = 0;
+            }
+            return;
+        }
+
+        if (valkWP < A2_WP_CNT && alive(valkyrie)) {
+            var vx = wread(valkyrie + 0x28);
+            var vy = wread(valkyrie + 0x2A);
+            var tx = A2_WP_X[valkWP];
+            var ty = A2_WP_Y[valkWP];
+            if ((diffAbs(vx, tx) <= 16 && diffAbs(vy, ty) <= 16) || phaseAge >= 32) {
+                freezeUnit(valkyrie);
+                valkSettle = 2;
+            }
+        }
+        return;
+    }
+
+    // Phase 2: Valkyrie parks clear while 5 Vultures charge in 5 parallel lanes through all 4 bright mirror gates
+    if (act2Phase == 2) {
+        if (squadActive == 0) {
+            squadActive = 1;
+            for (var i = 0; i < A2_SQ_CNT; i++) {
+                var su = squad[i];
+                if (alive(su)) {
+                    var sx = wread(su + 0x28);
+                    var sy = wread(su + 0x2A);
+                    setloc(WORK, sx - 12, sy - 12, sx + 12, sy + 12);
+                    setloc(DEST, 1264, A2_END_Y[i] - 8, 1284, A2_END_Y[i] + 8);
+                    Order(UID_VULTURE, P1, WORK, Move, DEST);
+                }
+            }
+        }
+        if (squadPassed >= A2_SQ_CNT || phaseAge >= 120) {
+            act2Done  = 1;
+            act2Phase = 3;
+            phaseAge  = 0;
+        }
+        return;
+    }
+}
+
+// ---------- Scene Transitions ----------
+
+function startAct1() {
+    scene          = 1;
+    ready          = 0;
+    age            = 0;
+    barracksLanded = 0;
+    bloomLouCount  = 0;
+    bloomSlotMask  = 0;
+    bloomLodCount  = 0;
+    bloomUnitDelta = 0;
+    vesselAlive    = 0;
+    act1Done       = 0;
+    cleanupOk      = 0;
+    act1Phase      = 0;
+    act2Phase      = 0;
+    clearStageUnits();
+    T.restoreStock();
+    pendingAction  = 1;
+    gcWait         = 0;
+    aimCamera();
+}
+
+function startAct2() {
+    scene         = 2;
+    ready         = 0;
+    age           = 0;
+    a2Gates       = 0;
+    a2GateSprites = 0;
+    valkAlive     = 0;
+    squadPassed   = 0;
+    act2Done      = 0;
+    cleanupOk     = 0;
+    act1Phase     = 0;
+    act2Phase     = 0;
+    clearStageUnits();
+    T.restoreStock();
+    pendingAction = 2;
+    gcWait        = 0;
+    aimCamera();
+}
+
+function startReset() {
+    scene         = 3;
+    ready         = 0;
+    age           = 0;
+    cleanupOk     = 0;
+    act1Phase     = 0;
+    act2Phase     = 0;
+    clearStageUnits();
+    T.restoreStock();
+    pendingAction = 3;
+    gcWait        = 0;
+    aimCamera();
+}
+
+function updatePoolMetrics() {
+    var uNow = dwread(UNIT_CNT);
+    if (uNow >= baseUnits) unitDelta = uNow - baseUnits;
+    else unitDelta = 0;
+    dyingTail = dwread(DYING_TAIL);
+}
+
+function tickReset() {
+    updatePoolMetrics();
+    if (age >= 5 && T.isStockRestored() && bloomActive == 0 && unitDelta == 0 && dyingTail == 0) {
+        cleanupOk = 1;
+        ready     = 1;
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    // Finalize any 1-tick pulse armed on the previous frame (immediately restores stock tables!)
+    processPendingPulse();
+
+    if (tick == 6) {
+        startAct1();
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) { startAct1(); return; }
+        if (r == 2) { startAct2(); return; }
+        if (r == 3) { startReset(); return; }
+    }
+
+    // Drain any previous scene's standalone bloom sprites via Pylon GC before building the next scene
+    if (pendingAction != 0) {
+        if (bloomActive > 0) {
+            runBloomGCStep();
+            gcWait = 3;
+            updatePoolMetrics();
+            return;
+        }
+        if (gcWait > 0) {
+            gcWait -= 1;
+            if (gcWait == 0) flushFreedSpriteIds();
+            updatePoolMetrics();
+            return;
+        }
+        if (pendingAction == 1) {
+            buildAct1();
+            updatePoolMetrics();
+            return;
+        }
+        if (pendingAction == 2) {
+            buildAct2();
+            updatePoolMetrics();
+            return;
+        }
+        if (pendingAction == 3) {
+            pendingAction = 0;
+            updatePoolMetrics();
+            return;
+        }
+    }
+
+    age += 1;
+    if (scene == 1) tickAct1();
+    else if (scene == 2) tickAct2();
+    else if (scene == 3) tickReset();
+    updatePoolMetrics();
+}
+
+function postTick() {
+    updatePoolMetrics();
+}
+
+function initStage() {
+    T.init();
+    // Capture untouched sprite free list BEFORE spawning revealers and anchors!
+    initSpriteWatch();
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+
+    // Off-screen map revealers covering full stage without interfering with placement
+    makeRaw(UID_REVEALER, P1, 704, 960);
+    makeRaw(UID_REVEALER, P1, 1344, 960);
+    makeRaw(UID_REVEALER, P1, 1024, 704);
+
+    // Off-screen invincible anchors (non-Pylon so GC RemoveUnit(Pylon) never touches them)
+    const b1 = makeRaw(UID_DEPOT, P1, 160, 160);
+    if (b1 != 0) dwwrite(b1 + 0xDC, dwread(b1 + 0xDC) | INVINCIBLE);
+    const b2 = makeRaw(UID_NEXUS, P2, 320, 160);
+    if (b2 != 0) dwwrite(b2 + 0xDC, dwread(b2 + 0xDC) | INVINCIBLE);
+
+    baseUnits = dwread(UNIT_CNT);
+    updatePoolMetrics();
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                          200);
+    SetDeaths(P8, SetTo, scene,                         201);
+    SetDeaths(P8, SetTo, ready,                         202);
+    SetDeaths(P8, SetTo, T.isStockRestored(),           203);
+    SetDeaths(P8, SetTo, act1Phase,                     204);
+    SetDeaths(P8, SetTo, barracksLanded,                205);
+    SetDeaths(P8, SetTo, bloomLouCount,                 206);
+    SetDeaths(P8, SetTo, bloomSlotMask,                 207);
+    SetDeaths(P8, SetTo, bloomLodCount,                 208);
+    SetDeaths(P8, SetTo, bloomActive,                   209);
+    SetDeaths(P8, SetTo, bloomUnitDelta,                210);
+    SetDeaths(P8, SetTo, vesselAlive,                   211);
+    SetDeaths(P8, SetTo, act1Done,                      212);
+    SetDeaths(P8, SetTo, a2Gates,                       213);
+    SetDeaths(P8, SetTo, a2GateSprites,                 214);
+    SetDeaths(P8, SetTo, valkAlive,                     215);
+    SetDeaths(P8, SetTo, squadPassed,                   216);
+    SetDeaths(P8, SetTo, act2Done,                      217);
+    SetDeaths(P8, SetTo, gcFreed,                       218);
+    SetDeaths(P8, SetTo, unitDelta,                     219);
+    SetDeaths(P8, SetTo, dyingTail,                     220);
+    SetDeaths(P8, SetTo, cleanupOk,                     221);
+    SetDeaths(P8, SetTo, contamErr,                     222);
+    SetDeaths(P8, SetTo, errors,                        223);
+    SetDeaths(P8, SetTo, age,                           224);
+    SetDeaths(P8, SetTo, watchCount,                    225);
+    SetDeaths(P8, SetTo, bloomLouCount + bloomLodCount, 226);
+}
+
+function drawHud() {
+    observe();
+    if (scene == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 1) {
+        hud.printfAt(9, "\x03Mirror Bloom: \x04Left Stock Dust  |  \x07Right Mirror Clusters: {}  |  Added Units: {}",
+            bloomLouCount + bloomLodCount, bloomUnitDelta);
+        hud.printAt(10, "\x07[J] Stock vs 9-Slot Mirror   \x04[K] Valkyrie Mirror Corridor   \x04[L] Reset");
+    } else if (scene == 2) {
+        hud.printfAt(9, "\x03Mirror Corridor: \x07Twin Gates: {}/4  |  Squad Passed: {}/5  |  Blockage: 0",
+            a2Gates, squadPassed);
+        hud.printAt(10, "\x04[J] Stock vs 9-Slot Mirror   \x07[K] Valkyrie Mirror Corridor   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Mirror Bloom: \x07Stock Restored\x04  |  Active Blooms: {}  |  Clean Reset",
+            bloomActive);
+        hud.printAt(10, "\x04[J] Stock vs 9-Slot Mirror   \x04[K] Valkyrie Mirror Corridor   \x07[L] Reset");
+    }
+    setcurpl(cp);
+}

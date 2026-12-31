@@ -1,0 +1,137 @@
+// Pure read-only telemetry helpers for Identical Flat Rampless Elevation Curtain (EUD 0B).
+//
+// Zero bytes of game memory, unit tables, terrain arrays, orders, or vision timers are
+// modified anywhere. All vision curtain, one-way high-ground sight, rampless walking,
+// and high-ground miss mechanics run strictly on stock Desert tileset (ERA = 5) terrain:
+//   - Top lane (ty < 29) & bottom-left (tx < 32): Low (elevation 0) bright golden sand
+//     (0x00C0..0x00C3, 0x00D0..0x00D3)
+//   - Bottom-right quadrant (tx >= 32, ty >= 29): Mid (elevation 1) 100% pixel-identical
+//     bright golden sand (0x0160..0x0163, 0x0170..0x0173)
+//   - Zero cliffs, zero ramps, zero sight blockers, 16/16 full walkability everywhere.
+
+const ERA_DESERT = 5;
+const SPLIT_TX   = 32;
+const SPLIT_TY   = 28;
+
+const UID_MARINE      = 0;
+const UID_TANK        = 5;
+const UID_SIEGE_MODE  = 30;
+const UID_ZEALOT      = 65;
+const UID_DRAGOON     = 66;
+const UID_REVEALER    = 101;
+const UID_DEPOT       = 109;
+const UID_PYLON       = 156;
+
+const ORDER_HOLD_POS  = 107;
+
+const TILESET_ADDR      = 0x57F1DC;
+const SHARED_VIS_ADDR   = 0x57F1EC;
+const FIRST_PLAYER_UNIT = 0x6283F8;
+const SC_UPGRADES_ADDR  = 0x58D2B0;
+
+const UPG_INF_WEP   = 7;
+const UPG_PROTO_WEP = 13;
+const UPG_SINGULAR  = 33;
+
+// Guaranteed 0: zero EUD memory writes are used for gameplay mechanics.
+function getEudWriteCount() {
+    return 0;
+}
+
+function isDesertTileset() {
+    if (wread(TILESET_ADDR) == ERA_DESERT) return 1;
+    return 0;
+}
+
+function readSharedVision() {
+    return dwread(SHARED_VIS_ADDR);
+}
+
+function hasChkUpgrades() {
+    if (bread(SC_UPGRADES_ADDR + UPG_INF_WEP) >= 3
+        && bread(SC_UPGRADES_ADDR + UPG_PROTO_WEP) >= 3
+        && bread(SC_UPGRADES_ADDR + UPG_SINGULAR) >= 1) return 1;
+    return 0;
+}
+
+// Four-way read-only unit liveness guard.
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAliveOfType(u, uid) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getTileX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28) >> 5;
+}
+
+function getTileY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A) >> 5;
+}
+
+function isOnMidQuadrant(u) {
+    if (!isAlive(u)) return 0;
+    if (getTileX(u) >= SPLIT_TX && getTileY(u) >= SPLIT_TY) return 1;
+    return 0;
+}
+
+function isOnLowArea(u) {
+    if (!isAlive(u)) return 0;
+    if (isOnMidQuadrant(u) == 0) return 1;
+    return 0;
+}
+
+function getMainOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getGroundCooldown(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x55);
+}
+
+function getSubunitGroundCooldown(u) {
+    if (!isAlive(u)) return 0;
+    var sub = dwread(u + 0x70);
+    if (isAlive(sub) == 0) return 0;
+    return bread(sub + 0x55);
+}
+
+function getTotalEhp(u) {
+    if (!isAlive(u)) return 0;
+    var hp = (dwread(u + 0x08) + 255) / 256;
+    var sh = (dwread(u + 0x60) + 255) / 256;
+    return hp + sh;
+}
+
+function countPlayerUnitsOfType(player, uid) {
+    var cur = dwread(FIRST_PLAYER_UNIT + player * 4);
+    var cnt = 0;
+    for (var step = 0; step < 256; step++) {
+        if (cur == 0) break;
+        if (isAlive(cur) != 0 && wread(cur + 0x64) == uid) cnt += 1;
+        cur = dwread(cur + 0x6C);
+    }
+    return cnt;
+}

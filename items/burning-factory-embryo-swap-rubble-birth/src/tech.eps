@@ -1,0 +1,161 @@
+// Production hand-over: a burning factory passes its half-built unit to an idle factory behind it.
+//
+// A unit in production is a real unit from the first frame. It is hidden at the spot of the factory
+// that started it, and it carries its own remaining time. The factory only points at it and counts it
+// down. When the factory is destroyed, the unit it points at dies with it.
+//
+// So the pointer is moved before that happens:
+//   1) The idle factory gets the same unit type in its queue and starts it the regular way. That turns
+//      on its work lights and puts it into the "counting down" state.
+//   2) One frame later the two pointers trade places. The idle factory now counts down the old unit,
+//      with all the progress it already had. The burning factory holds the newborn one.
+//   3) The newborn unit was never paid for and is removed. The burning factory moves on to its next
+//      queue entry, as if its unit had been finished. Whatever is still queued there gets the normal
+//      refund when it falls.
+//
+// The distance between the two factories does not matter. The finished unit steps out where it was
+// started, so when the first factory is gone, it comes out of the ruins.
+//
+// No data table is changed. Terran and Protoss production buildings only.
+
+const TRAIN     = 38;      // secondary order of a factory that is producing
+const NO_UNIT   = 228;     // empty queue entry
+const QUEUE_LEN = 5;
+const FINISHED  = 0x01;
+const GROUNDED  = 0x02;
+const BURN_PERCENT = 33;   // Terran buildings burn down below a third of their health
+const MAX_HEALTH = 0x662350;
+const START_LIMIT = 4;     // frames to wait for the regular start (it needs free supply)
+
+const WATCH = 0;
+const ASKED = 1;
+
+const MAX_PAIRS = 8;
+const front = EUDArray(MAX_PAIRS);
+const rear  = EUDArray(MAX_PAIRS);
+const phase = EUDArray(MAX_PAIRS);
+const age   = EUDArray(MAX_PAIRS);
+var handed = 0;            // finished hand-overs
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isFinished(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FINISHED) == 0) return 0;
+    return 1;
+}
+
+function queueHead(b) {
+    return b + 0x98 + bread(b + 0xA4) * 2;
+}
+
+// The hidden unit this factory is working on, or 0.
+function unitInside(b) {
+    if (isAlive(b) == 0) return 0;
+    if (bread(b + 0xA6) != TRAIN) return 0;
+    return dwread(b + 0xEC);
+}
+
+function isIdleFactory(b) {
+    if (isFinished(b) == 0) return 0;
+    if ((dwread(b + 0xDC) & GROUNDED) == 0) return 0;
+    if (dwread(b + 0xEC) != 0) return 0;
+    if (bread(b + 0xA6) == TRAIN) return 0;
+    if (wread(queueHead(b)) != NO_UNIT) return 0;
+    return 1;
+}
+
+function isBurning(b) {
+    var full = dwread(MAX_HEALTH + wread(b + 0x64) * 4);
+    if (dwread(b + 0x08) > full / 100 * BURN_PERCENT) return 0;
+    return 1;
+}
+
+// Clear the first queue entry and step to the next one, like the engine does after a finished unit.
+function advanceQueue(b) {
+    wwrite(queueHead(b), NO_UNIT);
+    var next = bread(b + 0xA4) + 1;
+    if (next == QUEUE_LEN) next = 0;
+    bwrite(b + 0xA4, next);
+}
+
+function removeUnpaid(u) {
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 0);
+}
+
+// Let "b" take over the production of "a" as soon as "a" burns.
+function guard(a, b) {
+    for (var i = 0; i < MAX_PAIRS; i++) {
+        if (front[i] != 0) continue;
+        front[i] = a;
+        rear[i]  = b;
+        phase[i] = WATCH;
+        age[i]   = 0;
+        return 1;
+    }
+    return 0;
+}
+
+// Call once per frame, every frame.
+function stepGuards() {
+    for (var i = 0; i < MAX_PAIRS; i++) {
+        var a = front[i];
+        if (a == 0) continue;
+        var b = rear[i];
+        var old = unitInside(a);
+
+        if (phase[i] == WATCH) {
+            if (isAlive(a) == 0) { front[i] = 0; continue; }
+            if (old == 0) continue;
+            if (isBurning(a) == 0) continue;
+            if (isIdleFactory(b) == 0) continue;
+            wwrite(queueHead(b), wread(old + 0x64));
+            bwrite(b + 0xA6, TRAIN);
+            phase[i] = ASKED;
+            age[i] = 0;
+            continue;
+        }
+
+        if (isAlive(b) == 0) { front[i] = 0; continue; }
+        var fresh = dwread(b + 0xEC);
+        if (fresh == 0) {
+            age[i] += 1;
+            if (age[i] >= START_LIMIT) {          // no free supply: take the entry back, try again later
+                wwrite(queueHead(b), NO_UNIT);
+                phase[i] = WATCH;
+            }
+            continue;
+        }
+        if (old == 0) {                           // too late, nothing left to save
+            advanceQueue(b);
+            removeUnpaid(fresh);
+            front[i] = 0;
+            continue;
+        }
+        dwwrite(b + 0xEC, old);
+        dwwrite(a + 0xEC, fresh);
+        advanceQueue(a);
+        removeUnpaid(fresh);
+        front[i] = 0;
+        handed += 1;
+    }
+}
+
+// Undo: forget every pair and take back an entry that has not started yet.
+function restoreAll() {
+    for (var i = 0; i < MAX_PAIRS; i++) {
+        if (front[i] == 0) continue;
+        front[i] = 0;
+        var b = rear[i];
+        if (phase[i] != ASKED) continue;
+        if (isAlive(b) == 0) continue;
+        if (dwread(b + 0xEC) == 0) wwrite(queueHead(b), NO_UNIT);
+    }
+}

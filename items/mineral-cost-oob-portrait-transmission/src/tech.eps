@@ -1,0 +1,110 @@
+// Ghost mineral cost -> Any-Unit (229) out-of-bounds portrait read (2-byte write + clean restore).
+//
+// In memory, the 228-entry portrait table (units.dat[39], logical 0x662F88, 2B x 228) is followed
+// immediately with a 0-byte gap by the 228-entry mineral cost table (units.dat[40], logical
+// 0x663888, 2B x 228).
+//
+// Standard trigger TalkingPortrait(229, ms) ("Any Unit" = 229) indexes the portrait table without
+// checking unit_id < 228: portrait[229] reads 1 entry past the 228-entry boundary, landing directly
+// on mineral_cost[1] (logical 0x66388A, Terran Ghost mineral cost).
+//
+// This module NEVER writes to the portrait table (0x662F88). It writes ONLY the 2-byte Ghost
+// mineral cost (0x66388A), clamped to valid portrait IDs 0..109, and restores it cleanly on reset.
+
+const PORTRAIT_TBL   = 0x662F88;  // units.dat[39] Portrait ID (2B x 228) — read-only integrity check
+const MINERAL_TBL    = 0x663888;  // units.dat[40] Mineral Cost (2B x 228)
+
+const UID_MARINE     = 0;
+const UID_GHOST      = 1;
+const UID_ANY_UNIT   = 229;       // Trigger "(any unit)" -> OOB index 228 + 1 -> Ghost mineral cost!
+const UNIT_COUNT     = 228;
+const PORTRAIT_MAX   = 109;       // Valid portdata.dat upper bound (110 entries: 0..109)
+
+var hasSaved         = 0;
+var origGhostCost    = 25;
+var origPortraitSum  = 0;
+var triggerCount     = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function computePortraitTableSum() {
+    var sum = 0;
+    for (var i = 0; i < UNIT_COUNT; i++) {
+        sum += wread(PORTRAIT_TBL + i * 2);
+    }
+    return sum;
+}
+
+function saveOriginal() {
+    if (hasSaved != 0) return 1;
+    origGhostCost = wread(MINERAL_TBL + UID_GHOST * 2);
+    origPortraitSum = computePortraitTableSum();
+    hasSaved = 1;
+    return 1;
+}
+
+function getGhostMineralCost() {
+    return wread(MINERAL_TBL + UID_GHOST * 2);
+}
+
+function getMarineMineralCost() {
+    return wread(MINERAL_TBL + UID_MARINE * 2);
+}
+
+function getOriginalGhostCost() {
+    return origGhostCost;
+}
+
+function getUnitPortrait(uid) {
+    if (uid >= UNIT_COUNT) return 0;
+    return wread(PORTRAIT_TBL + uid * 2);
+}
+
+function isPortraitTableUntouched() {
+    if (hasSaved == 0) return 0;
+    return (computePortraitTableSum() == origPortraitSum) ? 1 : 0;
+}
+
+function setGhostMineralCost(cost) {
+    saveOriginal();
+    if (cost > PORTRAIT_MAX) return 0;
+    wwrite(MINERAL_TBL + UID_GHOST * 2, cost);
+    return 1;
+}
+
+function restoreGhostMineralCost() {
+    if (hasSaved == 0) return 0;
+    wwrite(MINERAL_TBL + UID_GHOST * 2, origGhostCost);
+    return 1;
+}
+
+function isRestored() {
+    if (hasSaved == 0) return 0;
+    return (wread(MINERAL_TBL + UID_GHOST * 2) == origGhostCost) ? 1 : 0;
+}
+
+function fireAnyUnitTalkingPortrait(durationMs) {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    TalkingPortrait(UID_ANY_UNIT, durationMs);
+    setcurpl(cp);
+    triggerCount += 1;
+    return 1;
+}
+
+function clearTalkingPortrait(fallbackUid) {
+    if (fallbackUid >= UNIT_COUNT) return 0;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    TalkingPortrait(fallbackUid, 1);
+    setcurpl(cp);
+    return 1;
+}
+
+function getTriggerCount() {
+    return triggerCount;
+}

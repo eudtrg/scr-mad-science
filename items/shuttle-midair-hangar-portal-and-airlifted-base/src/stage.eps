@@ -1,0 +1,602 @@
+// Twin-Island Stage for Shuttle Midair Hangar Portal & Giant Armada Drop (Jungle ERA=4)
+//   [H] Scene 1 — Midair Hangar Portal : 3 Carriers launch 24 Interceptors, board 1 Shuttle & fly East
+//                                        -> Interceptors vanish into EMPTY West sky -> erupt on East!
+//   [J] Scene 2 — Giant Armada Drop    : 1 Dropship swallows 4 Battlecruisers + 4 Guardians (8/8) & drops East!
+//   [K] Scene 3 — Spider Mine Carpet   : 1 Dropship scoops 8 live Spider Mines & carpet-bombs East convoy!
+//   [L] Reset current scene            | [O] Toggle patch restore check
+import tech as T;
+
+const LOC_SRC   = $L("Location 1");
+const LOC_ARENA = $L("Location 2");
+const LOC_DST   = $L("Location 3");
+const LOC_AUX   = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_H     = 0x48;
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+const KEY_O     = 0x4F;
+
+// Camera: screen_x = world_x - 704, screen_y = world_y - 784
+// Safe stage (y=42..380 in 960x720): screen_y 28..253 => world_y 812..1037
+const CAM_X     = 1024;
+const CAM_Y     = 976;
+
+const SCENE_PORTAL  = 1; // [H] Shuttle + 3 Carriers (24 Interceptors) Midair Hangar Portal
+const SCENE_AIRLIFT = 2; // [J] Dropship + Grounded CC + Barracks Island Airlift
+const SCENE_MINES   = 3; // [K] Dropship + 8 Live Spider Mines Aerial Carpet Drop
+
+// Scene 1 coordinates (West Point A vs East Point B across 2-tile strait x=960..1024)
+// 3 Carriers spaced cleanly apart (82.4px, zero air repulsion): screen (80,92), (152,132), (80,172)
+const S1_CAR_COUNT = 3;
+const S1_CAR_X     = [784, 856, 784];
+const S1_CAR_Y     = [876, 916, 956];
+// Shuttle cleanly East-North of Carriers at Point A (above Interceptor corridor): screen (208, 80)
+const S1_SHT_X     = 912;
+const S1_SHT_Y     = 864;
+// West Bait Ultralisk (ground melee threat -> instant Carrier launch, pops as Shuttle crosses East): screen (220, 208)
+const S1_BAIT_X    = 924;
+const S1_BAIT_Y    = 992;
+// East Red Base (Barracks + Depot + 6 Zealots — right beside East drop (1076, 920) for instant Interceptor fireworks!)
+const S1_EB_UID    = [111, 109, 65, 65, 65, 65, 65, 65];
+const S1_EB_X      = [1188, 1188, 1128, 1128, 1152, 1152, 1128, 1152];
+const S1_EB_Y      = [896,  976,  876,  912,  948,  984,  948,  912];
+
+// Scene 2 coordinates (West Giant Air Armada -> 1 Dropship -> East Red Base)
+// 4 Battlecruisers (2x2 left) + 4 Guardians (spaced >= 68px apart, zero repulsion, > 280px from East Base!)
+// Dropship hovers over strait West rim at (964, 924) -> screen (260, 140), 72px clear of armada drag box!
+const S2_SHIP_UID = [12, 12, 12, 12, 44, 44, 44, 44];
+const S2_SHIP_X   = [748, 824, 748, 824, 748, 824, 892, 892];
+const S2_SHIP_Y   = [856, 856, 924, 924, 992, 992, 888, 956];
+const S2_DRP_X    = 964;
+const S2_DRP_Y    = 924;
+// East Red Base (tile-disjoint CC + Barracks + Supply Depot + 3 Zealots — zero anti-air, huge capital-ship fireworks!)
+const S2_EN_UID   = [106, 111, 109, 65, 65, 65];
+const S2_EN_X     = [1248, 1248, 1136, 1164, 1164, 1208];
+const S2_EN_Y     = [848,  1008, 928,  864,  992,  928];
+
+// Scene 3 coordinates (West Dropship + 8 Live Spider Mines -> East Dragoon + Zealot + SCV Line)
+// Dropship right on East shore of West Island: screen (244, 114)
+const S3_DRP_X  = 948;
+const S3_DRP_Y  = 898;
+// Mine 0 directly below Dropship at screen (244, 150) for manual Load click; Mines 1..7 in tight arc around it
+const S3_MN_X   = [948, 912, 912, 928, 952, 954, 928, 952];
+const S3_MN_Y   = [934, 918, 950, 960, 960, 938, 928, 928];
+// East Red Convoy: 2 Zealots + 4 SCVs + 4 Dragoons positioned just outside Dragoon SeekRange (x=1224..1264);
+// at Mine #2 drop they Move-march straight across drop zone (1068, 928) -> arrive right as Mine #1 arms!
+const S3_EN_UID = [66, 66, 66, 66, 65, 65, 7, 7, 7, 7];
+const S3_EN_X   = [1264, 1264, 1264, 1264, 1224, 1224, 1244, 1244, 1244, 1244];
+const S3_EN_Y   = [892,  916,  940,  964,  906,  950,  896,  918,  938,  960];
+// Scenic mineral patches behind the East Red Convoy
+const S3_MIN_X  = [1296, 1296];
+const S3_MIN_Y  = [896,  960];
+
+const carriers  = EUDArray(3);
+const s1Enemies = EUDArray(8);
+const s2Ships   = EUDArray(8);
+const s2Enemies = EUDArray(6);
+const s3Mines   = EUDArray(8);
+const s3Enemies = EUDArray(10);
+const hud       = StringBuffer(1024);
+
+var uShuttle     = 0;
+var uBait        = 0;
+var uDropship    = 0;
+
+var tick          = 0;
+var scene         = SCENE_PORTAL;
+var ready         = 0;
+var pendingSpawn  = 0;
+var s1BaitTimer   = 0;
+var switchCount   = 0;
+var s3SwarmQueued = 0;
+var s3DragoonSent = 0;
+var errors        = 0;
+
+var keyHPrev      = 0;
+var keyJPrev      = 0;
+var keyKPrev      = 0;
+var keyLPrev      = 0;
+var keyOPrev      = 0;
+
+// Telemetry (P8 Deaths 200..227)
+var patchedCount        = 0;
+var patchRestoredOk     = 0;
+var transportX          = 0;
+var s1LoadedNow         = 0;
+var s1LoadedPeak        = 0;
+var s1InHangarNow       = 0;
+var s1OutHangarNow      = 0;
+var s1OutPeakWest       = 0;
+var s1InAtBoard         = 99;
+var s1PortalReturned    = 0;
+var s1UnloadedEast      = 0;
+var s1OutPeakEast       = 0;
+var s1EastKills         = 0;
+var selFirstUid         = 0;
+
+var s2LoadedNow         = 0;
+var s2LoadedPeak        = 0;
+var s2UnloadedEast      = 0;
+var s2BcEast            = 0;
+var s2GuardEast         = 0;
+var s2EastKills         = 0;
+var s2ArmadaAlive       = 0;
+
+var s3LoadedNow         = 0;
+var s3LoadedPeak        = 0;
+var s3MinesDroppedEast  = 0;
+var s3EastKills         = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnBldg(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 20);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 640, 704, 1440, 1216);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    RemoveUnitAt(All, T.UID_MINERAL1, LOC_ARENA, P12);
+
+    uShuttle  = 0;
+    uBait     = 0;
+    uDropship = 0;
+    for (var i = 0; i < S1_CAR_COUNT; i++) carriers[i] = 0;
+    for (var j = 0; j < 8; j++) {
+        s1Enemies[j] = 0;
+        s2Ships[j]   = 0;
+        s3Mines[j]   = 0;
+    }
+    for (var s = 0; s < 6; s++) s2Enemies[s] = 0;
+    for (var k = 0; k < 10; k++) s3Enemies[k] = 0;
+}
+
+function populateScene(sc) {
+    ready = 0;
+    if (sc == SCENE_PORTAL) {
+        uShuttle = spawnUnit(T.UID_SHUTTLE, P1, S1_SHT_X, S1_SHT_Y);
+        for (var i = 0; i < S1_CAR_COUNT; i++) {
+            carriers[i] = spawnUnit(T.UID_CARRIER, P1, S1_CAR_X[i], S1_CAR_Y[i]);
+        }
+        setloc(LOC_ARENA, 640, 704, 1440, 1216);
+        ModifyUnitHangarCount(8, All, T.UID_CARRIER, P1, LOC_ARENA);
+
+        // Hold West bait Ultralisk until Shuttle is selected (or 48-frame human fallback) so Ctrl+1 bind is 100% clean
+        uBait       = 0;
+        s1BaitTimer = 48;
+
+        // East Red Base (tuned HP for rapid Interceptor fireworks!)
+        for (var j = 0; j < 8; j++) {
+            var uid = S1_EB_UID[j];
+            if (uid >= 106) {
+                s1Enemies[j] = spawnBldg(uid, P2, S1_EB_X[j], S1_EB_Y[j]);
+            } else {
+                s1Enemies[j] = spawnUnit(uid, P2, S1_EB_X[j], S1_EB_Y[j]);
+            }
+        }
+        setloc(LOC_DST, 1024, 768, 1360, 1120);
+        ModifyUnitHitPoints(All, T.UID_BARRACKS,     P2, LOC_DST, 2);
+        ModifyUnitHitPoints(All, T.UID_SUPPLY_DEPOT, P2, LOC_DST, 3);
+        ModifyUnitHitPoints(All, 65,                 P2, LOC_DST, 2);
+        ModifyUnitShields(All,   65,                 P2, LOC_DST, 0);
+
+        s1LoadedNow      = 0;
+        s1LoadedPeak     = 0;
+        s1OutPeakWest    = 0;
+        s1InAtBoard      = 99;
+        s1PortalReturned = 0;
+        s1UnloadedEast   = 0;
+        s1OutPeakEast    = 0;
+        s1EastKills      = 0;
+    } else if (sc == SCENE_AIRLIFT) {
+        uDropship = spawnUnit(T.UID_DROPSHIP, P1, S2_DRP_X, S2_DRP_Y);
+        for (var a = 0; a < 8; a++) {
+            s2Ships[a] = spawnUnit(S2_SHIP_UID[a], P1, S2_SHIP_X[a], S2_SHIP_Y[a]);
+        }
+        for (var e2 = 0; e2 < 6; e2++) {
+            var euid = S2_EN_UID[e2];
+            if (euid >= 106) {
+                s2Enemies[e2] = spawnBldg(euid, P2, S2_EN_X[e2], S2_EN_Y[e2]);
+            } else {
+                s2Enemies[e2] = spawnUnit(euid, P2, S2_EN_X[e2], S2_EN_Y[e2]);
+            }
+        }
+        setloc(LOC_DST, 1024, 768, 1360, 1120);
+        ModifyUnitHitPoints(All, T.UID_COMMAND_CENTER, P2, LOC_DST, 5);
+        ModifyUnitHitPoints(All, T.UID_BARRACKS,       P2, LOC_DST, 6);
+        ModifyUnitHitPoints(All, T.UID_SUPPLY_DEPOT,   P2, LOC_DST, 10);
+        ModifyUnitHitPoints(All, 65,                   P2, LOC_DST, 12);
+        ModifyUnitShields(All,   65,                   P2, LOC_DST, 0);
+
+        s2LoadedNow    = 0;
+        s2LoadedPeak   = 0;
+        s2UnloadedEast = 0;
+        s2BcEast       = 0;
+        s2GuardEast    = 0;
+        s2EastKills    = 0;
+        s2ArmadaAlive  = 8;
+    } else {
+        uDropship = spawnUnit(T.UID_DROPSHIP, P1, S3_DRP_X, S3_DRP_Y);
+        for (var n = 0; n < 8; n++) {
+            s3Mines[n] = spawnUnit(T.UID_SPIDER_MINE, P1, S3_MN_X[n], S3_MN_Y[n]);
+        }
+        for (var e = 0; e < 10; e++) {
+            s3Enemies[e] = spawnUnit(S3_EN_UID[e], P2, S3_EN_X[e], S3_EN_Y[e]);
+        }
+        for (var mn = 0; mn < 2; mn++) {
+            boxLoc(LOC_SRC, S3_MIN_X[mn], S3_MIN_Y[mn], 16);
+            CreateUnit(1, T.UID_MINERAL1, LOC_SRC, P12);
+        }
+        setloc(LOC_DST, 1024, 768, 1360, 1120);
+        ModifyUnitHitPoints(All, T.UID_DRAGOON, P2, LOC_DST, 30);
+        ModifyUnitShields(All,   T.UID_DRAGOON, P2, LOC_DST, 5);
+        ModifyUnitHitPoints(All, 65,            P2, LOC_DST, 25);
+        ModifyUnitShields(All,   65,            P2, LOC_DST, 5);
+        ModifyUnitHitPoints(All, T.UID_SCV,     P2, LOC_DST, 35);
+
+        s3LoadedNow        = 0;
+        s3LoadedPeak       = 0;
+        s3MinesDroppedEast = 0;
+        s3EastKills        = 0;
+        s3SwarmQueued      = 0;
+        s3DragoonSent      = 0;
+    }
+
+    ready = 1;
+    aimCamera();
+}
+
+function requestScene(newScene) {
+    switchCount += 1;
+    clearArena();
+    T.enableTransportSpacePatch();
+    scene        = newScene;
+    ready        = 0;
+    pendingSpawn = 2;
+}
+
+function pollKeyH() {
+    if (bread(VK_ARRAY + KEY_H) != 0) { if (keyHPrev == 0) { keyHPrev = 1; return 1; } return 0; }
+    keyHPrev = 0; return 0;
+}
+function pollKeyJ() {
+    if (bread(VK_ARRAY + KEY_J) != 0) { if (keyJPrev == 0) { keyJPrev = 1; return 1; } return 0; }
+    keyJPrev = 0; return 0;
+}
+function pollKeyK() {
+    if (bread(VK_ARRAY + KEY_K) != 0) { if (keyKPrev == 0) { keyKPrev = 1; return 1; } return 0; }
+    keyKPrev = 0; return 0;
+}
+function pollKeyL() {
+    if (bread(VK_ARRAY + KEY_L) != 0) { if (keyLPrev == 0) { keyLPrev = 1; return 1; } return 0; }
+    keyLPrev = 0; return 0;
+}
+function pollKeyO() {
+    if (bread(VK_ARRAY + KEY_O) != 0) { if (keyOPrev == 0) { keyOPrev = 1; return 1; } return 0; }
+    keyOPrev = 0; return 0;
+}
+
+function sampleTelemetry() {
+    patchedCount = T.countPatchedBytes();
+    if (T.isAllRestored() == 1) patchRestoredOk = 1;
+    selFirstUid  = T.getFirstSelectedUid();
+
+    if (scene == SCENE_PORTAL) {
+        transportX = T.getX(uShuttle);
+
+        var lCnt   = 0;
+        var inSum  = 0;
+        var outSum = 0;
+        var eastC  = 0;
+        for (var i = 0; i < S1_CAR_COUNT; i++) {
+            var c = carriers[i];
+            if (T.isAlive(c) != 0) {
+                inSum  += T.getInHangarCount(c);
+                outSum += T.getOutHangarCount(c);
+                if (T.isInTransport(c, uShuttle) != 0) {
+                    lCnt += 1;
+                } else if (T.getX(c) >= 1024) {
+                    eastC += 1;
+                }
+            }
+        }
+        s1LoadedNow    = lCnt;
+        s1InHangarNow  = inSum;
+        s1OutHangarNow = outSum;
+        if (lCnt > s1LoadedPeak) s1LoadedPeak = lCnt;
+        if (s1LoadedPeak == 0 && outSum > s1OutPeakWest) s1OutPeakWest = outSum;
+
+        if (lCnt == S1_CAR_COUNT && s1InAtBoard == 99) {
+            s1InAtBoard = inSum;
+        }
+        if (lCnt == S1_CAR_COUNT && transportX >= 1024 && s1InAtBoard != 99) {
+            if (inSum > s1InAtBoard) {
+                var gained = inSum - s1InAtBoard;
+                if (gained > s1PortalReturned) s1PortalReturned = gained;
+            }
+        }
+        if (eastC > s1UnloadedEast) s1UnloadedEast = eastC;
+        if (eastC >= S1_CAR_COUNT && outSum > s1OutPeakEast) s1OutPeakEast = outSum;
+
+        var eAlive = 0;
+        for (var j = 0; j < 8; j++) {
+            if (T.isAlive(s1Enemies[j]) != 0) eAlive += 1;
+        }
+        if (8 >= eAlive) s1EastKills = 8 - eAlive;
+    } else if (scene == SCENE_AIRLIFT) {
+        transportX = T.getX(uDropship);
+        var aLoad  = 0;
+        var aEast  = 0;
+        var bcE    = 0;
+        var gdE    = 0;
+        var aAlive = 0;
+        for (var a = 0; a < 8; a++) {
+            var sh = s2Ships[a];
+            if (T.isAlive(sh) != 0) {
+                aAlive += 1;
+                if (T.isInTransport(sh, uDropship) != 0) {
+                    aLoad += 1;
+                } else if (T.getX(sh) >= 992) {
+                    aEast += 1;
+                    if (a < 4) bcE += 1;
+                    else       gdE += 1;
+                }
+            }
+        }
+        s2LoadedNow   = aLoad;
+        s2ArmadaAlive = aAlive;
+        if (aLoad > s2LoadedPeak) s2LoadedPeak = aLoad;
+        if (aEast > s2UnloadedEast) s2UnloadedEast = aEast;
+        if (bcE > s2BcEast) s2BcEast = bcE;
+        if (gdE > s2GuardEast) s2GuardEast = gdE;
+
+        var e2Alive = 0;
+        for (var e2 = 0; e2 < 6; e2++) {
+            if (T.isAlive(s2Enemies[e2]) != 0) e2Alive += 1;
+        }
+        if (6 >= e2Alive) s2EastKills = 6 - e2Alive;
+    } else {
+        transportX = T.getX(uDropship);
+        var mLoad  = 0;
+        for (var n = 0; n < 8; n++) {
+            if (T.isInTransport(s3Mines[n], uDropship) != 0) mLoad += 1;
+        }
+        s3LoadedNow = mLoad;
+        if (mLoad > s3LoadedPeak) s3LoadedPeak = mLoad;
+
+        // Once player initiates Load on Mine #0 (Dropship enters Order 94), swarm-board Mines #1..#7 via stock Order 92!
+        if (s3SwarmQueued == 0 && T.isAlive(uDropship) != 0) {
+            if (bread(uDropship + 0x4D) == 94 || mLoad >= 1) {
+                s3SwarmQueued = 1;
+                for (var b = 1; b < 8; b++) {
+                    T.orderBoard(s3Mines[b], uDropship);
+                }
+            }
+        }
+        if (s3SwarmQueued != 0 && s3LoadedPeak < 8 && transportX < 1024 && (tick & 3) == 0) {
+            for (var r = 1; r < 8; r++) {
+                var mm = s3Mines[r];
+                if (T.isOutside(mm) != 0 && bread(mm + 0x4D) != 92) {
+                    T.orderBoard(mm, uDropship);
+                }
+            }
+        }
+
+        // Keep Dropship alive under Dragoon fire while completing its 8-mine aerial carpet drop
+        if (T.isAlive(uDropship) != 0 && s3LoadedPeak >= 4 && dwread(uDropship + 0x08) < 30720) {
+            boxLoc(LOC_AUX, transportX, wread(uDropship + 0x2A), 48);
+            ModifyUnitHitPoints(1, T.UID_DROPSHIP, P1, LOC_AUX, 100);
+        }
+
+        if (s3LoadedPeak >= 4 && transportX >= 1024) {
+            var released = s3LoadedPeak - mLoad;
+            if (released > s3MinesDroppedEast) s3MinesDroppedEast = released;
+        }
+
+        // March East Red Dragoon + Zealot + SCV convoy directly across the mine drop zone (Move order so zero mines get sniped!)
+        if (s3DragoonSent == 0 && s3MinesDroppedEast >= 2) {
+            s3DragoonSent = 1;
+            setloc(LOC_SRC, 1024, 768, 1360, 1120);
+            boxLoc(LOC_DST, 1040, 928, 24);
+            Order("(any unit)", P2, LOC_SRC, Move, LOC_DST);
+        }
+
+        var enAlive = 0;
+        for (var e = 0; e < 10; e++) {
+            if (T.isAlive(s3Enemies[e]) != 0) enAlive += 1;
+        }
+        if (10 >= enAlive) s3EastKills = 10 - enAlive;
+    }
+}
+
+function initStage() {
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // Off-screen invincible keep-alive & supply anchors (Terran Depots + Protoss Pylons)
+    spawnBldg(T.UID_SUPPLY_DEPOT, P1, 128, 160);
+    spawnBldg(T.UID_SUPPLY_DEPOT, P1, 224, 160);
+    spawnBldg(T.UID_PYLON,        P1, 320, 160);
+    spawnBldg(T.UID_PYLON,        P1, 416, 160);
+    spawnBldg(T.UID_PYLON,        P1, 128, 224);
+    spawnBldg(T.UID_PYLON,        P1, 224, 224);
+    setloc(LOC_SRC, 64, 96, 480, 272);
+    SetInvincibility(Enable, "(any unit)", P1, LOC_SRC);
+
+    spawnBldg(T.UID_PYLON, P2, 448, 224);
+    boxLoc(LOC_SRC, 448, 224, 48);
+    SetInvincibility(Enable, T.UID_PYLON, P2, LOC_SRC);
+
+    // Off-arena Map Revealers (north of viewport so building placement is never obstructed)
+    for (var vp = 0; vp < 2; vp++) {
+        boxLoc(LOC_SRC,  800, 720, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1024, 720, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1248, 720, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+    }
+
+    T.enableTransportSpacePatch();
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (tick == 4) {
+        populateScene(SCENE_PORTAL);
+        sampleTelemetry();
+        return;
+    }
+    if (tick < 5) return;
+
+    if (pollKeyO() == 1) {
+        if (T.countPatchedBytes() == T.TOTAL_PATCHED) T.restoreTransportSpacePatch();
+        else                                          T.enableTransportSpacePatch();
+    }
+
+    if (pollKeyH() == 1) { requestScene(SCENE_PORTAL);  return; }
+    if (pollKeyJ() == 1) { requestScene(SCENE_AIRLIFT); return; }
+    if (pollKeyK() == 1) { requestScene(SCENE_MINES);   return; }
+    if (pollKeyL() == 1) { requestScene(scene);         return; }
+
+    if (pendingSpawn > 0) {
+        pendingSpawn -= 1;
+        if (pendingSpawn == 0) {
+            populateScene(scene);
+            sampleTelemetry();
+        }
+        return;
+    }
+
+    if (scene == SCENE_PORTAL && s1BaitTimer > 0) {
+        if (s1BaitTimer > 4 && T.getFirstSelectedUid() == T.UID_SHUTTLE) s1BaitTimer = 4;
+        s1BaitTimer -= 1;
+        if (s1BaitTimer == 0) {
+            uBait = spawnUnit(T.UID_ULTRALISK, P2, S1_BAIT_X, S1_BAIT_Y);
+            boxLoc(LOC_SRC, S1_BAIT_X, S1_BAIT_Y, 48);
+            ModifyUnitHitPoints(All, T.UID_ULTRALISK, P2, LOC_SRC, 12);
+        }
+    }
+
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, scene,              201);
+    SetDeaths(P8, SetTo, ready,              202);
+    SetDeaths(P8, SetTo, patchedCount,       203);
+    SetDeaths(P8, SetTo, patchRestoredOk,    204);
+    SetDeaths(P8, SetTo, transportX,         205);
+    SetDeaths(P8, SetTo, s1LoadedNow,        206);
+    SetDeaths(P8, SetTo, s1LoadedPeak,       207);
+    SetDeaths(P8, SetTo, s1InHangarNow,      208);
+    SetDeaths(P8, SetTo, s1OutHangarNow,     209);
+    SetDeaths(P8, SetTo, s1OutPeakWest,      210);
+    SetDeaths(P8, SetTo, s1PortalReturned,   211);
+    SetDeaths(P8, SetTo, s1UnloadedEast,     212);
+    SetDeaths(P8, SetTo, s1OutPeakEast,      213);
+    SetDeaths(P8, SetTo, s1EastKills,        214);
+    SetDeaths(P8, SetTo, selFirstUid,        215);
+    SetDeaths(P8, SetTo, s2LoadedNow,        216);
+    SetDeaths(P8, SetTo, s2LoadedPeak,       217);
+    SetDeaths(P8, SetTo, s2UnloadedEast,     218);
+    SetDeaths(P8, SetTo, s2BcEast,           219);
+    SetDeaths(P8, SetTo, s2GuardEast,        220);
+    SetDeaths(P8, SetTo, s2EastKills,        221);
+    SetDeaths(P8, SetTo, s2ArmadaAlive,      222);
+    SetDeaths(P8, SetTo, s3LoadedNow,        223);
+    SetDeaths(P8, SetTo, s3LoadedPeak,       224);
+    SetDeaths(P8, SetTo, s3MinesDroppedEast, 225);
+    SetDeaths(P8, SetTo, s3EastKills,        226);
+    SetDeaths(P8, SetTo, errors,             227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 4) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == SCENE_PORTAL) {
+        if (s1LoadedPeak < S1_CAR_COUNT) {
+            hud.printfAt(9, "\x03Midair Hangar Portal: \x07{} \x04Interceptors out | Load 3 Carriers into Shuttle (\x07{}/3\x04)",
+                s1OutHangarNow, s1LoadedNow);
+        } else if (s1UnloadedEast < S1_CAR_COUNT) {
+            hud.printfAt(9, "\x03Empty-Sky Portal! \x07{} \x04Interceptors vanished into empty air -> Hangar \x07{}/24",
+                s1PortalReturned, s1InHangarNow);
+        } else {
+            hud.printfAt(9, "\x03East Drop Strike! \x073/3 \x04Carriers unloaded | \x07{} \x04Interceptors out | Kills: \x07{}/8",
+                s1OutHangarNow, s1EastKills);
+        }
+        hud.printAt(10, "\x07[H] Carrier Portal   \x04[J] Capital Drop   \x04[K] Mine Carpet   \x04[L] Reset");
+    } else if (scene == SCENE_AIRLIFT) {
+        if (s2LoadedPeak < 8) {
+            hud.printfAt(9, "\x03Capital Armada Drop: \x04Loading 4 Battlecruisers + 4 Guardians (\x07{}/8 \x04in Dropship)",
+                s2LoadedNow);
+        } else if (s2UnloadedEast < 8) {
+            hud.printfAt(9, "\x03Pocket Armada Airborne! \x078/8 \x04Capital Ships inside 1 Dropship | Unloaded: \x07{}/8",
+                s2UnloadedEast);
+        } else {
+            hud.printfAt(9, "\x03Armada Unleashed! \x074 BC + 4 Guardians \x04dropped on East Base | Kills: \x07{}/6",
+                s2EastKills);
+        }
+        hud.printAt(10, "\x04[H] Carrier Portal   \x07[J] Capital Drop   \x04[K] Mine Carpet   \x04[L] Reset");
+    } else {
+        if (s3LoadedPeak < 8) {
+            hud.printfAt(9, "\x03Mine Carpet Bomb: \x04Loading live Spider Mines into Dropship (\x07{}/8\x04)",
+                s3LoadedNow);
+        } else {
+            hud.printfAt(9, "\x03Live Mine Carpet Drop! \x07{}/8 \x04dropped on East squad | Enemy Kills: \x07{}/10",
+                s3MinesDroppedEast, s3EastKills);
+        }
+        hud.printAt(10, "\x04[H] Carrier Portal   \x04[J] Capital Drop   \x07[K] Mine Carpet   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

@@ -1,0 +1,18 @@
+// Predatory enemy Archon assimilation: right-clicking an enemy binds both units into
+// alternating Archon (Order 105) and Dark Archon (Order 183) melds, draining buffs,
+// kill count, and energy while consuming even invincible targets without a corpse.
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.stepStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);   // Run triggers every frame
+}

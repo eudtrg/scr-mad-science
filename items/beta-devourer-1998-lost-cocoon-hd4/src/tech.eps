@@ -1,0 +1,108 @@
+// 1998 Brood War Beta Lost Devourer Cocoon (4K HD4 image 917, thingy\zDvbirth.grp, iscript 358):
+//   In stock StarCraft, Order 42 always morphs Mutalisks into unit 59 (Cocoon -> sprite 137 -> image 11),
+//   and only switches to image 917 at the instant of hatching while immediately forcing SpecialState1
+//   (frames 0..6 burst). As a result, iscript 358's Init loop (frames 7..10 pulsing spiked cocoon)
+//   never plays even a single frame in normal gameplay.
+//
+//   One-time unlock patch (zero per-frame hooks):
+//     1. sprites.dat[0][137] (0x666272, 2B) = 917  (newly spawned Cocoons render image 917 + iscript 358)
+//     2. images.dat[2][917]  (0x66C4E5, 1B) = 1    (Clickable 0->1 so the restored cocoon is selectable)
+//     3. units.dat[4][62]    (0x6611A8, 4B) = 0    (prevents Order 42 from replaying the 15f burst twice,
+//                                                   since iscript 358 already runs SpecialState1 once at
+//                                                   morph completion before transitioning into unit 62)
+//     4. units.dat[42][62]   (0x6604A4, 2B) = 144  (demo morph timer 6.0s for crisp pulsing & rolling burst)
+//
+//   Because sprites.dat[0] applies only at sprite creation time, starting left-side morphs before
+//   applying the patch keeps stock image 11 cocoons alive right beside the restored 1998 cocoons.
+//   Never cancel a restored cocoon morph: iscript 358 has no SpecialState2 (cancel) animation.
+
+const SPRITE_IMAGE_TBL   = 0x666160; // sprites.dat[0]: Image File (2B x 517, valid < 999)
+const IMAGE_CLICK_TBL    = 0x66C150; // images.dat[2]:  Clickable (1B x 999)
+const UNIT_CONSTR_TBL    = 0x6610B0; // units.dat[4]:   Construction Animation (4B x 228)
+const UNIT_BUILDTIME_TBL = 0x660428; // units.dat[42]:  Build Time (2B x 228)
+
+const SPR_COCOON         = 137;      // Mutalisk Cocoon sprite (stock image 11)
+const IMG_STOCK_COCOON   = 11;       // zerg\cocoon.grp (iscript 8)
+const IMG_LOST_COCOON    = 917;      // thingy\zDvbirth.grp (iscript 358, 4K HD4)
+const UID_DEVOURER       = 62;
+
+const DEMO_MORPH_TIME    = 144;      // 6.0s at Fastest (24fps): ample breathing contrast + staggered burst
+
+var saved            = 0;
+var origSpr137Img    = 11;
+var origImg917Click  = 0;
+var origU62ConstrImg = 917;
+var origU62BuildTime = 600;
+
+function writeSpriteImageSafe(sprId, imgId) {
+    if (sprId < 517 && imgId < 999) {
+        wwrite(SPRITE_IMAGE_TBL + sprId * 2, imgId);
+    }
+}
+
+function init() {
+    if (saved != 0) return;
+    origSpr137Img    = wread(SPRITE_IMAGE_TBL   + SPR_COCOON   * 2);
+    origImg917Click  = bread(IMAGE_CLICK_TBL    + IMG_LOST_COCOON);
+    origU62ConstrImg = dwread(UNIT_CONSTR_TBL   + UID_DEVOURER * 4);
+    origU62BuildTime = wread(UNIT_BUILDTIME_TBL + UID_DEVOURER * 2);
+    saved = 1;
+}
+
+// Keep stock cocoon visuals (sp137=11, click=0) while shortening demo morph time for left-side control.
+function prepareStockControl() {
+    if (saved == 0) init();
+    writeSpriteImageSafe(SPR_COCOON, origSpr137Img);
+    bwrite(IMAGE_CLICK_TBL    + IMG_LOST_COCOON, origImg917Click);
+    dwwrite(UNIT_CONSTR_TBL   + UID_DEVOURER * 4, origU62ConstrImg);
+    wwrite(UNIT_BUILDTIME_TBL + UID_DEVOURER * 2, DEMO_MORPH_TIME);
+}
+
+// One-time unlock of the 1998 Lost Devourer Cocoon (3B core + 4B double-burst guard + demo build time).
+function applyLostCocoon() {
+    if (saved == 0) init();
+    writeSpriteImageSafe(SPR_COCOON, IMG_LOST_COCOON);
+    bwrite(IMAGE_CLICK_TBL    + IMG_LOST_COCOON, 1);
+    dwwrite(UNIT_CONSTR_TBL   + UID_DEVOURER * 4, 0);
+    wwrite(UNIT_BUILDTIME_TBL + UID_DEVOURER * 2, DEMO_MORPH_TIME);
+}
+
+// Full restoration to exact original Brood War tables.
+function restoreStock() {
+    if (saved == 0) init();
+    writeSpriteImageSafe(SPR_COCOON, origSpr137Img);
+    bwrite(IMAGE_CLICK_TBL    + IMG_LOST_COCOON, origImg917Click);
+    dwwrite(UNIT_CONSTR_TBL   + UID_DEVOURER * 4, origU62ConstrImg);
+    wwrite(UNIT_BUILDTIME_TBL + UID_DEVOURER * 2, origU62BuildTime);
+}
+
+function getSpr137Img() {
+    return wread(SPRITE_IMAGE_TBL + SPR_COCOON * 2);
+}
+
+function getImg917Click() {
+    return bread(IMAGE_CLICK_TBL + IMG_LOST_COCOON);
+}
+
+function getU62ConstrImg() {
+    return dwread(UNIT_CONSTR_TBL + UID_DEVOURER * 4);
+}
+
+function getU62BuildTime() {
+    return wread(UNIT_BUILDTIME_TBL + UID_DEVOURER * 2);
+}
+
+function isLostCocoonActive() {
+    if (getSpr137Img() != IMG_LOST_COCOON) return 0;
+    if (getImg917Click() != 1) return 0;
+    return 1;
+}
+
+function isStockRestored() {
+    if (saved == 0) return 0;
+    if (getSpr137Img() != origSpr137Img) return 0;
+    if (getImg917Click() != origImg917Click) return 0;
+    if (getU62ConstrImg() != origU62ConstrImg) return 0;
+    if (getU62BuildTime() != origU62BuildTime) return 0;
+    return 1;
+}

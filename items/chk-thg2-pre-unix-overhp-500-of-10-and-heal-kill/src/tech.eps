@@ -1,0 +1,60 @@
+// Pure read-only observer for zero-byte vanilla CHK pre-UNIx over-HP showcase.
+//
+// Zero bytes of game memory, unit fields, terrain, or DAT tables are modified anywhere.
+// Both scenes stem purely from the CHK map loader order (THG2 before UNIx before UNIT):
+//   - Scene 1 [J]: Battlecruiser max HP is set to 10 in UNIx.
+//       Normal UNIT Battlecruiser spawns at 10/10 and explodes in 0.5s.
+//       THG2 Battlecruiser spawns at 500/10 (50x over-HP!), survives enemy fire and wipes
+//       the squad, then enters a vanilla 100% Heal Beacon -> HP clamps from ~380 to 10/10 ->
+//       destroyed instantly by the next Marine volley.
+//   - Scene 2 [K]: Siege Tank (Tank Mode) max HP is set to 1 in UNIx; Siege Mode stays 150.
+//       Normal UNIT Tank spawns at 1/1 and dies in 1 bullet.
+//       THG2 Tank spawns at 150/1; clicking Siege Mode scales HP proportionally without an upper
+//       clamp -> 150 * (150 / 1) = 22,500 / 150 HP! Survives massive combined enemy barrage
+//       while shelling the entire enemy ground force to pieces.
+
+const P1_UNIT_HEAD = 0x6283F8;
+const P2_UNIT_HEAD = 0x6283FC;
+
+const UID_MARINE    = 0;
+const UID_GOLIATH   = 3;
+const UID_TANK      = 5;
+const UID_BC        = 12;
+const UID_SIEGE     = 30;
+const UID_DRAGOON   = 66;
+const UID_REAVER    = 83;
+const UID_REVEALER  = 101;
+const UID_DEPOT     = 109;
+const UID_BEACON    = 196;
+
+function getEudWriteCount() {
+    return 0;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUnitId(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getX(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getHpWhole(u) {
+    if (!isAliveUnit(u)) return 0;
+    return dwread(u + 0x08) >> 8;
+}

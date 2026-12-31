@@ -1,0 +1,382 @@
+// Space Platform Twin-Island Cryo-Detonator Stage (EUD 0B Pure Vanilla).
+//
+// Zero game-rule memory writes. Pure standard triggers + read-only telemetry + 2-line English HUD.
+//
+// Geometry (Camera at world 1024, 1040 -> screen_x = world_x - 704, screen_y = world_y - 848):
+//   West Island (cols 21..30, world_x 672..992, screen_x -32..288):
+//     Waiting Squad (outside Recall box):
+//       Col A: 4 Dragoons at world_x = 744 (screen_x = 40), world_y = 924, 964, 1004, 1044
+//       Col B: 4 Zealots  at world_x = 786 (screen_x = 82), world_y = 924, 964, 1004, 1044
+//     West Recall Pad (+-64px, marked by pure-sprite Beacon + 4 Khaydarin Crystals):
+//       Center world (896, 992) -> screen (192, 144), box [832..960] x [928..1056]
+//   Central Space Chasm (cols 31..34, world_x 992..1120, screen_x 288..416): 4 tiles impassable
+//   East Island (cols 35..44, world_x 1120..1440, screen_x 416..736):
+//     P1 Arbiter at world (1192, 992)  -> screen (488, 144), 200 energy
+//     P1 Ghost   at world (1248, 956)  -> screen (544, 108), 200 energy (67px <= 256px Lockdown range)
+//     P1 Medic   at world (1248, 1028) -> screen (544, 180), 200 energy (67px <= 192px Restoration range)
+import tech as T;
+
+const LOC_WORK     = $L("Location 1");
+const LOC_DST      = $L("Location 2");
+
+const NEXT_UNIT    = 0x628438;
+const VK_ARRAY     = 0x596A18;
+const KEY_L        = 0x4C;
+
+const CAM_X        = 1024;
+const CAM_Y        = 1040;
+
+const ARBITER_X    = 1192; // screen (488, 144)
+const ARBITER_Y    = 992;
+const GHOST_X      = 1248; // screen (544, 108)
+const GHOST_Y      = 956;
+const MEDIC_X      = 1248; // screen (544, 180)
+const MEDIC_Y      = 1028;
+
+const SQUAD_COUNT  = 8;
+const SQUAD_UID    = [66, 66, 66, 66, 65, 65, 65, 65];
+const SQUAD_X      = [744, 744, 744, 744, 786, 786, 786, 786];
+const SQUAD_Y      = [924, 964, 1004, 1044, 924, 964, 1004, 1044];
+
+const squadUnits   = EUDArray(8);
+const hud          = StringBuffer(1024);
+
+var arbiterUnit    = 0;
+var ghostUnit      = 0;
+var medicUnit      = 0;
+
+var tick           = 0;
+var ready          = 0;
+var roundNum       = 0;
+var pendingReset   = 0;
+var keyLPrev       = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var squadAlive         = 0;
+var arbiterAlive       = 0;
+var arbiterSelected    = 0;
+var arbiterEnergy      = 0;
+var arbiterOrder       = 0;
+var arbiterOrderState  = 0;
+var arbiterOrderTimer  = 0;
+var arbiterLockdown    = 0;
+var arbiterTargetX     = 0;
+var arbiterTargetY     = 0;
+var ghostSelected      = 0;
+var medicSelected      = 0;
+var squadSelectedCount = 0;
+var westStagingUnits   = 0;
+var westPadUnits       = 0;
+var eastIslandUnits    = 0;
+var lockdownHitTimer   = 0;
+var primedFlag         = 0;
+var restoredFlag       = 0;
+var restoreTick        = 0;
+var restoreOrderTimer  = 0;
+var restoreQueueTimer  = 0;
+var warpDelayTicks     = 0;
+var ghostEnergy        = 0;
+var medicEnergy        = 0;
+var arbiterQueueTimer  = 0;
+var errors             = 0;
+
+var prevLockdown       = 0;
+var prevOrderTimer     = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, radius) {
+    boxLoc(LOC_WORK, x, y, radius);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearArenaUnits() {
+    RemoveUnit(T.UID_ZEALOT, P1);
+    RemoveUnit(T.UID_DRAGOON, P1);
+    RemoveUnit(T.UID_ARBITER, P1);
+    RemoveUnit(T.UID_GHOST, P1);
+    RemoveUnit(T.UID_MEDIC, P1);
+
+    for (var i = 0; i < SQUAD_COUNT; i++) {
+        squadUnits[i] = 0;
+    }
+    arbiterUnit       = 0;
+    ghostUnit         = 0;
+    medicUnit         = 0;
+    ready             = 0;
+    lockdownHitTimer  = 0;
+    primedFlag        = 0;
+    restoredFlag      = 0;
+    restoreTick       = 0;
+    restoreOrderTimer = 0;
+    restoreQueueTimer = 0;
+    warpDelayTicks    = 0;
+    prevLockdown      = 0;
+    prevOrderTimer    = 0;
+}
+
+function populateArena() {
+    var okSquad = 0;
+
+    // 1) Spawn West Waiting Squad (4 Dragoons + 4 Zealots, clear of +-64px Recall box)
+    for (var i = 0; i < SQUAD_COUNT; i++) {
+        var su = spawnUnit(SQUAD_UID[i], P1, SQUAD_X[i], SQUAD_Y[i], 2);
+        squadUnits[i] = su;
+        if (su != 0) okSquad += 1;
+    }
+
+    // 2) Spawn East Island casters (Arbiter + Ghost + Medic) with full 200 energy
+    arbiterUnit = spawnUnit(T.UID_ARBITER, P1, ARBITER_X, ARBITER_Y, 2);
+    ghostUnit   = spawnUnit(T.UID_GHOST,   P1, GHOST_X,   GHOST_Y,   2);
+    medicUnit   = spawnUnit(T.UID_MEDIC,   P1, MEDIC_X,   MEDIC_Y,   2);
+
+    setloc(LOC_WORK, 1100, 860, 1380, 1140);
+    ModifyUnitEnergy(All, T.UID_ARBITER, P1, LOC_WORK, 100);
+    ModifyUnitEnergy(All, T.UID_GHOST,   P1, LOC_WORK, 100);
+    ModifyUnitEnergy(All, T.UID_MEDIC,   P1, LOC_WORK, 100);
+
+    aimCamera();
+    if (okSquad == SQUAD_COUNT && arbiterUnit != 0 && ghostUnit != 0 && medicUnit != 0 && errors == 0) {
+        ready = 1;
+    }
+}
+
+function pollKeyEdge(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2;
+        return 1;
+    }
+    return 0;
+}
+
+function sampleTelemetry() {
+    var alive   = 0;
+    var selCnt  = 0;
+    var stgCnt  = 0;
+    var padCnt  = 0;
+    var eastCnt = 0;
+
+    for (var i = 0; i < SQUAD_COUNT; i++) {
+        var su = squadUnits[i];
+        if (T.isAlive(su)) {
+            alive += 1;
+            if (T.isUnitSelected(su)) selCnt += 1;
+            if (T.isOnEastIsland(su)) eastCnt += 1;
+            else if (T.isOnWestPad(su)) padCnt += 1;
+            else if (T.isInWestStaging(su)) stgCnt += 1;
+        }
+    }
+
+    squadAlive         = alive;
+    squadSelectedCount = selCnt;
+    westStagingUnits   = stgCnt;
+    westPadUnits       = padCnt;
+    eastIslandUnits    = eastCnt;
+
+    if (T.isAlive(arbiterUnit)) {
+        arbiterAlive      = 1;
+        arbiterSelected   = T.isUnitSelected(arbiterUnit);
+        arbiterEnergy     = T.getEnergy(arbiterUnit);
+        arbiterOrder      = T.getOrder(arbiterUnit);
+        arbiterOrderState = T.getOrderState(arbiterUnit);
+        arbiterOrderTimer = T.getOrderTimer(arbiterUnit);
+        arbiterQueueTimer = T.getOrderQueueTimer(arbiterUnit);
+        arbiterLockdown   = T.getLockdownTimer(arbiterUnit);
+        arbiterTargetX    = T.getOrderTargetX(arbiterUnit);
+        arbiterTargetY    = T.getOrderTargetY(arbiterUnit);
+
+        // Capture exact mainOrderTimer on the first tick Lockdown connects
+        if (prevLockdown == 0 && arbiterLockdown > 0 && lockdownHitTimer == 0) {
+            lockdownHitTimer = arbiterOrderTimer;
+        }
+
+        // Cryo-detonator primed: under Lockdown, mainOrderTimer drained to 0 and
+        // wrapped into the disabled-unit 15-frame idle cycle while preserving
+        // Recall order 137 / state 1 / target coordinates
+        if (arbiterOrder == T.ORDER_RECALL && arbiterOrderState == 1 && arbiterLockdown > 0) {
+            if (arbiterOrderTimer == 0 || (prevLockdown > 0 && prevOrderTimer > 0 && arbiterOrderTimer > prevOrderTimer)) {
+                primedFlag = 1;
+            }
+        }
+
+        // Restoration cleared Lockdown on a primed cryo-detonator
+        if (primedFlag == 1 && prevLockdown > 0 && arbiterLockdown == 0 && restoredFlag == 0) {
+            restoredFlag      = 1;
+            restoreTick       = tick;
+            restoreOrderTimer = arbiterOrderTimer;
+            restoreQueueTimer = arbiterQueueTimer;
+        }
+
+        // Measure exact tick delay from Restoration unfreeze to full 8/8 East Island arrival (+1 offset)
+        if (restoredFlag == 1 && warpDelayTicks == 0 && eastCnt == SQUAD_COUNT) {
+            warpDelayTicks = (tick - restoreTick) + 1;
+        }
+
+        prevLockdown   = arbiterLockdown;
+        prevOrderTimer = arbiterOrderTimer;
+    } else {
+        arbiterAlive      = 0;
+        arbiterSelected   = 0;
+        arbiterEnergy     = 0;
+        arbiterOrder      = 0;
+        arbiterOrderState = 0;
+        arbiterOrderTimer = 0;
+        arbiterQueueTimer = 0;
+        arbiterLockdown   = 0;
+        arbiterTargetX    = 0;
+        arbiterTargetY    = 0;
+    }
+
+    if (T.isAlive(ghostUnit)) {
+        ghostSelected = T.isUnitSelected(ghostUnit);
+        ghostEnergy   = T.getEnergy(ghostUnit);
+    } else {
+        ghostSelected = 0;
+        ghostEnergy   = 0;
+    }
+
+    if (T.isAlive(medicUnit)) {
+        medicSelected = T.isUnitSelected(medicUnit);
+        medicEnergy   = T.getEnergy(medicUnit);
+    } else {
+        medicSelected = 0;
+        medicEnergy   = 0;
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible anchor buildings prevent win/loss across resets
+    spawnUnit(T.UID_PYLON, P1, 160, 160, 16);
+    boxLoc(LOC_WORK, 160, 160, 48);
+    SetInvincibility(Enable, T.UID_PYLON, P1, LOC_WORK);
+
+    spawnUnit(T.UID_PYLON, P2, 288, 160, 16);
+    boxLoc(LOC_WORK, 288, 160, 48);
+    SetInvincibility(Enable, T.UID_PYLON, P2, LOC_WORK);
+
+    // Permanent full vision across both islands (outside the playable arena)
+    boxLoc(LOC_WORK, 864,  608, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1184, 608, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 864,  1344, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1184, 1344, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+
+    roundNum = 1;
+    pendingReset = 0;
+    populateArena();
+    sampleTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+
+    var stL = pollKeyEdge(KEY_L, keyLPrev);
+    if (stL == 2) {
+        keyLPrev = 1;
+        clearArenaUnits();
+        pendingReset = 3;
+        sampleTelemetry();
+        return;
+    }
+    keyLPrev = stL;
+
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) {
+            roundNum += 1;
+            populateArena();
+        }
+        sampleTelemetry();
+        return;
+    }
+
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, ready,              201);
+    SetDeaths(P8, SetTo, roundNum,           202);
+    SetDeaths(P8, SetTo, squadAlive,         203);
+    SetDeaths(P8, SetTo, arbiterAlive,       204);
+    SetDeaths(P8, SetTo, arbiterSelected,    205);
+    SetDeaths(P8, SetTo, arbiterEnergy,      206);
+    SetDeaths(P8, SetTo, arbiterOrder,       207);
+    SetDeaths(P8, SetTo, arbiterOrderState,  208);
+    SetDeaths(P8, SetTo, arbiterOrderTimer,  209);
+    SetDeaths(P8, SetTo, arbiterLockdown,    210);
+    SetDeaths(P8, SetTo, arbiterTargetX,     211);
+    SetDeaths(P8, SetTo, ghostSelected,      212);
+    SetDeaths(P8, SetTo, medicSelected,      213);
+    SetDeaths(P8, SetTo, squadSelectedCount, 214);
+    SetDeaths(P8, SetTo, westStagingUnits,   215);
+    SetDeaths(P8, SetTo, westPadUnits,       216);
+    SetDeaths(P8, SetTo, eastIslandUnits,    217);
+    SetDeaths(P8, SetTo, lockdownHitTimer,   218);
+    SetDeaths(P8, SetTo, primedFlag,         219);
+    SetDeaths(P8, SetTo, restoredFlag,       220);
+    SetDeaths(P8, SetTo, warpDelayTicks,     221);
+    SetDeaths(P8, SetTo, ghostEnergy,        222);
+    SetDeaths(P8, SetTo, medicEnergy,        223);
+    SetDeaths(P8, SetTo, arbiterTargetY,     224);
+    SetDeaths(P8, SetTo, errors,             225);
+    SetDeaths(P8, SetTo, restoreQueueTimer,  226);
+    SetDeaths(P8, SetTo, restoreOrderTimer,  227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (eastIslandUnits > 0) {
+        hud.printfAt(9, "\x03Warp Resumed: \x07{}/8 Arrived (No Origin 2nd Vortex)\x04 | West Pad: {}/8",
+            eastIslandUnits, westPadUnits);
+    } else if (primedFlag == 1) {
+        hud.printfAt(9, "\x03Cryo Trap Primed: \x07Recall Ready!\x04 | West Pad: {}/8 | East Island: {}/8",
+            westPadUnits, eastIslandUnits);
+    } else if (arbiterLockdown > 0) {
+        hud.printfAt(9, "\x03Arbiter Frozen: \x07Recall Suspended\x04 | West Pad: {}/8 | East Island: {}/8",
+            westPadUnits, eastIslandUnits);
+    } else {
+        hud.printfAt(9, "\x03Recall Cryo Detonator: \x07Ready\x04 | West Pad: {}/8 | East Island: {}/8",
+            westPadUnits, eastIslandUnits);
+    }
+    hud.printAt(10, "\x04Recall -> Lockdown -> March 8 Units -> Restoration   \x07[L] Reset");
+    setcurpl(cp);
+}

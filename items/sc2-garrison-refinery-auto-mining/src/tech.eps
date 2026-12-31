@@ -1,0 +1,102 @@
+function copyPanel(base) {
+    for (var n = 0; n < 12; n += 4) {
+        dwwrite(base + 110*12 + n, dwread(base + 125*12 + n));
+    }
+}
+
+function install() {
+    // Use gas tank artwork for the crew count markers.
+    bwrite(0x6644F8+15,bread(0x6644F8+226));
+    bwrite(0x660988 + 110, 3);
+    copyPanel(0x5193A0);
+    copyPanel(0x5187E8);
+    wwrite(0x68C14C, 0xFFFF);
+}
+
+function alive(u) {
+    if (!u || !bread(u+0x4D) || !dwread(u+8) || !dwread(u+12)) return 0;
+    return 1;
+}
+
+function ready(r) {
+    if (!alive(r) || wread(r+0x64) != 110 || bread(r+0x4C) != 0) return 0;
+    return dwread(r+0xDC) & 1;
+}
+
+function worker(w) {
+    if (w < 0x59CCA8 || w > 0x628298 || (w-0x59CCA8)%336 != 0) return 0;
+    if (!alive(w) || wread(w+0x64) != 7 || bread(w+0x4C) != 0) return 0;
+    return 1;
+}
+
+// Pop just the first arrival and leave the rest in the resource queue.
+function board(r,w) {
+    if (!worker(w) || dwread(w+0xD0) != r || dwread(w+0xD4) != 0) return 0;
+    var tail = dwread(w+0xD8);
+    if (tail && (!worker(tail) || dwread(tail+0xD4) != w || dwread(tail+0xD0) != r)) return 0;
+    dwwrite(r+0xD4,tail);
+    if (tail) dwwrite(tail+0xD4,0);
+    dwwrite(w+0xD0,0);
+    dwwrite(w+0xD4,0);
+    dwwrite(w+0xD8,0);
+    dwwrite(w+0x5C,r);
+    bwrite(w+0x4E,0);
+    bwrite(w+0x85,0);
+    bwrite(w+0x4D,92);
+    return 1;
+}
+
+function countCrew(loc) {
+    if (Bring(P1, Exactly, 3, 7, loc)) return 3;
+    if (Bring(P1, Exactly, 2, 7, loc)) return 2;
+    if (Bring(P1, Exactly, 1, 7, loc)) return 1;
+    if (Bring(P1, Exactly, 0, 7, loc)) return 0;
+    return 99;
+}
+
+function inside(w,r) {
+    if (!w || !alive(w) || dwread(w+0x80) != r) return 0;
+    if ((dwread(w+0xDC) & 0x40) == 0) return 0;
+    return 1;
+}
+
+function collect(r,k) {
+    if (!k || k>3) return 0;
+    var rem = wread(r+0xD0);
+    var gain = 8*k;
+    if (gain > rem) gain = rem;
+    wwrite(r+0xD0,rem-gain);
+    SetResources(P1, Add, gain, Gas);
+    return gain;
+}
+
+function arrivals(r) {
+    bwrite(r+0xD3,1);
+    var w = dwread(r+0xD4);
+    if (!w) return 0,0;
+    if (!board(r,w)) return 0,1;
+    if (dwread(w+0xD0) || dwread(w+0xD4) || dwread(w+0xD8)) return w,1;
+    return w,0;
+}
+
+function available(w) {
+    if (!worker(w) || (dwread(w+0xDC) & 0x40) || dwread(w+0x80)) return 0;
+    return 1;
+}
+
+function evacuate(r) {
+    bwrite(r+0x4E,0);
+    bwrite(r+0x54,0);
+    bwrite(r+0x85,0);
+    bwrite(r+0x4D,111);
+}
+
+function fireAt(u,r) {
+    if (!u) return;
+    dwwrite(u+0x58,dwread(r+0x28));
+    dwwrite(u+0x5C,r);
+    bwrite(u+0x4E,0);
+    bwrite(u+0x54,0);
+    bwrite(u+0x85,0);
+    bwrite(u+0x4D,10);
+}

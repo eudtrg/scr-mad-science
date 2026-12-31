@@ -1,0 +1,351 @@
+// Two-panel stage: the same two Factories and the same four Hydralisks on both sides.
+//   Left : a normal Factory. It falls and the Tank inside is lost.
+//   Right: the burning Factory hands its Tank to the Factory behind it.
+//   [L] Restart
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_PANEL = $L("Location 3");
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const KEY_L      = 0x4C;
+const ORE        = 0x57F0F0;
+const GAS        = 0x57F120;
+const SUPPLY_USED = 0x582204;  // Terran supply in use, in half points
+const BUILD_TIME = 0x660428;   // build time per unit type, 2 bytes
+const GROUND_WEAPON = 0x6636B8;
+const WEAPON_DAMAGE = 0x656EB0;
+const WEAPON_PAUSE  = 0x656FB8;
+const DEATH_COUNT   = 0x58A364;
+
+const UID_VULTURE  = 2;
+const UID_TANK     = 5;
+const UID_TURRET   = 6;
+const UID_HYDRA    = 38;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_FACTORY  = 113;
+
+const ORD_MOVE   = 6;
+const ORD_ATTACK = 10;
+const INVINCIBLE = 0x04000000;
+
+const CAM_X = 1040;
+const CAM_Y = 992;
+const SIDES = 2;               // 0 = left, 1 = right
+const PANEL_X = [736, 1056];
+
+// Panel coordinates of the building centers.
+const FRONT_X = 160;
+const FRONT_Y = 1008;
+const REAR_X  = 64;
+const REAR_Y  = 880;
+
+// Where the Hydralisks stand first, and where they step onto the ruins.
+const HYDRAS = 4;
+const H_X = [ 246,  274,  246,  274];
+const H_Y = [ 988,  984, 1022, 1026];
+const R_X = [ 122,  200,  122,  200];
+const R_Y = [ 982,  982, 1032, 1032];
+
+// Pace of the clip, the same on both sides.
+const TANK_TIME     = 380;     // full build time of the Tank
+const TANK_LEFT     = 246;     // frames that are left when the clip starts
+const FRONT_HEALTH  = 780;
+const HYDRA_HEALTH  = 16;      // one Tank shell each
+const HYDRA_DAMAGE  = 20;
+const TANK_PAUSE    = 24;
+const PAID_ORE      = 700;     // what is left of 1000 / 600 after paying for both Tanks
+const PAID_GAS      = 400;
+
+const SPAWN_AT = 3;
+const FIRE_AT  = 26;
+const WALK_LIMIT = 70;
+
+const hud    = StringBuffer(1024);
+const frontU = EUDArray(SIDES);
+const rearU  = EUDArray(SIDES);
+const tankU  = EUDArray(SIDES);
+const downAt = EUDArray(SIDES);
+const hydra  = EUDArray(8);    // side * 4 + index
+const walked = EUDArray(8);
+
+var tick, sTick, runs, errors, camLeft, prevL, handedBefore;
+var swapAt, swapPercent, downPercent, bornAt, bornOff, onRuins, clearAt;
+var spareSeen, oreLow, supplyPeak, deathsBefore;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function attack(u, target) {
+    if (T.isAlive(u) == 0) return;
+    if (T.isAlive(target) == 0) return;
+    if (bread(u + 0x4D) == ORD_ATTACK && dwread(u + 0x5C) == target) return;
+    dwwrite(u + 0x58, dwread(target + 0x28));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_ATTACK);
+}
+
+function walkTo(u, x, y) {
+    if (T.isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+function percentOf(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return (TANK_TIME - wread(u + 0xAC)) * 100 / TANK_TIME;
+}
+
+function gap(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+function tankDeaths() {
+    return dwread(DEATH_COUNT + (UID_TANK * 12) * 4);
+}
+
+function hydrasLeft(side) {
+    var n = 0;
+    for (var i = 0; i < HYDRAS; i++) n += T.isAlive(hydra[side * 4 + i]);
+    return n;
+}
+
+function beginRun() {
+    T.restoreAll();
+    setloc(LOC_PANEL, 640, 768, 1472, 1088);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P2);
+    runs += 1;
+    sTick = 0; camLeft = 4;
+    swapAt = 0; swapPercent = 0; downPercent = 0; bornAt = 0; bornOff = 0; onRuins = 0; clearAt = 0;
+    spareSeen = 0; oreLow = PAID_ORE; supplyPeak = 0;
+    for (var s = 0; s < SIDES; s++) { frontU[s] = 0; rearU[s] = 0; tankU[s] = 0; downAt[s] = 0; }
+    for (var i = 0; i < 8; i++) { hydra[i] = 0; walked[i] = 0; }
+    aimCamera();
+}
+
+function fillPanels() {
+    for (var s = 0; s < SIDES; s++) {
+        var px = PANEL_X[s];
+        var r = spawnU(UID_FACTORY, P1, px + REAR_X, REAR_Y);
+        var f = spawnU(UID_FACTORY, P1, px + FRONT_X, FRONT_Y);
+        rearU[s] = r;
+        frontU[s] = f;
+        if (f != 0) {
+            dwwrite(f + 0x08, FRONT_HEALTH * 256);
+            wwrite(T.queueHead(f), UID_TANK);
+            bwrite(f + 0xA6, T.TRAIN);
+        }
+        for (var i = 0; i < HYDRAS; i++) {
+            var h = spawnU(UID_HYDRA, P2, px + H_X[i], H_Y[i]);
+            hydra[s * 4 + i] = h;
+            if (h != 0) dwwrite(h + 0x08, HYDRA_HEALTH * 256);
+        }
+    }
+    T.guard(frontU[1], rearU[1]);
+    handedBefore = T.handed;
+    dwwrite(ORE, PAID_ORE);
+    dwwrite(GAS, PAID_GAS);
+    deathsBefore = tankDeaths();
+}
+
+function initStage() {
+    wwrite(BUILD_TIME + UID_TANK * 2, TANK_TIME);
+    var spines = bread(GROUND_WEAPON + UID_HYDRA);
+    var shell  = bread(GROUND_WEAPON + UID_TURRET);
+    wwrite(WEAPON_DAMAGE + spines * 2, HYDRA_DAMAGE);
+    bwrite(WEAPON_PAUSE + shell, TANK_PAUSE);
+
+    for (var k = 0; k < 2; k++) {
+        var x = 880 + 320 * k;
+        boxLoc(LOC_WORK, x,  720, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 1120, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    // Hidden buildings: supply for P1, one building for P2.
+    for (var d = 0; d < 4; d++) {
+        var owner = P1;
+        if (d == 3) owner = P2;
+        var p = spawnU(UID_DEPOT, owner, 256 + 256 * d, 1600);
+        if (p != 0) dwwrite(p + 0xDC, dwread(p + 0xDC) | INVINCIBLE);
+    }
+    beginRun();
+}
+
+// Both Tanks enter the clip part-way through their production, with the health that belongs to it.
+function findTanks() {
+    for (var s = 0; s < SIDES; s++) {
+        if (tankU[s] != 0) continue;
+        var u = T.unitInside(frontU[s]);
+        if (u == 0) continue;
+        tankU[s] = u;
+        wwrite(u + 0xAC, TANK_LEFT);
+        dwwrite(u + 0x08, dwread(u + 0x08) + 135 * 256 / TANK_TIME * (TANK_TIME - TANK_LEFT));
+    }
+}
+
+// The same orders on both sides: shoot the front Factory, step onto the ruins, shoot the rear one.
+function runHydras(s) {
+    if (sTick < FIRE_AT) return;
+    var f = frontU[s];
+    if (T.isAlive(f) == 1) {
+        for (var i = 0; i < HYDRAS; i++) attack(hydra[s * 4 + i], f);
+        return;
+    }
+    if (downAt[s] == 0) {
+        downAt[s] = sTick;
+        for (var i = 0; i < HYDRAS; i++) walkTo(hydra[s * 4 + i], PANEL_X[s] + R_X[i], R_Y[i]);
+        return;
+    }
+    for (var i = 0; i < HYDRAS; i++) {
+        var k = s * 4 + i;
+        var h = hydra[k];
+        if (T.isAlive(h) == 0) continue;
+        if (walked[k] == 0) {
+            if (bread(h + 0x4D) == ORD_MOVE && sTick < downAt[s] + WALK_LIMIT) continue;
+            walked[k] = 1;
+        }
+        attack(h, rearU[s]);
+    }
+}
+
+function countOnRuins() {
+    var n = 0;
+    for (var i = 0; i < HYDRAS; i++) {
+        var h = hydra[4 + i];
+        if (T.isAlive(h) == 0) continue;
+        if (gap(wread(h + 0x28), PANEL_X[1] + FRONT_X) > 64) continue;
+        if (gap(wread(h + 0x2A), FRONT_Y) > 48) continue;
+        n += 1;
+    }
+    return n;
+}
+
+function watchRight() {
+    var t = tankU[1];
+    var f = frontU[1];
+    if (swapAt == 0 && T.handed != handedBefore) {
+        swapAt = sTick;
+        swapPercent = percentOf(t);
+    }
+    if (swapAt != 0) {
+        var spare = T.unitInside(f);
+        if (spare != 0) { if (wread(spare + 0x64) == UID_VULTURE) spareSeen = 1; }
+    }
+    if (downAt[1] != 0 && downPercent == 0) downPercent = percentOf(t);
+    if (bornAt == 0 && T.isFinished(t) == 1) {
+        bornAt = sTick;
+        bornOff = gap(wread(t + 0x28), PANEL_X[1] + FRONT_X) + gap(wread(t + 0x2A), FRONT_Y);
+        onRuins = countOnRuins();
+    }
+    if (bornAt != 0 && clearAt == 0 && hydrasLeft(1) == 0) clearAt = sTick;
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) beginRun();
+    prevL = l;
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick < SPAWN_AT) return;
+    if (sTick == SPAWN_AT) { fillPanels(); return; }
+    findTanks();
+    runHydras(0);
+    runHydras(1);
+    watchRight();
+    if (dwread(ORE) < oreLow) oreLow = dwread(ORE);
+    if (dwread(SUPPLY_USED) > supplyPeak) supplyPeak = dwread(SUPPLY_USED);
+}
+
+function turretOk(t) {
+    if (T.isFinished(t) == 0) return 0;
+    var g = dwread(t + 0x70);
+    if (T.isAlive(g) == 0) return 0;
+    if (wread(g + 0x64) != UID_TURRET) return 0;
+    return 1;
+}
+
+function observe() {
+    var rearHas = 0;
+    if (tankU[1] != 0 && T.unitInside(rearU[1]) == tankU[1]) rearHas = 1;
+    SetDeaths(P8, SetTo, tick,                    200);
+    SetDeaths(P8, SetTo, runs,                    201);
+    SetDeaths(P8, SetTo, sTick,                   202);
+    SetDeaths(P8, SetTo, swapAt,                  203);
+    SetDeaths(P8, SetTo, downAt[1],               204);
+    SetDeaths(P8, SetTo, downAt[0],               205);
+    SetDeaths(P8, SetTo, bornAt,                  206);
+    SetDeaths(P8, SetTo, swapPercent,             207);
+    SetDeaths(P8, SetTo, downPercent,             208);
+    SetDeaths(P8, SetTo, T.isFinished(tankU[1]),  209);
+    SetDeaths(P8, SetTo, turretOk(tankU[1]),      210);
+    SetDeaths(P8, SetTo, bornOff,                 211);
+    SetDeaths(P8, SetTo, T.isAlive(tankU[0]),     212);
+    SetDeaths(P8, SetTo, dwread(ORE),             213);
+    SetDeaths(P8, SetTo, dwread(GAS),             214);
+    SetDeaths(P8, SetTo, dwread(SUPPLY_USED),     215);
+    SetDeaths(P8, SetTo, supplyPeak,              216);
+    SetDeaths(P8, SetTo, hydrasLeft(0),           217);
+    SetDeaths(P8, SetTo, hydrasLeft(1),           218);
+    SetDeaths(P8, SetTo, rearHas,                 219);
+    SetDeaths(P8, SetTo, spareSeen,               220);
+    SetDeaths(P8, SetTo, errors,                  221);
+    SetDeaths(P8, SetTo, oreLow,                  222);
+    SetDeaths(P8, SetTo, tankDeaths() - deathsBefore, 223);
+    SetDeaths(P8, SetTo, clearAt,                 224);
+    SetDeaths(P8, SetTo, onRuins,                 225);
+    SetDeaths(P8, SetTo, T.isAlive(rearU[0]) + T.isAlive(rearU[1]), 226);
+    SetDeaths(P8, SetTo, T.isAlive(tankU[1]),     227);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03Normal Factory                                              \x03Hands its Tank over   \x04[L] Restart");
+    var a = percentOf(tankU[0]);
+    var b = percentOf(tankU[1]);
+    if (downAt[0] == 0) {
+        if (swapAt == 0) hud.printfAt(10, "\x04Tank: {}% built                                             \x04Tank: {}% built", a, b);
+        else if (downAt[1] == 0) hud.printfAt(10, "\x04Tank: {}% built                                             \x07Rear took over: {}%", a, b);
+        else if (bornAt == 0) hud.printfAt(10, "\x04Tank: {}% built                                             \x07Tank continues: {}%", a, b);
+        else hud.printfAt(10, "\x04Tank: {}% built                                             \x07Tank born in ruins", a);
+    } else {
+        if (swapAt == 0) hud.printfAt(10, "\x04Factory down, Tank lost                                     \x04Tank: {}% built", b);
+        else if (downAt[1] == 0) hud.printfAt(10, "\x04Factory down, Tank lost                                     \x07Rear took over: {}%", b);
+        else if (bornAt == 0) hud.printfAt(10, "\x04Factory down, Tank lost                                     \x07Tank continues: {}%", b);
+        else hud.printAt(10, "\x04Factory down, Tank lost                                     \x07Tank born in ruins");
+    }
+    setcurpl(cp);
+}

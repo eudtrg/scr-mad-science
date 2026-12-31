@@ -1,0 +1,107 @@
+const WORK = $L("Location 1");
+const P1_COLOR = 0x581D6A;
+const P2_COLOR = 0x581D6B;
+
+function place(unit, player, x, y) {
+    setloc(WORK, x - 4, y - 4, x + 4, y + 4);
+    CreateUnit(1, unit, WORK, player);
+}
+
+const unitAt = EUDArray(12);
+var count;
+function column(x) {
+    unitAt[count] = dwread(0x628438);
+    count++;
+    place(66, P1, x, 864);
+    unitAt[count] = dwread(0x628438);
+    count++;
+    place(66, P1, x, 932);
+    unitAt[count] = dwread(0x628438);
+    count++;
+    place(66, P1, x, 1000);
+}
+
+// Each of the first nine Dragoons has an invisible Map Revealer at
+// the same coordinates. Only the Dragoon is ever in the selection.
+const spare = EUDArray(9);
+const original = EUDArray(9);
+const proxy = EUDArray(9);
+
+function deploy() {
+    column(760);
+    column(826);
+    column(892);
+    column(958);
+    place(156, P2, 1280, 928);
+    for (var j = 0; j < 9; j++) {
+        spare[j] = dwread(0x628438);
+        place(101, P1, 760 + (j / 3) * 66, 864 + (j % 3) * 68);
+    }
+}
+
+function remember() {
+    for (var j = 0; j < 9; j++) {
+        original[j] = dwread(unitAt[j] + 0x0C);
+        proxy[j] = dwread(spare[j] + 0x0C);
+    }
+}
+
+// Keep the three ranks apart when the group converges on the move marker.
+const GOAL = $L("Location 2");
+const SEEK = 0x662DB8 + 66;
+const RANGE = 0x657470 + 4 * 66;
+var oldSeek, oldRange, marching;
+
+function prepare() {
+    oldSeek = bread(SEEK);
+    oldRange = dwread(RANGE);
+    bwrite(SEEK, 0);
+    dwwrite(RANGE, 340);
+}
+
+function moveRank(x, y) {
+    setloc(WORK, x - 12, y - 12, x + 12, y + 12);
+    setloc(GOAL, x + 182, y - 2, x + 186, y + 2);
+    Order(66, P1, WORK, Move, GOAL);
+}
+
+function march() {
+    marching = 1;
+    for (var x = 760; x <= 958; x += 66) {
+        moveRank(x, 864);
+        moveRank(x, 932);
+        moveRank(x, 1000);
+    }
+}
+
+function finish() {
+    bwrite(SEEK, oldSeek);
+    dwwrite(RANGE, oldRange);
+}
+
+const saved = EUDArray(2);
+var held, guarded, faults;
+
+// Shift rebuilds even the circles that were already selected. Temporarily
+// direct that refresh to the matching invisible sprite, leaving the old
+// circle on the visible sprite. Never change unit ownership or selection.
+function assign(n) {
+    if (held == n) return;
+    for (var j = 0; j < 9; j++) {
+        const u = unitAt[j];
+        const body = original[j];
+        const helper = proxy[j];
+        if (body == 0 || helper == 0 || body == helper ||
+            bread(u + 0x4C) != 0 || wread(u + 0x64) != 66 ||
+            dwread(spare[j] + 0x0C) != helper) {
+            faults++;
+            continue;
+        }
+        var expected = body;
+        if (j < n * 3) expected = helper;
+        dwwrite(u + 0x0C, expected);
+        if (dwread(u + 0x0C) != expected) faults++;
+    }
+    if (n > 0) guarded |= 1 << (n - 1);
+    held = n;
+}

@@ -1,0 +1,21 @@
+// All fields are sampled without changing the unit.
+function findUnit(owner, kind, lo, hi) {
+    var u = dwread(0x628430);
+    while (u != 0) {
+        if (bread(u+0x4C) == owner && wread(u+0x64) == kind &&
+            wread(u+0x28) >= lo && wread(u+0x28) < hi) return u;
+        u = dwread(u+4);
+    }
+    return 0;
+}
+function pos(u) { return dwread(u+0x28); }
+function head(u) { return dwread(u+0x74); }
+function count(u) { return bread(u+0x84); }
+function orderId(u) { return bread(u+0x4D); }
+function target(u) { return dwread(u+0x5C); }
+function near(u, x, y) {
+    var a = wread(u+0x28);
+    var b = wread(u+0x2A);
+    if (a+15 >= x && a <= x+15 && b+15 >= y && b <= y+15) return 1;
+    return 0;
+}

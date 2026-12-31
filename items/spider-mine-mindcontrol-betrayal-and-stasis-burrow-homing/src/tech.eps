@@ -1,0 +1,123 @@
+// Pure read-only observer for vanilla Spider Mine post-popup homing rules (EUD 0B).
+//
+// Zero bytes of game rules, DAT tables, unit memory, or projectile memory are modified.
+// All behavior runs purely under stock StarCraft: Remastered engine rules:
+//   1) While armed and burrowed (orderState == 3), a Spider Mine acquires a valid hostile
+//      non-invincible ground target within 3 tiles (96 px) and latches its unit pointer.
+//   2) Once popped up and chasing (orderState 4 -> 5), the chase loop checks ONLY that
+//      the latched target pointer is non-null and within 18 tiles (576 px). It NEVER
+//      re-checks alliance/ownership, invincibility/Stasis, Burrow, or Cloak/detection.
+//   3) Because Mind Control, Stasis Field, Burrow, and Personnel Cloaking none of them
+//      clear unit references, popped Spider Mines relentlessly pursue and detonate on:
+//        - a Mind-Controlled friendly Ultralisk (dragging 8 friendly mines into your own base),
+//        - a Stasis-frozen invincible Siege Tank (4 detonations splash-killing nearby units),
+//        - Burrowed Zerglings and Cloaked Ghosts with zero detectors on the map.
+
+const UID_MARINE      = 0;
+const UID_GHOST       = 1;
+const UID_TANK        = 5;
+const UID_TANK_SUB    = 6;
+const UID_VESSEL      = 9;
+const UID_MINE        = 13;
+const UID_SIEGE       = 30;
+const UID_SIEGE_SUB   = 31;
+const UID_ZERGLING    = 37;
+const UID_ULTRALISK   = 39;
+const UID_OVERLORD    = 42;
+const UID_DARK_ARCHON = 63;
+const UID_ARBITER     = 71;
+const UID_OBSERVER    = 84;
+const UID_REVEALER    = 101;
+const UID_COMSAT      = 107;
+const UID_DEPOT       = 109;
+const UID_TURRET      = 124;
+const UID_SPORE       = 146;
+const UID_CANNON      = 162;
+
+const ORD_SPIDER_MINE = 20;
+
+const STATUS_BURROWED = 0x00000010;
+const STATUS_CLOAKED  = 0x00000100;
+const STATUS_REQ_DET  = 0x00000200;
+const STATUS_INVINC   = 0x04000000;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAliveOfType(u, uid) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function getOwner(u) {
+    if (!isAlive(u)) return 255;
+    return bread(u + 0x4C);
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getOrderState(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4E);
+}
+
+function getTargetUnit(u) {
+    if (!isAlive(u)) return 0;
+    return dwread(u + 0x5C);
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getHpWhole(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function isStasisFrozen(u) {
+    if (!isAlive(u)) return 0;
+    if (bread(u + 0x119) > 0) return 1;
+    return 0;
+}
+
+function isBurrowed(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_BURROWED) != 0) return 1;
+    return 0;
+}
+
+function isCloaked(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & (STATUS_CLOAKED | STATUS_REQ_DET)) != 0) return 1;
+    return 0;
+}
+
+function countAllDetectors() {
+    var cnt = 0;
+    foreach (ptr, epd : EUDLoopUnit2()) {
+        if (isAlive(ptr)) {
+            var uid = wread(ptr + 0x64);
+            if (uid == UID_VESSEL || uid == UID_OVERLORD || uid == UID_OBSERVER ||
+                uid == UID_COMSAT || uid == UID_TURRET || uid == UID_SPORE || uid == UID_CANNON) {
+                cnt += 1;
+            }
+        }
+    }
+    return cnt;
+}

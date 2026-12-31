@@ -1,0 +1,1026 @@
+// Stage controller for LO-Locked 3D Turret Compass showcase (Twilight flat dark ground):
+//   Left  Arena: 3 stationary P1 Siege Tanks (triangle) track an orbiting P2 Corsair without firing.
+//                Their turrets' special overlay (stankt.loa) drives 3 glowing nibs (Gold, Cyan, Green)
+//                to sweep a crisp 3-color Venn-diagram 3D compass in midair while chassis move 0 px.
+//   Right Arena: 1 P1 Wraith weaves a smooth figure-8 flight; its nose overlay (phoenix.lol)
+//                paints an incandescent epicycloid ribbon across the dark floor.
+//   Finale Hold: Brushes detach cleanly via Order 174; bait exits off-screen and Wraith parks above
+//                the finished luminous geometry for an unobstructed gallery hold.
+//   [J] Replay / [L] Reset (full Pylon auxiliary-sprite GC + exact DAT stock restoration).
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+// Camera & HUD-safe playfield (world_y in [896, 1048] -> video_y in [96, 324], well inside 42..380).
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Left Arena: 3 Siege Tanks in equilateral triangle (spacing ~54-56px -> 60x48px LO ellipses overlap into Venn diagram).
+const LEFT_CX = 882;
+const LEFT_CY = 974;
+const TANK_X  = [882, 854, 910];
+const TANK_Y  = [944, 990, 990];
+
+// 16-waypoint smooth circular/elliptical orbit around (882, 974) with rx=94, ry=74 (x in [788..976], y in [900..1048]).
+const ORBIT_CNT = 16;
+const ORBIT_X   = [976, 969, 948, 918, 882, 846, 816, 795, 788, 795, 816, 846, 882, 918, 948, 969];
+const ORBIT_Y   = [974, 946, 922, 906, 900, 906, 922, 946, 974, 1002, 1026, 1042, 1048, 1042, 1026, 1002];
+const BAIT_EXIT_X = 600;
+const BAIT_EXIT_Y = 974;
+
+// Right Arena: Wraith figure-8 (lemniscate) around (1168, 972), x in [1082..1254], y in [924..1020].
+const WRAITH_START_X = 1168;
+const WRAITH_START_Y = 972;
+const WRAITH_PARK_X  = 1168;
+const WRAITH_PARK_Y  = 892;
+const FIG8_CNT = 12;
+const FIG8_X   = [1214, 1252, 1252, 1214, 1168, 1122, 1084, 1084, 1122, 1168, 1214, 1252];
+const FIG8_Y   = [926,  948,  996,  1018, 972,  926,  948,  996,  1018, 972,  926,  948];
+
+// Unit, Flingy, and Weapon IDs
+const UID_SIEGE_TANK   = 30;
+const UID_SIEGE_TURRET = 31;
+const UID_WRAITH       = 8;
+const UID_CORSAIR      = 60;
+const UID_REVEALER     = 101;
+const UID_DEPOT        = 109;
+const UID_PYLON        = 156;
+
+const WPN_SIEGE        = 27;
+const FLINGY_WRAITH    = 80;
+const FLINGY_CORSAIR   = 191;
+
+// Orders & flags
+const ORD_TURRET_GUARD = 4;
+const ORD_MOVE         = 6;
+const ORD_TURRET_ATK   = 22;
+const ORD_NOTHING      = 23;
+const INVINCIBLE       = 0x04000000;
+
+// Logical memory addresses
+const NEXT_UNIT        = 0x628438;
+const SPR_POOL_BASE    = 0x629D98;
+const SPR_POOL_END     = 0x629D98 + 2500 * 36;
+const ALLIES           = 0x58D634;
+const KEYS             = 0x596A18;
+const PLAYER_TYPE      = 0x57EEE8;
+
+const UNITS_GND_WEAP   = 0x6636B8;
+const UNITS_AIR_WEAP   = 0x6616E0;
+const UNITS_AIR_HITS   = 0x65FC18;
+const WEP_TARGET_FLAGS = 0x657998;
+const WEP_MIN_RANGE    = 0x656A18;
+const FLINGY_SPEED     = 0x6C9EF8;
+const FLINGY_ACCEL     = 0x6C9C78;
+const FLINGY_HALT      = 0x6C9930;
+const FLINGY_TURN      = 0x6C9E20;
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT   = 0;
+const PHASE_DEPLOY = 1; // Tanks unfold legs cleanly & turrets align East before nibs ignite
+const PHASE_ATTACH = 2; // Staggered 1-tick Order 144 attach (Tank0 -> Tank1 -> Tank2 -> Wraith)
+const PHASE_DRAW   = 3; // 360-deg turret compass orbit + Wraith figure-8 ribbon
+const PHASE_DETACH = 4; // Order 174 cleanly strips brush nibs, bait exits, Wraith parks
+const PHASE_HOLD   = 5; // Unobstructed gallery hold of finished 3-color Venn compass + ribbon
+const PHASE_RESET  = 6; // [L] Reset: Pylon GC reclaims every stamp sprite + restores stock DAT
+
+// Timing (24 fps Fastest -> ~15.5s total showcase)
+const DEPLOY_FRAMES = 44;  // ~1.8s crisp Siege Tank deployment & East alignment preview
+const DRAW_FRAMES   = 216; // ~9.0s silky full 360-deg orbit + figure-8 (~340 total dots < 460)
+const HOLD_FRAMES   = 96;  // ~4.0s clean unobstructed gallery hold
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Actors
+const tanks       = EUDArray(3);
+const turrets     = EUDArray(3);
+const tankInitX   = EUDArray(3);
+const tankInitY   = EUDArray(3);
+const turretQMask = EUDArray(3); // 4-bit quadrant coverage mask (N/E/S/W)
+var wraith = 0;
+var bait   = 0;
+
+// Stage & choreography state
+var tick            = 0;
+var phase           = 0;
+var phaseAge        = 0;
+var ready           = 0;
+var request         = 0;
+var autoRun         = 1;
+var runCount        = 0;
+var resetCount      = 0;
+
+var attachStep      = 0;
+var attachWait      = 0;
+var tank0ArmMod     = 0;
+var goldMod         = 0;
+var goldModLocked   = 0;
+var prev309Count    = 0;
+var prev373Count    = 0;
+var tank0DotsSeen   = 0;
+var tank1DotsSeen   = 0;
+var tank2DotsSeen   = 0;
+var wraithDotsSeen  = 0;
+
+var orbitIdx        = 0;
+var fig8Idx         = 0;
+var detachStep      = 0;
+var detachCountSnap = 0;
+
+// Stage DAT backups (for clean restoration on [L] Reset)
+var stageDatSaved   = 0;
+var bakTurAirWep    = 0;
+var bakTurAirHits   = 0;
+var bakWep27Flags   = 0;
+var bakWep27MinRng  = 0;
+var bakWraithGndWep = 0;
+var bakWraithAirWep = 0;
+var bakWraithSpeed  = 0;
+var bakWraithAccel  = 0;
+var bakCorsairAir   = 0;
+var bakCorsairSpeed = 0;
+var bakCorsairAccel = 0;
+var bakCorsairHalt  = 0;
+var bakCorsairTurn  = 0;
+
+// Pylon auxiliary-sprite GC queue (reclaims every 309/373 independent stamp cleanly on Reset)
+const GC_MAX       = 512;
+const gcQueue      = EUDArray(GC_MAX);
+const gcClearList  = EUDArray(GC_MAX);
+var gcQueueCnt     = 0;
+var gcClearCnt     = 0;
+var gcWait         = 0;
+var gcFreedTotal   = 0;
+var resetDone      = 0;
+var pendingRestart = 0;
+
+// Quantitative telemetry exported to P8 Deaths (200..227)
+var brushAttached     = 0; // Order 144 fired + verified stamp delta per actor (target == 4)
+var attachOrdersFired = 0; // Count of actors whose Order 144 transitioned to orderState == 2
+var turretDots        = 0; // Active sprite 309 dots (3 Siege Tank turrets)
+var wraithDots        = 0; // Active sprite 373 dots (right Wraith)
+var dotsSpawned       = 0; // Peak total dots spawned (turret + wraith)
+var activeDotsNow     = 0; // Live active dots currently in CSprite pool
+var turretRotatedOk   = 0; // Count of turrets that swept all 4 quadrants (360 deg)
+var wraithQMask       = 0; // 4-bit quadrant coverage mask of Wraith facing
+var chassisMovedPx    = 0; // Max Manhattan displacement of all 3 Siege Tank chassis (must be 0!)
+var detachSilentOk    = 0; // 1 if zero new dots spawned during Hold after Order 174 detach
+var tablesRestored    = 0; // 1 if every modified DAT table matches stock after [L] Reset
+var errors            = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function orderMove(u, uid, owner, tx, ty) {
+    if (!alive(u)) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    setBox(LOC_SRC, ux, uy, 12);
+    setBox(LOC_DST, tx, ty, 4);
+    Order(uid, owner, LOC_SRC, Move, LOC_DST);
+}
+
+function applyStageTables() {
+    if (stageDatSaved == 0) {
+        bakTurAirWep    = bread(UNITS_AIR_WEAP + UID_SIEGE_TURRET);
+        bakTurAirHits   = bread(UNITS_AIR_HITS + UID_SIEGE_TURRET);
+        bakWep27Flags   = wread(WEP_TARGET_FLAGS + WPN_SIEGE * 2);
+        bakWep27MinRng  = dwread(WEP_MIN_RANGE + WPN_SIEGE * 4);
+        bakWraithGndWep = bread(UNITS_GND_WEAP + UID_WRAITH);
+        bakWraithAirWep = bread(UNITS_AIR_WEAP + UID_WRAITH);
+        bakWraithSpeed  = dwread(FLINGY_SPEED + FLINGY_WRAITH * 4);
+        bakWraithAccel  = wread(FLINGY_ACCEL + FLINGY_WRAITH * 2);
+        bakCorsairAir   = bread(UNITS_AIR_WEAP + UID_CORSAIR);
+        bakCorsairSpeed = dwread(FLINGY_SPEED + FLINGY_CORSAIR * 4);
+        bakCorsairAccel = wread(FLINGY_ACCEL + FLINGY_CORSAIR * 2);
+        bakCorsairHalt  = dwread(FLINGY_HALT + FLINGY_CORSAIR * 4);
+        bakCorsairTurn  = bread(FLINGY_TURN + FLINGY_CORSAIR);
+        stageDatSaved = 1;
+    }
+
+    // Allow Siege Turret to smoothly track the orbiting air Corsair (weapon cooldown held > 0 so it never fires)
+    bwrite(UNITS_AIR_WEAP + UID_SIEGE_TURRET, WPN_SIEGE);
+    bwrite(UNITS_AIR_HITS + UID_SIEGE_TURRET, 1);
+    wwrite(WEP_TARGET_FLAGS + WPN_SIEGE * 2, 3); // Air | Ground
+    dwwrite(WEP_MIN_RANGE + WPN_SIEGE * 4, 0);   // No blindspot at close range
+
+    // Disarm Wraith & tune figure-8 cruise speed (~3.1 px/frame -> 1 full closed loop in 216f)
+    bwrite(UNITS_GND_WEAP + UID_WRAITH, 130);
+    bwrite(UNITS_AIR_WEAP + UID_WRAITH, 130);
+    dwwrite(FLINGY_SPEED + FLINGY_WRAITH * 4, 790);
+    wwrite(FLINGY_ACCEL + FLINGY_WRAITH * 2, 256);
+
+    // Disarm orbiting P2 Corsair bait & tune silky circular orbit speed (~2.62 px/frame -> 1 full 360-deg orbit in 216f)
+    bwrite(UNITS_AIR_WEAP + UID_CORSAIR, 130);
+    dwwrite(FLINGY_SPEED + FLINGY_CORSAIR * 4, 670);
+    wwrite(FLINGY_ACCEL + FLINGY_CORSAIR * 2, 256);
+    dwwrite(FLINGY_HALT + FLINGY_CORSAIR * 4, 1);
+    bwrite(FLINGY_TURN + FLINGY_CORSAIR, 127);
+}
+
+function restoreStageTables() {
+    if (stageDatSaved == 0) return;
+    bwrite(UNITS_AIR_WEAP + UID_SIEGE_TURRET, bakTurAirWep);
+    bwrite(UNITS_AIR_HITS + UID_SIEGE_TURRET, bakTurAirHits);
+    wwrite(WEP_TARGET_FLAGS + WPN_SIEGE * 2, bakWep27Flags);
+    dwwrite(WEP_MIN_RANGE + WPN_SIEGE * 4, bakWep27MinRng);
+    bwrite(UNITS_GND_WEAP + UID_WRAITH, bakWraithGndWep);
+    bwrite(UNITS_AIR_WEAP + UID_WRAITH, bakWraithAirWep);
+    dwwrite(FLINGY_SPEED + FLINGY_WRAITH * 4, bakWraithSpeed);
+    wwrite(FLINGY_ACCEL + FLINGY_WRAITH * 2, bakWraithAccel);
+    bwrite(UNITS_AIR_WEAP + UID_CORSAIR, bakCorsairAir);
+    dwwrite(FLINGY_SPEED + FLINGY_CORSAIR * 4, bakCorsairSpeed);
+    wwrite(FLINGY_ACCEL + FLINGY_CORSAIR * 2, bakCorsairAccel);
+    dwwrite(FLINGY_HALT + FLINGY_CORSAIR * 4, bakCorsairHalt);
+    bwrite(FLINGY_TURN + FLINGY_CORSAIR, bakCorsairTurn);
+}
+
+function isStageTablesRestored() {
+    if (stageDatSaved == 0) return 1;
+    if (bread(UNITS_AIR_WEAP + UID_SIEGE_TURRET) != bakTurAirWep) return 0;
+    if (wread(WEP_TARGET_FLAGS + WPN_SIEGE * 2) != bakWep27Flags) return 0;
+    if (dwread(WEP_MIN_RANGE + WPN_SIEGE * 4) != bakWep27MinRng) return 0;
+    if (bread(UNITS_GND_WEAP + UID_WRAITH) != bakWraithGndWep) return 0;
+    if (bread(UNITS_AIR_WEAP + UID_CORSAIR) != bakCorsairAir) return 0;
+    return 1;
+}
+
+// ---------- Pylon Auxiliary-Sprite GC for Independent Stamp Thingies ----------
+
+function enqueueAllStampSpritesForGC() {
+    gcQueueCnt = 0;
+    var sp = SPR_POOL_BASE;
+    for (var i = 0; i < 2500; i++) {
+        var sid = wread(sp + 8);
+        if (sid == T.SPR_STAMP_TURRET || sid == T.SPR_STAMP_WRAITH) {
+            if (gcQueueCnt < GC_MAX) {
+                gcQueue[gcQueueCnt] = sp;
+                gcQueueCnt += 1;
+            }
+        }
+        sp += 36;
+    }
+}
+
+// Reclaims up to 24 independent stamp sprites per batch via off-screen Pylon +0xD0 links.
+function runStampGCBatch() {
+    if (gcQueueCnt == 0) return 0;
+    var batch = gcQueueCnt;
+    if (batch > 24) batch = 24;
+    var removed = 0;
+    for (var k = 0; k < batch; k++) {
+        gcQueueCnt -= 1;
+        var sp = gcQueue[gcQueueCnt];
+        if (sp >= SPR_POOL_BASE && sp < SPR_POOL_END) {
+            var gx = 128 + (k % 8) * 64;
+            var gy = 352 + (k / 8) * 64;
+            var py = make(UID_PYLON, P1, gx, gy);
+            if (py != 0) {
+                dwwrite(py + 0xD0, sp);
+                if (gcClearCnt < GC_MAX) {
+                    gcClearList[gcClearCnt] = sp;
+                    gcClearCnt += 1;
+                }
+                removed += 1;
+                gcFreedTotal += 1;
+            } else {
+                errors += 1;
+            }
+        }
+    }
+    RemoveUnit(UID_PYLON, P1);
+    return removed;
+}
+
+function flushFreedStampIds() {
+    for (var i = 0; i < gcClearCnt; i++) {
+        var sp = gcClearList[i];
+        if (sp >= SPR_POOL_BASE && sp < SPR_POOL_END) {
+            wwrite(sp + 8, 0);
+        }
+    }
+    gcClearCnt = 0;
+}
+
+// ---------- Actors & Tracking ----------
+
+function clearArenaActors() {
+    RemoveUnit(UID_SIEGE_TANK, P1);
+    RemoveUnit(UID_WRAITH, P1);
+    RemoveUnit(UID_CORSAIR, P2);
+    RemoveUnit(UID_PYLON, P1);
+    for (var i = 0; i < 3; i++) {
+        tanks[i]   = 0;
+        turrets[i] = 0;
+    }
+    wraith = 0;
+    bait   = 0;
+}
+
+function spawnArenaActors() {
+    clearArenaActors();
+    applyStageTables();
+    T.activateCompassTech();
+
+    // Spawn 3 Siege Tanks (turret image 254 receives iscript 66 at creation, immediately restored)
+    for (var i = 0; i < 3; i++) {
+        T.beginOriginScriptWindow(T.IMG_SIEGE_TURRET);
+        var tk = make(UID_SIEGE_TANK, P1, TANK_X[i], TANK_Y[i]);
+        T.endOriginScriptWindow(T.IMG_SIEGE_TURRET);
+
+        tanks[i] = tk;
+        if (!alive(tk)) {
+            errors += 1;
+            turrets[i] = 0;
+        } else {
+            dwwrite(tk + 0xDC, dwread(tk + 0xDC) | INVINCIBLE);
+            tankInitX[i] = wread(tk + 0x28);
+            tankInitY[i] = wread(tk + 0x2A);
+            var sub = dwread(tk + 0x70);
+            turrets[i] = sub;
+            if (!alive(sub)) errors += 1;
+            turretQMask[i] = 0;
+        }
+    }
+
+    // Spawn orbiting P2 Corsair bait at East starting anchor (976, 974)
+    bait = make(UID_CORSAIR, P2, ORBIT_X[0], ORBIT_Y[0]);
+    if (!alive(bait)) {
+        errors += 1;
+    } else {
+        bwrite(bait + 0x4D, ORD_NOTHING);
+    }
+
+    // Spawn right-side P1 Wraith with iscript 66 on phoenix.grp (immediately restored)
+    T.beginOriginScriptWindow(T.IMG_WRAITH);
+    wraith = make(UID_WRAITH, P1, WRAITH_START_X, WRAITH_START_Y);
+    T.endOriginScriptWindow(T.IMG_WRAITH);
+    if (!alive(wraith)) {
+        errors += 1;
+    } else {
+        dwwrite(wraith + 0xDC, dwread(wraith + 0xDC) | INVINCIBLE);
+        bwrite(wraith + 0x4D, ORD_NOTHING);
+    }
+}
+
+function lockTurretTrack(idx) {
+    var tur = turrets[idx];
+    if (!alive(tur) || !alive(bait)) return;
+    bwrite(tur + 0x55, 15);
+    bwrite(tur + 0x56, 15);
+    dwwrite(tur + 0x5C, bait);
+    wwrite(tur + 0x58, wread(bait + 0x28));
+    wwrite(tur + 0x5A, wread(bait + 0x2A));
+    if (bread(tur + 0x4D) != ORD_TURRET_ATK) {
+        bwrite(tur + 0x4E, 0);
+        bwrite(tur + 0x85, 0);
+        bwrite(tur + 0x4D, ORD_TURRET_ATK);
+    }
+}
+
+function holdTurretsSilent() {
+    for (var i = 0; i < 3; i++) {
+        var tur = turrets[i];
+        if (alive(tur)) {
+            bwrite(tur + 0x55, 15);
+            bwrite(tur + 0x56, 15);
+        }
+    }
+}
+
+function updateQuadrantMask(curMask, dirByte) {
+    // 0..255 circle: N=[224..255,0..31], E=[32..95], S=[96..159], W=[160..223]
+    var m = curMask;
+    if (dirByte < 32 || dirByte >= 224) m |= 1;
+    else if (dirByte < 96)              m |= 2;
+    else if (dirByte < 160)             m |= 4;
+    else                                m |= 8;
+    return m;
+}
+
+function updateTelemetryMetrics() {
+    var t309 = T.countStampSprites(T.SPR_STAMP_TURRET);
+    var t373 = T.countStampSprites(T.SPR_STAMP_WRAITH);
+    turretDots = t309;
+    wraithDots = t373;
+    activeDotsNow = t309 + t373;
+    if (activeDotsNow > dotsSpawned) dotsSpawned = activeDotsNow;
+
+    // Verify all 3 Siege Tank chassis remain 0px stationary
+    for (var i = 0; i < 3; i++) {
+        var tk = tanks[i];
+        if (alive(tk)) {
+            var d = absDiff(wread(tk + 0x28), tankInitX[i]) + absDiff(wread(tk + 0x2A), tankInitY[i]);
+            if (d > chassisMovedPx) chassisMovedPx = d;
+        }
+    }
+
+    // Track 360-degree rotation coverage for all 3 turrets and the Wraith
+    if (phase == PHASE_DRAW) {
+        var fullCnt = 0;
+        for (var j = 0; j < 3; j++) {
+            var tur = turrets[j];
+            if (alive(tur)) {
+                var qm = updateQuadrantMask(turretQMask[j], bread(tur + 0x21));
+                turretQMask[j] = qm;
+                if (qm == 15) fullCnt += 1;
+            }
+        }
+        turretRotatedOk = fullCnt;
+
+        if (alive(wraith)) {
+            wraithQMask = updateQuadrantMask(wraithQMask, bread(wraith + 0x21));
+        }
+    }
+}
+
+// Rotates sprite 309's image across Gold / Cyan / Neon Green in exact mod-3 lockstep with Tank 0/1/2.
+function prepareNextTurretStampColor() {
+    if (goldModLocked == 0) {
+        T.setTurretStampImage(T.IMG_DOT_GOLD);
+        return;
+    }
+    // Triggers run at end of frame F, preparing sprite 309 for unit tick of frame F+1.
+    var nextMod = (tick + 1) % 3;
+    if (nextMod == goldMod) {
+        T.setTurretStampImage(T.IMG_DOT_GOLD);
+    } else if (nextMod == (goldMod + 1) % 3) {
+        T.setTurretStampImage(T.IMG_DOT_CYAN);
+    } else {
+        T.setTurretStampImage(T.IMG_DOT_GREEN);
+    }
+}
+
+function advanceOrbitBait() {
+    if (!alive(bait)) return;
+    var tx = ORBIT_X[orbitIdx];
+    var ty = ORBIT_Y[orbitIdx];
+    var bx = wread(bait + 0x28);
+    var by = wread(bait + 0x2A);
+    if (absDiff(bx, tx) <= 18 && absDiff(by, ty) <= 18) {
+        orbitIdx = (orbitIdx + 1) % ORBIT_CNT;
+        tx = ORBIT_X[orbitIdx];
+        ty = ORBIT_Y[orbitIdx];
+    }
+    orderMove(bait, UID_CORSAIR, P2, tx, ty);
+}
+
+function advanceFigure8Wraith() {
+    if (!alive(wraith)) return;
+    var tx = FIG8_X[fig8Idx];
+    var ty = FIG8_Y[fig8Idx];
+    var wx = wread(wraith + 0x28);
+    var wy = wread(wraith + 0x2A);
+    if (absDiff(wx, tx) <= 20 && absDiff(wy, ty) <= 20) {
+        fig8Idx = (fig8Idx + 1) % FIG8_CNT;
+        tx = FIG8_X[fig8Idx];
+        ty = FIG8_Y[fig8Idx];
+    }
+    orderMove(wraith, UID_WRAITH, P1, tx, ty);
+}
+
+// ---------- Scene Lifecycle ----------
+
+function resetRunMetrics() {
+    phaseAge          = 0;
+    attachStep        = 0;
+    attachWait        = 0;
+    tank0ArmMod       = 0;
+    goldMod           = 0;
+    goldModLocked     = 0;
+    prev309Count      = 0;
+    prev373Count      = 0;
+    tank0DotsSeen     = 0;
+    tank1DotsSeen     = 0;
+    tank2DotsSeen     = 0;
+    wraithDotsSeen    = 0;
+    orbitIdx          = 0;
+    fig8Idx           = 0;
+    detachStep        = 0;
+    detachCountSnap   = 0;
+
+    brushAttached     = 0;
+    attachOrdersFired = 0;
+    turretDots        = 0;
+    wraithDots        = 0;
+    dotsSpawned       = 0;
+    activeDotsNow     = 0;
+    turretRotatedOk   = 0;
+    wraithQMask       = 0;
+    chassisMovedPx    = 0;
+    detachSilentOk    = 0;
+    tablesRestored    = 0;
+    resetDone         = 0;
+}
+
+function startShowcaseRun() {
+    autoRun = 1;
+    runCount += 1;
+    resetRunMetrics();
+    spawnArenaActors();
+    phase = PHASE_DEPLOY;
+    ready = 1;
+    aimCamera();
+}
+
+function beginFullReset(restartAfterGC) {
+    autoRun = (restartAfterGC != 0) ? 1 : 0;
+    if (restartAfterGC == 0) resetCount += 1;
+    pendingRestart = restartAfterGC;
+    resetDone = 0;
+    tablesRestored = 0;
+    clearArenaActors();
+    enqueueAllStampSpritesForGC();
+    gcWait = 0;
+    phase = PHASE_RESET;
+    phaseAge = 0;
+    aimCamera();
+}
+
+function stepAttachSequence() {
+    // Staggered 1-tick Order 144 attach (+4f spacing = exact +1 mod 3 per tank -> 3 pure jewel colors!)
+    // Step 0: arm Tank 0 turret (Gold)
+    // Step 1..3: confirm Order 144 fired + lock exact goldMod when first 309 stamp appears
+    // Step 4: arm Tank 1 turret (Cyan, aligned to (goldMod + 1) % 3)
+    // Step 5..7: confirm Order 144 fired + confirm Tank 1 stamps
+    // Step 8: arm Tank 2 turret (Neon Green, aligned to (goldMod + 2) % 3)
+    // Step 9..11: confirm Order 144 fired + confirm Tank 2 stamps
+    // Step 12: arm Wraith (Script 232 -> sprite 373 Cyan ribbon)
+    // Step 13..16: confirm Order 144 fired + confirm Wraith stamps -> enter PHASE_DRAW!
+    holdTurretsSilent();
+    prepareNextTurretStampColor();
+
+    var c309 = T.countStampSprites(T.SPR_STAMP_TURRET);
+    var c373 = T.countStampSprites(T.SPR_STAMP_WRAITH);
+
+    if (attachStep == 0) {
+        tank0ArmMod = tick % 3;
+        prev309Count = c309;
+        T.setTurretStampImage(T.IMG_DOT_GOLD);
+        T.armAttachBrush(turrets[0], T.ISC_STAMP_3F);
+        attachStep = 1;
+        return;
+    }
+    if (attachStep == 1) {
+        if (T.didAttachFire(turrets[0]) != 0) attachOrdersFired += 1;
+        lockTurretTrack(0);
+        prev309Count = c309;
+        attachStep = 2;
+        return;
+    }
+    if (attachStep == 2) {
+        lockTurretTrack(0);
+        if (c309 > prev309Count) {
+            goldMod = tick % 3;
+            goldModLocked = 1;
+            tank0DotsSeen = 1;
+            brushAttached += 1;
+            prev309Count = c309;
+            attachStep = 3;
+            attachWait = 0;
+        } else {
+            attachWait += 1;
+            if (attachWait > 10) {
+                goldMod = tick % 3;
+                goldModLocked = 1;
+                attachStep = 3;
+                attachWait = 0;
+            }
+        }
+        return;
+    }
+    if (attachStep == 3) {
+        // Arm Tank 1 at (tank0ArmMod + 1) % 3 so its sprol lands at exact (goldMod + 1) % 3 (Cyan).
+        lockTurretTrack(0);
+        if ((tick % 3) == ((tank0ArmMod + 1) % 3)) {
+            prev309Count = c309;
+            T.armAttachBrush(turrets[1], T.ISC_STAMP_3F);
+            attachStep = 4;
+            attachWait = 0;
+        }
+        return;
+    }
+    if (attachStep == 4) {
+        lockTurretTrack(0);
+        if (T.didAttachFire(turrets[1]) != 0) attachOrdersFired += 1;
+        lockTurretTrack(1);
+        prev309Count = c309;
+        attachStep = 5;
+        return;
+    }
+    if (attachStep == 5) {
+        lockTurretTrack(0);
+        lockTurretTrack(1);
+        attachWait += 1;
+        // On Tank 1's exclusive phase tick ((goldMod + 1) % 3), c309 must increment!
+        if ((tick % 3) == ((goldMod + 1) % 3) && c309 > prev309Count) {
+            tank1DotsSeen = 1;
+            brushAttached += 1;
+            prev309Count = c309;
+            attachStep = 6;
+            attachWait = 0;
+        } else if (attachWait > 10) {
+            attachStep = 6;
+            attachWait = 0;
+        }
+        prev309Count = c309;
+        return;
+    }
+    if (attachStep == 6) {
+        // Arm Tank 2 at (tank0ArmMod + 2) % 3 so its sprol lands at exact (goldMod + 2) % 3 (Green).
+        lockTurretTrack(0);
+        lockTurretTrack(1);
+        if ((tick % 3) == ((tank0ArmMod + 2) % 3)) {
+            prev309Count = c309;
+            T.armAttachBrush(turrets[2], T.ISC_STAMP_3F);
+            attachStep = 7;
+            attachWait = 0;
+        }
+        return;
+    }
+    if (attachStep == 7) {
+        lockTurretTrack(0);
+        lockTurretTrack(1);
+        if (T.didAttachFire(turrets[2]) != 0) attachOrdersFired += 1;
+        lockTurretTrack(2);
+        prev309Count = c309;
+        attachStep = 8;
+        return;
+    }
+    if (attachStep == 8) {
+        lockTurretTrack(0);
+        lockTurretTrack(1);
+        lockTurretTrack(2);
+        attachWait += 1;
+        if ((tick % 3) == ((goldMod + 2) % 3) && c309 > prev309Count) {
+            tank2DotsSeen = 1;
+            brushAttached += 1;
+            attachStep = 9;
+            attachWait = 0;
+        } else if (attachWait > 10) {
+            attachStep = 9;
+            attachWait = 0;
+        }
+        prev309Count = c309;
+        return;
+    }
+    if (attachStep == 9) {
+        lockTurretTrack(0);
+        lockTurretTrack(1);
+        lockTurretTrack(2);
+        prev373Count = c373;
+        T.setWraithStampImage(T.IMG_DOT_CYAN);
+        // Zero Wraith velocity cleanly before 1-tick Order 144 attach
+        if (alive(wraith)) {
+            dwwrite(wraith + 0x38, 0);
+            dwwrite(wraith + 0x3C, 0);
+            T.armAttachBrush(wraith, T.ISC_STAMP_2F);
+        }
+        attachStep = 10;
+        attachWait = 0;
+        return;
+    }
+    if (attachStep == 10) {
+        lockTurretTrack(0);
+        lockTurretTrack(1);
+        lockTurretTrack(2);
+        if (T.didAttachFire(wraith) != 0) attachOrdersFired += 1;
+        if (alive(wraith)) bwrite(wraith + 0x4D, ORD_NOTHING);
+        attachStep = 11;
+        return;
+    }
+    if (attachStep == 11) {
+        lockTurretTrack(0);
+        lockTurretTrack(1);
+        lockTurretTrack(2);
+        attachWait += 1;
+        if (c373 > prev373Count) {
+            wraithDotsSeen = 1;
+            brushAttached += 1;
+            phase = PHASE_DRAW;
+            phaseAge = 0;
+            orbitIdx = 1;
+            fig8Idx = 0;
+            advanceOrbitBait();
+            advanceFigure8Wraith();
+        } else if (attachWait > 10) {
+            phase = PHASE_DRAW;
+            phaseAge = 0;
+            orbitIdx = 1;
+            fig8Idx = 0;
+            advanceOrbitBait();
+            advanceFigure8Wraith();
+        }
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 4 && phase == PHASE_BOOT) {
+        startShowcaseRun();
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            // [J] Replay: clean GC first, then immediately restart showcase
+            beginFullReset(1);
+        } else if (r == 2) {
+            // [L] Reset: clean GC + stock DAT restoration, idle at clean floor
+            beginFullReset(0);
+        }
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    phaseAge += 1;
+
+    if (phase == PHASE_DEPLOY) {
+        // Let Siege Tanks unfold legs cleanly while all 3 turrets align East toward parked bait
+        for (var i = 0; i < 3; i++) lockTurretTrack(i);
+        updateTelemetryMetrics();
+        if (phaseAge >= DEPLOY_FRAMES) {
+            phase = PHASE_ATTACH;
+            phaseAge = 0;
+            attachStep = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_ATTACH) {
+        stepAttachSequence();
+        updateTelemetryMetrics();
+        return;
+    }
+
+    if (phase == PHASE_DRAW) {
+        prepareNextTurretStampColor();
+        for (var k = 0; k < 3; k++) lockTurretTrack(k);
+        advanceOrbitBait();
+        advanceFigure8Wraith();
+        updateTelemetryMetrics();
+
+        if (phaseAge >= DRAW_FRAMES) {
+            phase = PHASE_DETACH;
+            phaseAge = 0;
+            detachStep = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_DETACH) {
+        holdTurretsSilent();
+        if (detachStep == 0) {
+            // Strip child image 543 from all 3 Siege Turrets in 1 tick via Order 174
+            for (var m = 0; m < 3; m++) {
+                T.beginDetachBrush(turrets[m], T.IMG_SIEGE_TURRET);
+            }
+            detachStep = 1;
+        } else if (detachStep == 1) {
+            T.endDetachBrush(T.IMG_SIEGE_TURRET);
+            for (var m2 = 0; m2 < 3; m2++) {
+                var tur = turrets[m2];
+                if (alive(tur)) {
+                    dwwrite(tur + 0x5C, 0);
+                    bwrite(tur + 0x4E, 0);
+                    bwrite(tur + 0x4D, ORD_TURRET_GUARD);
+                }
+            }
+            // Strip child image 543 from Wraith in 1 tick via Order 174
+            T.beginDetachBrush(wraith, T.IMG_WRAITH);
+            detachStep = 2;
+        } else if (detachStep == 2) {
+            T.endDetachBrush(T.IMG_WRAITH);
+            if (alive(wraith)) {
+                bwrite(wraith + 0x4E, 0);
+                bwrite(wraith + 0x4D, ORD_NOTHING);
+                orderMove(wraith, UID_WRAITH, P1, WRAITH_PARK_X, WRAITH_PARK_Y);
+            }
+            if (alive(bait)) {
+                orderMove(bait, UID_CORSAIR, P2, BAIT_EXIT_X, BAIT_EXIT_Y);
+            }
+            detachCountSnap = T.countStampSprites(T.SPR_STAMP_TURRET) + T.countStampSprites(T.SPR_STAMP_WRAITH);
+            phase = PHASE_HOLD;
+            phaseAge = 0;
+        }
+        updateTelemetryMetrics();
+        return;
+    }
+
+    if (phase == PHASE_HOLD) {
+        holdTurretsSilent();
+        if (alive(bait) && wread(bait + 0x28) <= 660) {
+            RemoveUnit(UID_CORSAIR, P2);
+            bait = 0;
+        }
+        updateTelemetryMetrics();
+        if (phaseAge == 24) {
+            // Confirm zero additional stamps occurred over 24 frames after Order 174 detach
+            if (activeDotsNow == detachCountSnap) detachSilentOk = 1;
+            else detachSilentOk = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_RESET) {
+        if (gcWait > 0) {
+            gcWait -= 1;
+            if (gcWait == 0) {
+                flushFreedStampIds();
+                if (gcQueueCnt == 0) {
+                    // All stamp sprites reclaimed -> restore all modified DAT tables to exact stock
+                    T.restoreStockTables();
+                    restoreStageTables();
+                    var okT = T.isStockRestored();
+                    var okS = isStageTablesRestored();
+                    if (okT != 0 && okS != 0) tablesRestored = 1;
+                    else tablesRestored = 0;
+                    updateTelemetryMetrics();
+                    if (pendingRestart != 0) {
+                        pendingRestart = 0;
+                        startShowcaseRun();
+                    } else {
+                        resetDone = 1;
+                    }
+                }
+            }
+        } else if (gcQueueCnt > 0) {
+            runStampGCBatch();
+            gcWait = 3;
+        } else {
+            // Zero sprites to reclaim -> finish immediately
+            T.restoreStockTables();
+            restoreStageTables();
+            if (T.isStockRestored() != 0 && isStageTablesRestored() != 0) tablesRestored = 1;
+            updateTelemetryMetrics();
+            if (pendingRestart != 0) {
+                pendingRestart = 0;
+                startShowcaseRun();
+            } else {
+                resetDone = 1;
+            }
+        }
+        return;
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    // Switch P2..P6 to Human (2) so Computer Guard AI never overrides Corsair orbit waypoints
+    for (var pt = 1; pt < 6; pt++) {
+        bwrite(PLAYER_TYPE + pt * 36, 2);
+    }
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Off-screen full-stage vision revealers (placed outside safe playfield)
+    for (var p = 0; p < 2; p++) {
+        setBox(LOC_SRC, 760,  760, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 1024, 760, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 1288, 760, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 760,  1180, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 1288, 1180, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+    }
+
+    // Off-screen invincible Depots prevent victory/defeat exit (kept far from Pylon GC grid y=352..480)
+    var d1 = make(UID_DEPOT, P1, 160, 160);
+    if (d1 != 0) dwwrite(d1 + 0xDC, dwread(d1 + 0xDC) | INVINCIBLE);
+    var d2 = make(UID_DEPOT, P2, 288, 160);
+    if (d2 != 0) dwwrite(d2 + 0xDC, dwread(d2 + 0xDC) | INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, phase,             201);
+    SetDeaths(P8, SetTo, ready,             202);
+    SetDeaths(P8, SetTo, brushAttached,     203);
+    SetDeaths(P8, SetTo, attachOrdersFired, 204);
+    SetDeaths(P8, SetTo, turretDots,        205);
+    SetDeaths(P8, SetTo, wraithDots,        206);
+    SetDeaths(P8, SetTo, dotsSpawned,       207);
+    SetDeaths(P8, SetTo, activeDotsNow,     208);
+    SetDeaths(P8, SetTo, turretRotatedOk,   209);
+    SetDeaths(P8, SetTo, wraithQMask,       210);
+    SetDeaths(P8, SetTo, chassisMovedPx,    211);
+    SetDeaths(P8, SetTo, detachSilentOk,    212);
+    SetDeaths(P8, SetTo, gcFreedTotal,      213);
+    SetDeaths(P8, SetTo, resetDone,         214);
+    SetDeaths(P8, SetTo, tablesRestored,    215);
+    SetDeaths(P8, SetTo, tank0DotsSeen,     216);
+    SetDeaths(P8, SetTo, tank1DotsSeen,     217);
+    SetDeaths(P8, SetTo, tank2DotsSeen,     218);
+    SetDeaths(P8, SetTo, wraithDotsSeen,    219);
+    SetDeaths(P8, SetTo, turretQMask[0],    220);
+    SetDeaths(P8, SetTo, turretQMask[1],    221);
+    SetDeaths(P8, SetTo, turretQMask[2],    222);
+    SetDeaths(P8, SetTo, runCount,          223);
+    SetDeaths(P8, SetTo, resetCount,        224);
+    SetDeaths(P8, SetTo, errors,            225);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_DEPLOY) {
+        hud.printAt(9, "\x033D Turret Compass: \x04Siege Tanks Locked (0px Chassis) | Wraith Ready");
+    } else if (phase == PHASE_ATTACH || phase == PHASE_DRAW) {
+        hud.printfAt(9, "\x03LO-Locked Light Brush: \x073 Siege Barrels + Wraith Nose\x04 | Light Dots: \x07{}", activeDotsNow);
+    } else if (phase == PHASE_DETACH || phase == PHASE_HOLD) {
+        hud.printfAt(9, "\x03Compass Complete: \x073-Ring Venn Ellipse + Figure-8 Ribbon\x04 | Dots: \x07{}", activeDotsNow);
+    } else {
+        hud.printAt(9, "\x03Reset Complete: \x04All Light Dots Reclaimed & Stock Rules Restored");
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Replay   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Replay   \x07[L] Reset");
+    setcurpl(cp);
+}

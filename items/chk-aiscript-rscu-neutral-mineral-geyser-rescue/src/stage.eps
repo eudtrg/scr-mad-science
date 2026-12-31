@@ -1,0 +1,343 @@
+// Side-by-Side 1:1 Mirror Desert Showcase (~16.0s at Fastest 24fps):
+//   LEFT  (Control   — Stock GiveUnits P3 -> P1):
+//     P3 (OWNR=7) Mineral + Geyser + Hallucinated Dragoon + Marine.
+//     GiveUnits transfers ONLY the Marine (Orange -> Blue); Mineral, Geyser & Hallucination
+//     are hard-blocked and remain Orange Neutral (Yellow selection circle!).
+//   RIGHT (Experiment — Stock OWNR=7 RunAIScript("Rscu")):
+//     P2 (OWNR=7) 100% identical Mineral + Geyser + Hallucinated Dragoon + Marine.
+//     Rscu flips P2 -> RescuePassive + Order 161 on all 4 -> P1 Marine walks past ->
+//     all 4 (Mineral, Geyser, Hallucinated Dragoon, Marine) rescued to P1!
+//   Beat 3 (3-fold Proof of P1 Ownership):
+//     1) All P1 Marines retreat south off-screen ahead of FOW wrap #2 (tick ~200, 8.3s) ->
+//        LEFT snaps into dark Gray Fog (Left Hallu Dragoon vanishes!) while rescued
+//        RIGHT Mineral & Geyser glow permanently as Sight 9 daylight lighthouses!
+//     2) Single-click Right Mineral -> vivid Green P1 selection circle & Blue minimap dot!
+//        Single-click Right Geyser  -> vivid Green P1 selection circle & Blue minimap dot!
+//     3) Click rescued Right Hallucinated Dragoon -> right-click march under P1 control!
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_LEFT  = $L("Location 2");
+const LOC_RIGHT = $L("Location 3");
+const LOC_AREA  = $L("Location 4");
+
+const CAM_X = 1040;
+const CAM_Y = 960;
+
+// Tight 16.0s choreography synchronized with SC:R's 100-frame FOW recalculation (~tick 200):
+//   Beat 1 (tick 1..58,   0.0..2.4s): Left GiveUnits(P3->P1) fires at tick 12;
+//                                     Left P1 Marine walks to Left corridor (0 rescue!).
+//   Beat 2 (tick 58..113, 2.4..4.7s): Right P2 RunAIScript("Rscu") fires at tick 58;
+//                                     Right P1 Marine walks through Marine/Dragoon -> Mineral/Geyser!
+//   Beat 3 (tick 114..376,4.8..15.7s): All 4 P1 Marines retreat south off-screen (wy=1440) at tick 114 ->
+//                                     by tick ~195 all Marines are >9 tiles south -> FOW wrap #2 (~tick 200)
+//                                     instantly plunges LEFT into Gray Fog while RIGHT glows at Sight 9!
+const TICK_LEFT_GIVE     = 12;
+const TICK_LEFT_WALK1    = 16;
+const TICK_LEFT_WALK2    = 40;
+const TICK_RIGHT_RSCU    = 58;
+const TICK_RIGHT_WALK1   = 60;
+const TICK_LEFT_RETREAT  = 74;
+const TICK_RIGHT_WALK2   = 86;
+const TICK_RIGHT_RETREAT = 114;
+
+const hud = StringBuffer(1024);
+
+var tick                 = 0;
+var phase                = 0; // 1=Beat1 GiveUnits, 2=Beat2 Rscu Rescue, 3=Beat3 Proof
+var pendingClearSwitches = 0;
+
+// Tracked CUnit pointers (bound from CHK UNIT on initStage)
+var uLMin    = 0;
+var uLGey    = 0;
+var uLDrg    = 0;
+var uLMarN   = 0; // Left P3 neutral marine (transferred by GiveUnits)
+var uLMar1   = 0; // Left P1 rescuer marine
+
+var uRMin    = 0;
+var uRGey    = 0;
+var uRDrg    = 0;
+var uRMarN   = 0; // Right P2 neutral marine (rescued by Rscu)
+var uRMar1   = 0; // Right P1 rescuer marine
+
+// Initial position of Right Hallucinated Dragoon to measure displacement
+var rDrgInitX = 0;
+var rDrgInitY = 0;
+
+// Telemetry exported to P8 Deaths 188..227
+var giveFired            = 0;
+var rscuFired            = 0;
+var retreatDone          = 0;
+var rMinOrd161Seen       = 0;
+var rGeyOrd161Seen       = 0;
+var rDrgOrd161Seen       = 0;
+var rMinSelectedSeen     = 0;
+var rGeySelectedSeen     = 0;
+var rDrgSelectedSeen     = 0;
+var lMinClientSelSeen    = 0;
+var rDrgDispMax          = 0;
+var multiBldgSelSeen     = 0;
+var dolmenSeen           = 0;
+var errors               = 0;
+
+var fowPrev              = 0;
+var fowWraps             = 0;
+var fowWrap2Tick         = 0;
+var minMarineYAtWrap2    = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function initStage() {
+    // Invincible off-screen anchor Depot
+    setloc(LOC_AREA, 64, 64, 192, 192);
+    SetInvincibility(Enable, T.UID_DEPOT, P1, LOC_AREA);
+
+    // Ensure zero shared vision between P1, P2, P3
+    const cp = getcurpl();
+    setcurpl(P1);
+    RunAIScript("Turn OFF Shared Vision for Player 2");
+    RunAIScript("Turn OFF Shared Vision for Player 3");
+    setcurpl(cp);
+
+    // Bind pre-placed CHK UNIT actors
+    uLMin  = T.findUnitInBox(T.UID_MINERAL1, 760,  840, 816,  880);
+    uLGey  = T.findUnitInBox(T.UID_GEYSER,   752,  848, 896,  960);
+    uLDrg  = T.findUnitInBox(T.UID_DRAGOON,  848,  912, 824,  888);
+    uLMarN = T.findUnitInBox(T.UID_MARINE,   888,  952, 880,  944);
+    uLMar1 = T.findUnitInBox(T.UID_MARINE,   888,  952, 960, 1024);
+
+    uRMin  = T.findUnitInBox(T.UID_MINERAL1, 1240, 1320, 816,  880);
+    uRGey  = T.findUnitInBox(T.UID_GEYSER,   1232, 1328, 896,  960);
+    uRDrg  = T.findUnitInBox(T.UID_DRAGOON,  1168, 1232, 824,  888);
+    uRMarN = T.findUnitInBox(T.UID_MARINE,   1128, 1192, 880,  944);
+    uRMar1 = T.findUnitInBox(T.UID_MARINE,   1128, 1192, 960, 1024);
+
+    if (uLMin == 0 || uLGey == 0 || uLDrg == 0 || uLMarN == 0 || uLMar1 == 0) errors += 1;
+    if (uRMin == 0 || uRGey == 0 || uRDrg == 0 || uRMarN == 0 || uRMar1 == 0) errors += 1;
+
+    if (uRDrg != 0) {
+        rDrgInitX = T.getX(uRDrg);
+        rDrgInitY = T.getY(uRDrg);
+    }
+
+    fowPrev = dwread(0x51CE98);
+    phase = 1;
+    aimCamera();
+}
+
+function getMinLeftMarineY() {
+    var mY = T.getY(uLMar1);
+    const y2 = T.getY(uLMarN);
+    if (y2 < mY) mY = y2;
+    return mY;
+}
+
+function getMinRightMarineY() {
+    var mY = T.getY(uRMar1);
+    const y2 = T.getY(uRMarN);
+    if (y2 < mY) mY = y2;
+    return mY;
+}
+
+// Runs in beforeTriggerExec() — BEFORE RunTrigTrigger() executes raw CHK TRIG!
+function stepStage() {
+    tick += 1;
+
+    if (tick <= 6) {
+        aimCamera();
+    }
+
+    // Track Fog-of-War recalculation wraps (0x51CE98 counts down 99 -> 0 -> 99)
+    const fowNow = dwread(0x51CE98);
+    if (tick >= 2 && fowNow > fowPrev) {
+        fowWraps += 1;
+        if (fowWraps == 2) {
+            fowWrap2Tick = tick;
+            minMarineYAtWrap2 = getMinLeftMarineY();
+        }
+    }
+    fowPrev = fowNow;
+
+    // Beat 1: Fire raw CHK TRIG #0 (P3 OWNR=7: GiveUnits P3 -> P1 @ Location 2)
+    if (tick == TICK_LEFT_GIVE) {
+        setloc(LOC_LEFT, 720, 768, 1024, 1056);
+        T.armGiveUnitsTrigger();
+        pendingClearSwitches = 1;
+        giveFired = 1;
+    }
+
+    // Left P1 Marine walks past Left Dragoon & corridor between Left Mineral and Left Geyser
+    if (tick == TICK_LEFT_WALK1) {
+        setloc(LOC_AREA, 880, 952, 960, 1032);
+        boxLoc(LOC_WORK, 888, 884, 8);
+        Order(T.UID_MARINE, P1, LOC_AREA, Move, LOC_WORK);
+    }
+    if (tick == TICK_LEFT_WALK2) {
+        setloc(LOC_AREA, 840, 844, 960, 960);
+        boxLoc(LOC_WORK, 832, 880, 8);
+        Order(T.UID_MARINE, P1, LOC_AREA, Move, LOC_WORK);
+    }
+
+    // Beat 2: Fire raw CHK TRIG #1 (P2 OWNR=7: RunAIScript("Rscu"))
+    if (tick == TICK_RIGHT_RSCU) {
+        phase = 2;
+        T.armRscuTrigger();
+        pendingClearSwitches = 1;
+        rscuFired = 1;
+    }
+
+    // Right P1 Marine walks past Right Marine & Hallu Dragoon, then into corridor
+    // between Right Mineral (1280,848) and Right Geyser (1280,928) -> rescues all 4!
+    if (tick == TICK_RIGHT_WALK1) {
+        setloc(LOC_AREA, 1120, 952, 1200, 1032);
+        boxLoc(LOC_WORK, 1192, 884, 8);
+        Order(T.UID_MARINE, P1, LOC_AREA, Move, LOC_WORK);
+    }
+
+    // Left Marines found 0 rescue -> retreat straight south down clear corridor (wx=920)
+    // well ahead of FOW wrap #2 (~tick 199) so Left Arena snaps 100% into Gray Fog!
+    if (tick == TICK_LEFT_RETREAT || tick == TICK_LEFT_RETREAT + 10) {
+        setloc(LOC_AREA, 720, 768, 1024, 1120);
+        boxLoc(LOC_WORK, 920, 1440, 24);
+        Order(T.UID_MARINE, P1, LOC_AREA, Move, LOC_WORK);
+    }
+
+    if (tick == TICK_RIGHT_WALK2) {
+        setloc(LOC_AREA, 1120, 844, 1240, 960);
+        boxLoc(LOC_WORK, 1248, 880, 8);
+        Order(T.UID_MARINE, P1, LOC_AREA, Move, LOC_WORK);
+    }
+
+    // Beat 3: Right Marines also retreat far south off-screen (wx=1160, wy=1440)
+    // leaving ONLY rescued Right Mineral, Geyser & Hallucination on screen!
+    if (tick == TICK_RIGHT_RETREAT || tick == TICK_RIGHT_RETREAT + 10) {
+        phase = 3;
+        setloc(LOC_AREA, 1056, 768, 1360, 1120);
+        boxLoc(LOC_WORK, 1160, 1440, 24);
+        Order(T.UID_MARINE, P1, LOC_AREA, Move, LOC_WORK);
+        retreatDone = 1;
+    }
+}
+
+function sampleTelemetry() {
+    if (T.getOrder(uRMin) == T.ORD_RESCUE_PASS) rMinOrd161Seen = 1;
+    if (T.getOrder(uRGey) == T.ORD_RESCUE_PASS) rGeyOrd161Seen = 1;
+    if (T.getOrder(uRDrg) == T.ORD_RESCUE_PASS) rDrgOrd161Seen = 1;
+
+    if (T.isSelectedInClientUi(uLMin) != 0) lMinClientSelSeen = 1;
+    if (T.isSelectedByP1Sync(uRMin) != 0) rMinSelectedSeen = 1;
+    if (T.isSelectedByP1Sync(uRGey) != 0) rGeySelectedSeen = 1;
+    if (T.isSelectedByP1Sync(uRDrg) != 0) rDrgSelectedSeen = 1;
+
+    if (T.hasMultiBuildingSelection() != 0) multiBldgSelSeen = 1;
+    if (T.hasDolmenInRect(720, 1360, 768, 1056) != 0) dolmenSeen = 1;
+
+    if (uRDrg != 0 && T.isAlive(uRDrg)) {
+        const cx = T.getX(uRDrg);
+        const cy = T.getY(uRDrg);
+        const dx = (cx >= rDrgInitX) ? (cx - rDrgInitX) : (rDrgInitX - cx);
+        const dy = (cy >= rDrgInitY) ? (cy - rDrgInitY) : (rDrgInitY - cy);
+        const manh = dx + dy;
+        if (manh > rDrgDispMax) rDrgDispMax = manh;
+    }
+}
+
+function afterTrigStep() {
+    if (pendingClearSwitches != 0) {
+        T.clearSwitches();
+        pendingClearSwitches = 0;
+    }
+    sampleTelemetry();
+}
+
+function isP1Owned(u) {
+    if (T.getOwner(u) == 0) return 1;
+    return 0;
+}
+
+function observe() {
+    // Core state (P8 Deaths 188..227 — strictly within valid 0..227 range)
+    SetDeaths(P8, SetTo, tick,                     200);
+    SetDeaths(P8, SetTo, phase,                    201);
+    SetDeaths(P8, SetTo, giveFired,                202);
+    SetDeaths(P8, SetTo, rscuFired,                203);
+    SetDeaths(P8, SetTo, T.getEudRulePatchBytes(), 204);
+    SetDeaths(P8, SetTo, T.getSlotType(1),         205); // P2 slot type: 7 -> 3 after Rscu
+    SetDeaths(P8, SetTo, T.getSlotType(2),         206); // P3 slot type: stays 7
+
+    // Left Control (GiveUnits P3 -> P1): ONLY Marine == 1; Min/Gey/Drg == 0
+    SetDeaths(P8, SetTo, isP1Owned(uLMarN),        207);
+    SetDeaths(P8, SetTo, isP1Owned(uLMin),         208);
+    SetDeaths(P8, SetTo, isP1Owned(uLGey),         209);
+    SetDeaths(P8, SetTo, isP1Owned(uLDrg),         210);
+
+    // Right Experiment (OWNR=7 Rscu): ALL 4 == 1
+    SetDeaths(P8, SetTo, isP1Owned(uRMarN),        211);
+    SetDeaths(P8, SetTo, isP1Owned(uRMin),         212);
+    SetDeaths(P8, SetTo, isP1Owned(uRGey),         213);
+    SetDeaths(P8, SetTo, isP1Owned(uRDrg),         214);
+
+    // Hallucination bit preserved + Order 161 seen
+    SetDeaths(P8, SetTo, T.isHallucinated(uRDrg),  215);
+    SetDeaths(P8, SetTo, T.isHallucinated(uLDrg),  216);
+    SetDeaths(P8, SetTo, rMinOrd161Seen,           217);
+    SetDeaths(P8, SetTo, rGeyOrd161Seen,           218);
+    SetDeaths(P8, SetTo, rDrgOrd161Seen,           219);
+
+    // Selection, displacement & safety guards
+    SetDeaths(P8, SetTo, rMinSelectedSeen,         220);
+    SetDeaths(P8, SetTo, rGeySelectedSeen,         221);
+    SetDeaths(P8, SetTo, rDrgSelectedSeen,         222);
+    SetDeaths(P8, SetTo, rDrgDispMax,              223);
+    SetDeaths(P8, SetTo, T.isSelectedInClientUi(uLDrg), 224); // 1 when visible, 0 in Gray Fog!
+    SetDeaths(P8, SetTo, multiBldgSelSeen,         225);
+    SetDeaths(P8, SetTo, dolmenSeen,               226);
+    SetDeaths(P8, SetTo, errors,                   227);
+
+    // Empirical diagnostic probes (188..199)
+    SetDeaths(P8, SetTo, lMinClientSelSeen,              188);
+    SetDeaths(P8, SetTo, fowWrap2Tick,                   189);
+    SetDeaths(P8, SetTo, minMarineYAtWrap2,              190);
+    SetDeaths(P8, SetTo, T.getOwner(uLMin),              191);
+    SetDeaths(P8, SetTo, T.getOwner(uRMin),              192);
+    SetDeaths(P8, SetTo, T.getOrder(uRMin),              193);
+    SetDeaths(P8, SetTo, T.getOrder(uRGey),              194);
+    SetDeaths(P8, SetTo, fowWraps,                       195);
+    SetDeaths(P8, SetTo, T.getSpriteColorOwner(uRDrg),   196);
+    SetDeaths(P8, SetTo, getMinRightMarineY(),           197);
+    SetDeaths(P8, SetTo, T.getSpriteColorOwner(uRMarN),  198);
+    SetDeaths(P8, SetTo, T.getSpriteColorOwner(uLMarN),  199);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    const lCount = isP1Owned(uLMarN) + isP1Owned(uLMin) + isP1Owned(uLGey) + isP1Owned(uLDrg);
+    const rCount = isP1Owned(uRMarN) + isP1Owned(uRMin) + isP1Owned(uRGey) + isP1Owned(uRDrg);
+
+    if (phase == 1) {
+        hud.printfAt(9, "\x04GiveUnits (Left): \x07{}/4 \x04(Marine Only)   |   OWNR=7 Rscu (Right): \x04{}/4", lCount, rCount);
+        hud.printAt(10, "\x07Mineral, Geyser & Hallucination blocked by GiveUnits");
+    } else if (phase == 2) {
+        hud.printfAt(9, "\x04GiveUnits Blocked (Left): \x04{}/4   |   \x07OWNR=7 Rscu Rescued (Right): \x07{}/4", lCount, rCount);
+        hud.printAt(10, "\x07Neutral Rscu rescues Mineral, Geyser & Hallucination to P1");
+    } else {
+        hud.printfAt(9, "\x04Left Gray Fog: \x04{}/4   |   \x07Right Sight 9 + Green Select + Control: \x07{}/4", lCount, rCount);
+        hud.printAt(10, "\x07Rescued Resources hold Sight 9 daylight; Hallucination obeys P1");
+    }
+
+    setcurpl(cp);
+}

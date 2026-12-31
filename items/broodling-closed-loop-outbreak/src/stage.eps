@@ -1,0 +1,255 @@
+// One stage, two mirrored plazas on bright snow, split by a gap nothing can cross.
+//   Left : a Broodling with the stock body. It bites, but nothing is ever born.
+//   Right: the same Broodling with the whole loop. Every victim becomes two more.
+// Same city, same guns, same Broodling health on both sides. [L] starts over.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_AREA = $L("Location 2");
+
+const NEXT_UNIT  = 0x628438;
+const UNIT_COUNT = 0x582324;   // units alive, 4 bytes per type and player
+const MAX_HP     = 0x662350;   // maximum health per type (1/256)
+const VK_ARRAY   = 0x596A18;
+const KEY_L      = 0x4C;
+
+const UID_MARINE    = 0;
+const UID_TANK      = 5;
+const UID_CIVILIAN  = 15;
+const UID_BROODLING = 40;
+const UID_REVEALER  = 101;
+const UID_DEPOT     = 109;
+const UID_BARRACKS  = 111;
+
+const CAM_X  = 1040;           // middle of the black column
+const CAM_Y  = 1007;
+const MIRROR = 2080;           // left x = MIRROR - right x
+
+const COLS = 10;
+const ROWS = 5;
+const GRID_X = 1072;
+const GRID_Y = 938;
+const STEP_X = 22;
+const STEP_Y = 25;
+const ENTRY_X = 1430;          // just outside the view
+const ENTRY_Y = 988;
+const CITY = 60;               // 50 Marines, 6 Civilians, 2 Siege Tanks, Barracks, Supply Depot
+
+const BITE_RANGE = 32;
+const BITE_WAIT  = 22;
+const HEALTH     = 800;        // both Broodlings, so the first one survives the run-in
+
+const T_ENTER = 28;            // the city stands alone for a moment first
+const T_HUNT  = 24;            // ticks between two attack orders
+const T_AFTER = 72;            // ticks to look at the result
+
+const hud = StringBuffer(1024);
+var tick, sTick, camLeft, wipe, prevL, resets, restoredOk, errors;
+var infected, peak, cityR, cityL, bitersL, bornL, births, missed, done, endTick, loopOk;
+var leftCount, hurtL, killedL;
+const leftCity = EUDArray(CITY);   // units of the left city
+const leftFull = EUDArray(CITY);   // their health at the start
+const reachedAt = EUDArray(8);  // tick at which 2, 4, 8 ... infected were first alive
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function alive(uid, player) {
+    return dwread(UNIT_COUNT + (uid * 12 + player) * 4);
+}
+
+function cityOf(player) {
+    return alive(UID_MARINE, player) + alive(UID_CIVILIAN, player) + alive(UID_TANK, player)
+         + alive(UID_BARRACKS, player) + alive(UID_DEPOT, player);
+}
+
+function spawnPair(uid, x, y) {
+    spawnU(uid, P2, x, y);
+    var u = spawnU(uid, P3, MIRROR - x, y);
+    if (u == 0 || leftCount >= CITY) return;
+    leftCity[leftCount] = u;
+    leftFull[leftCount] = dwread(u + 0x08);
+    leftCount += 1;
+}
+
+function buildCity() {
+    spawnPair(UID_BARRACKS, 1152, 880);
+    spawnPair(UID_DEPOT, 1296, 864);
+    spawnPair(UID_TANK, 1240, 910);
+    spawnPair(UID_TANK, 1284, 914);
+    for (var r = 0; r < ROWS; r++) {
+        for (var c = 0; c < COLS; c++) spawnPair(UID_MARINE, GRID_X + STEP_X * c, GRID_Y + STEP_Y * r);
+    }
+    for (var i = 0; i < 3; i++) {
+        spawnPair(UID_CIVILIAN, 1232, 834 + 22 * i);
+        spawnPair(UID_CIVILIAN, 1070 + i * 3, 850 + 30 * i);
+    }
+}
+
+function clearStage() {
+    RemoveUnit(UID_BROODLING, P1);
+    RemoveUnit(UID_BROODLING, P4);
+    const types = [UID_MARINE, UID_TANK, UID_CIVILIAN, UID_BARRACKS, UID_DEPOT];
+    for (var i = 0; i < 5; i++) {
+        RemoveUnit(types[i], P2);
+        RemoveUnit(types[i], P3);
+    }
+}
+
+function beginRun() {
+    clearStage();
+    T.restoreAll();
+    if (T.isRestored()) restoredOk += 1;
+    SetDeaths(P1, SetTo, 0, UID_BROODLING);
+    SetDeaths(P4, SetTo, 0, UID_BROODLING);
+    sTick = 0; wipe = 6; camLeft = 4;
+    leftCount = 0; hurtL = 0; killedL = 0;
+    infected = 0; peak = 0; bornL = 0; births = 0; missed = 0; done = 0; endTick = 0; loopOk = 0;
+    for (var i = 0; i < 8; i++) reachedAt[i] = 0;
+}
+
+function release() {
+    T.enableOutbreak(BITE_RANGE, BITE_WAIT);
+    T.useStockBody();
+    spawnU(UID_BROODLING, P4, MIRROR - ENTRY_X, ENTRY_Y);
+    T.useOutbreakBody();
+    spawnU(UID_BROODLING, P1, ENTRY_X, ENTRY_Y);
+    loopOk = T.isLoopClosed();
+}
+
+// Nobody picks targets here: both sides are only told to go to the middle of their plaza.
+function hunt() {
+    boxLoc(LOC_WORK, 1180, 960, 16);
+    setloc(LOC_AREA, 1056, 800, 1504, 1056);
+    Order(UID_BROODLING, P1, LOC_AREA, Attack, LOC_WORK);
+    boxLoc(LOC_WORK, MIRROR - 1180, 960, 16);
+    setloc(LOC_AREA, 576, 800, 1024, 1056);
+    Order(UID_BROODLING, P4, LOC_AREA, Attack, LOC_WORK);
+}
+
+// Health taken from the left city, whole points. Nothing else hurts it, so this is what the bites did.
+function measureLeft() {
+    var sum = 0;
+    for (var i = 0; i < leftCount; i++) {
+        if (T.isAlive(leftCity[i]) == 0) continue;
+        var hp = dwread(leftCity[i] + 0x08);
+        if (hp < leftFull[i]) sum += leftFull[i] - hp;
+    }
+    hurtL = sum / 256;
+}
+
+function measure() {
+    infected = alive(UID_BROODLING, 0);
+    bitersL  = alive(UID_BROODLING, 3);
+    cityR    = cityOf(1);
+    cityL    = cityOf(2);
+    if (sTick <= T_ENTER) return;
+    if (infected > peak) peak = infected;
+    if (bitersL > 1) bornL += 1;
+    if (bitersL != 0) measureLeft();
+    else if (killedL == 0) killedL = sTick;
+    births = infected + dwread(0x58A364 + (UID_BROODLING * 12) * 4) - 1;
+    missed = 2 * (CITY - cityR) - births;
+    var goal = 2;
+    for (var i = 0; i < 7; i++) {
+        if (reachedAt[i] == 0 && infected >= goal) reachedAt[i] = sTick;
+        goal = goal * 2;
+    }
+    if (done == 0 && cityR == 0) { done = 1; endTick = sTick; }
+    if (done == 1 && sTick >= endTick + T_AFTER) done = 2;
+}
+
+function initStage() {
+    T.backupOriginals();
+    dwwrite(MAX_HP + UID_BROODLING * 4, HEALTH * 256);
+    for (var i = 0; i < 5; i++) {
+        spawnU(UID_REVEALER, P1, 720 + 160 * i, 736);
+        spawnU(UID_REVEALER, P1, 720 + 160 * i, 1136);
+    }
+    // Each infected fights only the city on its own side.
+    setcurpl(0); SetAllianceStatus(P2, Enemy); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(1); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally); SetAllianceStatus(P4, Enemy);
+    setcurpl(3); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(0);
+    beginRun();
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) { resets += 1; beginRun(); }
+    prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (wipe > 0) {
+        wipe -= 1;
+        if (wipe == 0) buildCity();
+        return;
+    }
+    sTick += 1;
+    if (sTick == T_ENTER) release();
+    if (sTick > T_ENTER && done == 0 && (sTick - T_ENTER) % T_HUNT == 1) hunt();
+    measure();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,         200);
+    SetDeaths(P8, SetTo, sTick,        201);
+    SetDeaths(P8, SetTo, infected,     202);
+    SetDeaths(P8, SetTo, cityR,        203);
+    SetDeaths(P8, SetTo, bitersL,      204);
+    SetDeaths(P8, SetTo, cityL,        205);
+    SetDeaths(P8, SetTo, births,       206);
+    SetDeaths(P8, SetTo, missed,       207);
+    SetDeaths(P8, SetTo, peak,         208);
+    SetDeaths(P8, SetTo, bornL,        209);
+    SetDeaths(P8, SetTo, done,         210);
+    SetDeaths(P8, SetTo, endTick,      211);
+    SetDeaths(P8, SetTo, loopOk,       212);
+    SetDeaths(P8, SetTo, restoredOk,   213);
+    SetDeaths(P8, SetTo, resets,       214);
+    SetDeaths(P8, SetTo, errors,       215);
+    SetDeaths(P8, SetTo, reachedAt[0], 216);
+    SetDeaths(P8, SetTo, reachedAt[1], 217);
+    SetDeaths(P8, SetTo, reachedAt[2], 218);
+    SetDeaths(P8, SetTo, reachedAt[3], 219);
+    SetDeaths(P8, SetTo, reachedAt[4], 220);
+    SetDeaths(P8, SetTo, reachedAt[5], 221);
+    SetDeaths(P8, SetTo, reachedAt[6], 222);
+    SetDeaths(P8, SetTo, hurtL,        223);
+    SetDeaths(P8, SetTo, killedL,      224);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x03Left, bite only: \x04{} vs city {}   \x03Right, bite breeds two: \x07{}\x04 vs city {}", bitersL, cityL, infected, cityR);
+    hud.printAt(10, "\x04Same city, same health on both sides.   \x07[L] Reset");
+    setcurpl(cp);
+}

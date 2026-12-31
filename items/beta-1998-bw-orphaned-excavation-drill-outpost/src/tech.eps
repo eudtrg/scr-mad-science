@@ -1,0 +1,216 @@
+// 1998 Brood War Orphaned 4K HD4 Outpost Structures — Pure Tech & Guard Module
+//
+// Part 1 (Pure 0B CHK THG2 flags=0x1000):
+//   All 8 orphaned 1998 Brood War structures omitted from every tileset CV5 table
+//   spawn natively at map load as pure CSprite/CThingy objects with stock iscripts:
+//     spr 393 -> img 756 (Lddrill.grp, 3-frame fast drill rotation)
+//     spr 416 -> img 795 (HDTwr02.grp + shadow 796, twin-spire Braxis watchtower)
+//     spr 406 -> img 779 (HDradarl.grp + shadow 780, angled Braxis radar dish)
+//     spr 410..413 -> img 787..790 (HDSTre01..04.grp, giant Braxis snow pines)
+//     spr 452 -> img 862 (HDPLNT03.grp, giant Korhal plant)
+//
+// Part 2 (Live Operational Terran Base Conversion + Safe Death Guard):
+//   Converting real Terran buildings to the orphaned 1998 structures without patching
+//   images.dat causes a null Death header crash when destroyed (original iscripts 401/337
+//   declare only Init). Patching sprites.dat[0] + images.dat[2]/[3]/[7] gives:
+//     - Refinery       (u110, spr 263 -> img 756): iscript 112 (3-frame rotation + safe Death), full=0
+//     - Missile Turret (u124, spr 259 -> img 795): iscript 120 (1-frame live anti-air fire + safe Death), full=1
+//     - Bunker         (u125, spr 262 -> img 779): iscript 116 (1-frame hold + full explosion & rubble Death), full=0
+//   All 12 modified DAT entries are captured before patching and restored cleanly on reset.
+
+const SPRITE_IMAGE_TBL  = 0x666160; // sprites.dat[0]: Image File (2B x 517, valid < 999)
+const IMAGE_CLICK_TBL   = 0x66C150; // images.dat[2]:  Clickable (1B x 999)
+const IMAGE_FULLISC_TBL = 0x66D4D8; // images.dat[3]:  Use Full Iscript (1B x 999)
+const IMAGE_ISCRIPT_TBL = 0x66EC48; // images.dat[7]:  Iscript ID (4B x 999)
+
+const CSPRITE_BASE      = 0x629D98;
+const CSPRITE_STRIDE    = 36;
+const CSPRITE_SLOTS     = 2500;
+
+// Building sprites
+const SPR_TURRET   = 259; // u124 Terran Missile Turret (stock img 296)
+const SPR_BUNKER   = 262; // u125 Terran Bunker         (stock img 304)
+const SPR_REFINERY = 263; // u110 Terran Refinery       (stock img 307)
+
+// Orphaned 1998 4K HD4 target images
+const IMG_DRILL = 756; // Lddrill.grp  (3 frames, stock isc 401)
+const IMG_RADAR = 779; // HDradarl.grp (1 frame,  stock isc 337)
+const IMG_TOWER = 795; // HDTwr02.grp  (1 frame,  stock isc 337)
+
+// Safe replacement iscripts (zero null-Death crashes, zero OOB playfram)
+const ISC_DRILL_ROTATE_SAFE  = 112; // 3-frame loop (0,1,2) + safe Death (wait 1; end)
+const ISC_TOWER_AA_FIRE_SAFE = 120; // playfram[0] + live missile fire + safe Death (wait 1; end)
+const ISC_RADAR_EXPLODE_SAFE = 116; // playfram[0] + Terran large explosion (playsnd 7 + imgol 334 + rubble)
+
+// Orphaned 1998 CHK THG2 sprite IDs (8 species)
+const THG2_SPR_DRILL  = 393;
+const THG2_SPR_RADAR  = 406;
+const THG2_SPR_TREE1  = 410;
+const THG2_SPR_TREE2  = 411;
+const THG2_SPR_TREE3  = 412;
+const THG2_SPR_TREE4  = 413;
+const THG2_SPR_TOWER  = 416;
+const THG2_SPR_PLANT  = 452;
+
+var saved = 0;
+
+var origSprTurret   = 296;
+var origSprBunker   = 304;
+var origSprRefinery = 307;
+
+var origIscDrill = 401;
+var origIscRadar = 337;
+var origIscTower = 337;
+
+var origFullDrill = 0;
+var origFullRadar = 0;
+var origFullTower = 0;
+
+var origClickDrill = 0;
+var origClickRadar = 0;
+var origClickTower = 0;
+
+var thg2MaskCache  = 0;
+var thg2CountCache = 0;
+
+function writeSpriteImageSafe(sprId, imgId) {
+    if (sprId < 517 && imgId < 999) {
+        wwrite(SPRITE_IMAGE_TBL + sprId * 2, imgId);
+    }
+}
+
+function init() {
+    if (saved != 0) return;
+    origSprTurret   = wread(SPRITE_IMAGE_TBL + SPR_TURRET   * 2);
+    origSprBunker   = wread(SPRITE_IMAGE_TBL + SPR_BUNKER   * 2);
+    origSprRefinery = wread(SPRITE_IMAGE_TBL + SPR_REFINERY * 2);
+
+    origIscDrill = dwread(IMAGE_ISCRIPT_TBL + IMG_DRILL * 4);
+    origIscRadar = dwread(IMAGE_ISCRIPT_TBL + IMG_RADAR * 4);
+    origIscTower = dwread(IMAGE_ISCRIPT_TBL + IMG_TOWER * 4);
+
+    origFullDrill = bread(IMAGE_FULLISC_TBL + IMG_DRILL);
+    origFullRadar = bread(IMAGE_FULLISC_TBL + IMG_RADAR);
+    origFullTower = bread(IMAGE_FULLISC_TBL + IMG_TOWER);
+
+    origClickDrill = bread(IMAGE_CLICK_TBL + IMG_DRILL);
+    origClickRadar = bread(IMAGE_CLICK_TBL + IMG_RADAR);
+    origClickTower = bread(IMAGE_CLICK_TBL + IMG_TOWER);
+
+    saved = 1;
+}
+
+// One-time operational outpost conversion patch (safe against hdr=0 Death crash).
+function applyOutpostPatch() {
+    if (saved == 0) init();
+
+    // 1) Rotating Screw Drill Refinery (u110 -> img 756, ISC 112, full=0, click=1)
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_DRILL * 4, ISC_DRILL_ROTATE_SAFE);
+    bwrite(IMAGE_FULLISC_TBL  + IMG_DRILL,     0);
+    bwrite(IMAGE_CLICK_TBL    + IMG_DRILL,     1);
+    writeSpriteImageSafe(SPR_REFINERY, IMG_DRILL);
+
+    // 2) Twin-Spire Braxis Watchtower Turret (u124 -> img 795, ISC 120 live AA fire, full=1, click=1)
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_TOWER * 4, ISC_TOWER_AA_FIRE_SAFE);
+    bwrite(IMAGE_FULLISC_TBL  + IMG_TOWER,     1);
+    bwrite(IMAGE_CLICK_TBL    + IMG_TOWER,     1);
+    writeSpriteImageSafe(SPR_TURRET, IMG_TOWER);
+
+    // 3) Angled Braxis Radar Bunker (u125 -> img 779, ISC 116 large explosion, full=0, click=1)
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_RADAR * 4, ISC_RADAR_EXPLODE_SAFE);
+    bwrite(IMAGE_FULLISC_TBL  + IMG_RADAR,     0);
+    bwrite(IMAGE_CLICK_TBL    + IMG_RADAR,     1);
+    writeSpriteImageSafe(SPR_BUNKER, IMG_RADAR);
+}
+
+// Full restoration to stock Brood War DAT values.
+function restoreStock() {
+    if (saved == 0) init();
+
+    writeSpriteImageSafe(SPR_REFINERY, origSprRefinery);
+    writeSpriteImageSafe(SPR_TURRET,   origSprTurret);
+    writeSpriteImageSafe(SPR_BUNKER,   origSprBunker);
+
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_DRILL * 4, origIscDrill);
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_RADAR * 4, origIscRadar);
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_TOWER * 4, origIscTower);
+
+    bwrite(IMAGE_FULLISC_TBL + IMG_DRILL, origFullDrill);
+    bwrite(IMAGE_FULLISC_TBL + IMG_RADAR, origFullRadar);
+    bwrite(IMAGE_FULLISC_TBL + IMG_TOWER, origFullTower);
+
+    bwrite(IMAGE_CLICK_TBL + IMG_DRILL, origClickDrill);
+    bwrite(IMAGE_CLICK_TBL + IMG_RADAR, origClickRadar);
+    bwrite(IMAGE_CLICK_TBL + IMG_TOWER, origClickTower);
+}
+
+function isPatchActive() {
+    if (wread(SPRITE_IMAGE_TBL + SPR_REFINERY * 2) != IMG_DRILL) return 0;
+    if (wread(SPRITE_IMAGE_TBL + SPR_TURRET   * 2) != IMG_TOWER) return 0;
+    if (wread(SPRITE_IMAGE_TBL + SPR_BUNKER   * 2) != IMG_RADAR) return 0;
+    if (dwread(IMAGE_ISCRIPT_TBL + IMG_DRILL * 4)  != ISC_DRILL_ROTATE_SAFE)  return 0;
+    if (dwread(IMAGE_ISCRIPT_TBL + IMG_TOWER * 4)  != ISC_TOWER_AA_FIRE_SAFE) return 0;
+    if (dwread(IMAGE_ISCRIPT_TBL + IMG_RADAR * 4)  != ISC_RADAR_EXPLODE_SAFE) return 0;
+    return 1;
+}
+
+function isStockRestored() {
+    if (saved == 0) return 0;
+    if (wread(SPRITE_IMAGE_TBL + SPR_REFINERY * 2) != origSprRefinery) return 0;
+    if (wread(SPRITE_IMAGE_TBL + SPR_TURRET   * 2) != origSprTurret)   return 0;
+    if (wread(SPRITE_IMAGE_TBL + SPR_BUNKER   * 2) != origSprBunker)   return 0;
+    if (dwread(IMAGE_ISCRIPT_TBL + IMG_DRILL * 4)  != origIscDrill)    return 0;
+    if (dwread(IMAGE_ISCRIPT_TBL + IMG_RADAR * 4)  != origIscRadar)    return 0;
+    if (dwread(IMAGE_ISCRIPT_TBL + IMG_TOWER * 4)  != origIscTower)    return 0;
+    if (bread(IMAGE_FULLISC_TBL + IMG_DRILL)       != origFullDrill)   return 0;
+    if (bread(IMAGE_FULLISC_TBL + IMG_RADAR)       != origFullRadar)   return 0;
+    if (bread(IMAGE_FULLISC_TBL + IMG_TOWER)       != origFullTower)   return 0;
+    if (bread(IMAGE_CLICK_TBL + IMG_DRILL)         != origClickDrill)  return 0;
+    if (bread(IMAGE_CLICK_TBL + IMG_RADAR)         != origClickRadar)  return 0;
+    if (bread(IMAGE_CLICK_TBL + IMG_TOWER)         != origClickTower)  return 0;
+    return 1;
+}
+
+// Read-only scan of the CSprite pool confirming all 8 pure CHK THG2 species loaded natively.
+function scanOrphanedThg2Sprites() {
+    var mask = 0;
+    var cnt  = 0;
+    for (var i = 0; i < CSPRITE_SLOTS; i++) {
+        var sid = wread(CSPRITE_BASE + i * CSPRITE_STRIDE + 0x08);
+        if (sid == THG2_SPR_DRILL) {
+            mask |= 1;
+            cnt += 1;
+        } else if (sid == THG2_SPR_RADAR) {
+            mask |= 2;
+            cnt += 1;
+        } else if (sid == THG2_SPR_TREE1) {
+            mask |= 4;
+            cnt += 1;
+        } else if (sid == THG2_SPR_TREE2) {
+            mask |= 8;
+            cnt += 1;
+        } else if (sid == THG2_SPR_TREE3) {
+            mask |= 16;
+            cnt += 1;
+        } else if (sid == THG2_SPR_TREE4) {
+            mask |= 32;
+            cnt += 1;
+        } else if (sid == THG2_SPR_TOWER) {
+            mask |= 64;
+            cnt += 1;
+        } else if (sid == THG2_SPR_PLANT) {
+            mask |= 128;
+            cnt += 1;
+        }
+    }
+    thg2MaskCache  = mask;
+    thg2CountCache = cnt;
+}
+
+function getThg2SpeciesMask() {
+    return thg2MaskCache;
+}
+
+function getThg2TotalCount() {
+    return thg2CountCache;
+}

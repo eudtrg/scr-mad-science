@@ -1,0 +1,14 @@
+// 아비터가 처음 은폐장을 펼치는 명령은 유지한다.
+var initial;
+var idle;
+function enable() {
+    initial = bread(0x662EE7);
+    idle = bread(0x6648DF);
+    bwrite(0x662EE7, 160);
+    bwrite(0x6648DF, 160);
+}
+function restore() {
+    bwrite(0x662EE7, initial);
+    bwrite(0x6648DF, idle);
+    return (bread(0x662EE7) == initial && bread(0x6648DF) == idle) ? 1 : 0;
+}

@@ -1,0 +1,286 @@
+// Pure technique module: LO-locked luminous brush via special-overlay origin tracking
+// (imgolorig on image 543) combined with independent effect sprite stamping (sprol).
+//
+// When Battlecruiser animation 7 (CastSpell) runs on a unit whose main image carries a
+// special overlay table (e.g., Siege Turret stankt.loa or Wraith phoenix.lol), the engine
+// spawns child image 543 with the LO-tracking flag set. Every facing update automatically
+// refreshes child image 543's (x_off, y_off) from the parent's special overlay file.
+// Redirecting image 543's iscript to a periodic sprol loop (249 -> sprite 309 every 3f, or
+// 232 -> sprite 373 every 2f) stamps persistent luminous markers at the exact cannon tip
+// or nose tip in world space with zero trigger coordinate math.
+
+const IMAGES_FULL_ISC  = 0x66D4D8; // images.dat usesFullIscript (1B x 999)
+const IMAGES_DRAW_FUNC = 0x669E28; // images.dat drawFunction (1B x 999)
+const IMAGES_ISCRIPT   = 0x66EC48; // images.dat iscript (4B x 999)
+const SPRITES_IMAGE    = 0x666160; // sprites.dat primary image (2B x 517)
+const ORDERS_TECH      = 0x664E00; // orders.dat tech (1B x 189)
+const ORDERS_ANIM      = 0x664D40; // orders.dat animation (1B x 189)
+
+const CSPRITE_BASE     = 0x629D98; // CSprite pool base (36B x 2500)
+const CSPRITE_ID_EPD   = EPD(0x629D98 + 8);
+const CSPRITE_STRIDE   = 9;        // 36 bytes = 9 dwords
+const CSPRITE_COUNT    = 2500;
+
+// Key image, sprite, iscript, and order constants
+const IMG_SIEGE_TURRET = 254; // terran\stankt.grp  (special overlay: stankt.loa)
+const IMG_WRAITH       = 243; // terran\phoenix.grp (special overlay: phoenix.lol)
+const IMG_BATTLECR     = 218; // terran\BattleCr.grp (special overlay: battlecr.lol)
+const IMG_BC_SHADOW    = 219; // Battlecruiser shadow spawned by iscript 66 Init
+const IMG_BRUSH_NIB    = 543; // Yamato charge orb spawned by imgolorig(543)
+
+// Three high-contrast luminous dot images held frozen via iscript 289
+const IMG_DOT_GOLD     = 531; // 14x14 incandescent golden-white core (remapping 1)
+const IMG_DOT_CYAN     = 524; // 18x18 electric cyan-blue orb (remapping 3)
+const IMG_DOT_GREEN    = 523; // 20x16 neon green dot (draw function 13)
+
+const SPR_STAMP_TURRET = 309; // Stamped every 3 frames by iscript 249 (silent loop)
+const SPR_STAMP_WRAITH = 373; // Stamped every 2 frames by iscript 232
+
+const ISC_BC_ORIGIN    = 66;  // Contains imgolorig(543) in animation 7
+const ISC_STAMP_3F     = 249; // playfram 0 -> wait 1 -> sigorder 1 -> wait 1 -> [sprol 309; wait 3]
+const ISC_STAMP_2F     = 232; // playfram 0 -> wait 1 -> sigorder 1 -> [wait 2; sprol 373]
+const ISC_QUICK_END    = 250; // playfram 0 -> wait 2 -> end (suppresses stray BC shadow)
+const ISC_STATIC_HOLD  = 289; // wait 125 -> loop (permanent static display)
+
+const ORD_ATTACH_CAST  = 144; // Plague order: animation 7 (CastSpell)
+const ORD_REBUILD_IMG  = 174; // Sprite image rebuild: cleanly strips all child overlays
+const TECH_NONE        = 44;  // Zero energy, no research requirement
+
+const DRAW_REMAPPING   = 9;
+const DRAW_SOLID_GREEN = 13;
+
+var tablesSaved = 0;
+
+// Saved stock table values for exact restoration
+var bakTurretIsc   = 0; var bakTurretFull  = 0;
+var bakWraithIsc   = 0; var bakWraithFull  = 0;
+var bakBcShadIsc   = 0;
+var bakNibIsc      = 0; var bakNibFull     = 0;
+var bakSpr309Img   = 0; var bakSpr373Img   = 0;
+var bakOrd144Tech  = 0; var bakOrd144Anim  = 0;
+var bakGoldIsc     = 0; var bakGoldDraw    = 0; var bakGoldFull  = 0;
+var bakCyanIsc     = 0; var bakCyanDraw    = 0; var bakCyanFull  = 0;
+var bakGreenIsc    = 0; var bakGreenDraw   = 0; var bakGreenFull = 0;
+
+function saveStockTables() {
+    if (tablesSaved != 0) return;
+
+    bakTurretIsc  = dwread(IMAGES_ISCRIPT + IMG_SIEGE_TURRET * 4);
+    bakTurretFull = bread(IMAGES_FULL_ISC + IMG_SIEGE_TURRET);
+
+    bakWraithIsc  = dwread(IMAGES_ISCRIPT + IMG_WRAITH * 4);
+    bakWraithFull = bread(IMAGES_FULL_ISC + IMG_WRAITH);
+
+    bakBcShadIsc  = dwread(IMAGES_ISCRIPT + IMG_BC_SHADOW * 4);
+
+    bakNibIsc     = dwread(IMAGES_ISCRIPT + IMG_BRUSH_NIB * 4);
+    bakNibFull    = bread(IMAGES_FULL_ISC + IMG_BRUSH_NIB);
+
+    bakSpr309Img  = wread(SPRITES_IMAGE + SPR_STAMP_TURRET * 2);
+    bakSpr373Img  = wread(SPRITES_IMAGE + SPR_STAMP_WRAITH * 2);
+
+    bakOrd144Tech = bread(ORDERS_TECH + ORD_ATTACH_CAST);
+    bakOrd144Anim = bread(ORDERS_ANIM + ORD_ATTACH_CAST);
+
+    bakGoldIsc    = dwread(IMAGES_ISCRIPT + IMG_DOT_GOLD * 4);
+    bakGoldDraw   = bread(IMAGES_DRAW_FUNC + IMG_DOT_GOLD);
+    bakGoldFull   = bread(IMAGES_FULL_ISC + IMG_DOT_GOLD);
+
+    bakCyanIsc    = dwread(IMAGES_ISCRIPT + IMG_DOT_CYAN * 4);
+    bakCyanDraw   = bread(IMAGES_DRAW_FUNC + IMG_DOT_CYAN);
+    bakCyanFull   = bread(IMAGES_FULL_ISC + IMG_DOT_CYAN);
+
+    bakGreenIsc   = dwread(IMAGES_ISCRIPT + IMG_DOT_GREEN * 4);
+    bakGreenDraw  = bread(IMAGES_DRAW_FUNC + IMG_DOT_GREEN);
+    bakGreenFull  = bread(IMAGES_FULL_ISC + IMG_DOT_GREEN);
+
+    tablesSaved = 1;
+}
+
+// Configures persistent luminous dot images and zero-cost CastSpell trigger (Order 144).
+function activateCompassTech() {
+    saveStockTables();
+
+    // Freeze all 3 dot images permanently via iscript 289
+    bwrite(IMAGES_FULL_ISC + IMG_DOT_GOLD, 0);
+    bwrite(IMAGES_DRAW_FUNC + IMG_DOT_GOLD, DRAW_REMAPPING);
+    dwwrite(IMAGES_ISCRIPT + IMG_DOT_GOLD * 4, ISC_STATIC_HOLD);
+
+    bwrite(IMAGES_FULL_ISC + IMG_DOT_CYAN, 0);
+    bwrite(IMAGES_DRAW_FUNC + IMG_DOT_CYAN, DRAW_REMAPPING);
+    dwwrite(IMAGES_ISCRIPT + IMG_DOT_CYAN * 4, ISC_STATIC_HOLD);
+
+    bwrite(IMAGES_FULL_ISC + IMG_DOT_GREEN, 0);
+    bwrite(IMAGES_DRAW_FUNC + IMG_DOT_GREEN, DRAW_SOLID_GREEN);
+    dwwrite(IMAGES_ISCRIPT + IMG_DOT_GREEN * 4, ISC_STATIC_HOLD);
+
+    // Default stamped images for turret ring (309) and Wraith ribbon (373)
+    wwrite(SPRITES_IMAGE + SPR_STAMP_TURRET * 2, IMG_DOT_GOLD);
+    wwrite(SPRITES_IMAGE + SPR_STAMP_WRAITH * 2, IMG_DOT_CYAN);
+
+    // Keep brush nib image 543 at full_iscript=0 so parent idle changes never disrupt its loop
+    bwrite(IMAGES_FULL_ISC + IMG_BRUSH_NIB, 0);
+    dwwrite(IMAGES_ISCRIPT + IMG_BRUSH_NIB * 4, ISC_STAMP_3F);
+
+    // Remove research & energy barrier on Order 144 while preserving animation 7 (CastSpell)
+    bwrite(ORDERS_TECH + ORD_ATTACH_CAST, TECH_NONE);
+    bwrite(ORDERS_ANIM + ORD_ATTACH_CAST, 7);
+}
+
+// Temporarily equips a unit's main image with iscript 66 during spawn (suppressing stray shadow 219).
+function beginOriginScriptWindow(mainImgId) {
+    saveStockTables();
+    bwrite(IMAGES_FULL_ISC + mainImgId, 1);
+    dwwrite(IMAGES_ISCRIPT + mainImgId * 4, ISC_BC_ORIGIN);
+    dwwrite(IMAGES_ISCRIPT + IMG_BC_SHADOW * 4, ISC_QUICK_END);
+}
+
+// Restores the unit's main image and shadow iscript immediately after spawn.
+function endOriginScriptWindow(mainImgId) {
+    if (tablesSaved == 0) return;
+    if (mainImgId == IMG_SIEGE_TURRET) {
+        dwwrite(IMAGES_ISCRIPT + IMG_SIEGE_TURRET * 4, bakTurretIsc);
+        bwrite(IMAGES_FULL_ISC + IMG_SIEGE_TURRET, bakTurretFull);
+    } else if (mainImgId == IMG_WRAITH) {
+        dwwrite(IMAGES_ISCRIPT + IMG_WRAITH * 4, bakWraithIsc);
+        bwrite(IMAGES_FULL_ISC + IMG_WRAITH, bakWraithFull);
+    }
+    dwwrite(IMAGES_ISCRIPT + IMG_BC_SHADOW * 4, bakBcShadIsc);
+}
+
+// Arms 1-tick Order 144 (CastSpell anim 7 -> imgolorig 543) with chosen brush stamp iscript.
+// Works on both ground subunits (Siege Turret) and flying units (Wraith / Battlecruiser).
+function armAttachBrush(u, brushIscriptId) {
+    if (u == 0) return 0;
+    bwrite(IMAGES_FULL_ISC + IMG_BRUSH_NIB, 0);
+    dwwrite(IMAGES_ISCRIPT + IMG_BRUSH_NIB * 4, brushIscriptId);
+
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+
+    // Match moveTarget & waypoints to current position so range, facing, and halt checks pass in 1 tick
+    wwrite(u + 0x10, ux);
+    wwrite(u + 0x12, uy);
+    wwrite(u + 0x18, ux);
+    wwrite(u + 0x1A, uy);
+    wwrite(u + 0x1C, ux);
+    wwrite(u + 0x1E, uy);
+    wwrite(u + 0x58, ux);
+    wwrite(u + 0x5A, uy);
+    dwwrite(u + 0x5C, 0);
+
+    bwrite(u + 0x57, 0);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xF5); // clear turning (0x02) and nobrk (0x08)
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ATTACH_CAST);
+    return 1;
+}
+
+// Returns 1 if Order 144 completed its cast transition (orderState == 2).
+function didAttachFire(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4E) == 2) return 1;
+    return 0;
+}
+
+// Arms 1-tick sprite image rebuild (Order 174) with static hold iscript 289 (full_iscript=0),
+// stripping child brush image 543 cleanly while preserving exact current facing direction.
+function beginDetachBrush(u, mainImgId) {
+    if (u == 0) return 0;
+    bwrite(IMAGES_FULL_ISC + mainImgId, 0);
+    dwwrite(IMAGES_ISCRIPT + mainImgId * 4, ISC_STATIC_HOLD);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 1);
+    bwrite(u + 0x4D, ORD_REBUILD_IMG);
+    return 1;
+}
+
+// Restores main image DAT entries on the tick after Order 174 rebuilds the sprite.
+function endDetachBrush(mainImgId) {
+    if (tablesSaved == 0) return;
+    if (mainImgId == IMG_SIEGE_TURRET) {
+        dwwrite(IMAGES_ISCRIPT + IMG_SIEGE_TURRET * 4, bakTurretIsc);
+        bwrite(IMAGES_FULL_ISC + IMG_SIEGE_TURRET, bakTurretFull);
+    } else if (mainImgId == IMG_WRAITH) {
+        dwwrite(IMAGES_ISCRIPT + IMG_WRAITH * 4, bakWraithIsc);
+        bwrite(IMAGES_FULL_ISC + IMG_WRAITH, bakWraithFull);
+    }
+}
+
+// Selects the image spawned by turret stamp sprite 309 on the upcoming engine tick.
+function setTurretStampImage(imgId) {
+    wwrite(SPRITES_IMAGE + SPR_STAMP_TURRET * 2, imgId);
+}
+
+// Selects the image spawned by Wraith stamp sprite 373 on the upcoming engine tick.
+function setWraithStampImage(imgId) {
+    wwrite(SPRITES_IMAGE + SPR_STAMP_WRAITH * 2, imgId);
+}
+
+// Counts active independent effect sprites matching targetSpriteId across the 2500-slot CSprite pool.
+function countStampSprites(targetSpriteId) {
+    var cnt = 0;
+    var epd = CSPRITE_ID_EPD;
+    for (var i = 0; i < CSPRITE_COUNT; i++) {
+        if (MemoryXEPD(epd, Exactly, targetSpriteId, 0xFFFF)) cnt += 1;
+        epd += CSPRITE_STRIDE;
+    }
+    return cnt;
+}
+
+// Restores every modified DAT table entry back to its exact saved stock value.
+function restoreStockTables() {
+    if (tablesSaved == 0) return 0;
+
+    dwwrite(IMAGES_ISCRIPT + IMG_SIEGE_TURRET * 4, bakTurretIsc);
+    bwrite(IMAGES_FULL_ISC + IMG_SIEGE_TURRET, bakTurretFull);
+
+    dwwrite(IMAGES_ISCRIPT + IMG_WRAITH * 4, bakWraithIsc);
+    bwrite(IMAGES_FULL_ISC + IMG_WRAITH, bakWraithFull);
+
+    dwwrite(IMAGES_ISCRIPT + IMG_BC_SHADOW * 4, bakBcShadIsc);
+
+    dwwrite(IMAGES_ISCRIPT + IMG_BRUSH_NIB * 4, bakNibIsc);
+    bwrite(IMAGES_FULL_ISC + IMG_BRUSH_NIB, bakNibFull);
+
+    wwrite(SPRITES_IMAGE + SPR_STAMP_TURRET * 2, bakSpr309Img);
+    wwrite(SPRITES_IMAGE + SPR_STAMP_WRAITH * 2, bakSpr373Img);
+
+    bwrite(ORDERS_TECH + ORD_ATTACH_CAST, bakOrd144Tech);
+    bwrite(ORDERS_ANIM + ORD_ATTACH_CAST, bakOrd144Anim);
+
+    dwwrite(IMAGES_ISCRIPT + IMG_DOT_GOLD * 4, bakGoldIsc);
+    bwrite(IMAGES_DRAW_FUNC + IMG_DOT_GOLD, bakGoldDraw);
+    bwrite(IMAGES_FULL_ISC + IMG_DOT_GOLD, bakGoldFull);
+
+    dwwrite(IMAGES_ISCRIPT + IMG_DOT_CYAN * 4, bakCyanIsc);
+    bwrite(IMAGES_DRAW_FUNC + IMG_DOT_CYAN, bakCyanDraw);
+    bwrite(IMAGES_FULL_ISC + IMG_DOT_CYAN, bakCyanFull);
+
+    dwwrite(IMAGES_ISCRIPT + IMG_DOT_GREEN * 4, bakGreenIsc);
+    bwrite(IMAGES_DRAW_FUNC + IMG_DOT_GREEN, bakGreenDraw);
+    bwrite(IMAGES_FULL_ISC + IMG_DOT_GREEN, bakGreenFull);
+
+    return 1;
+}
+
+// Verifies every modified DAT table entry matches its saved stock value.
+function isStockRestored() {
+    if (tablesSaved == 0) return 1;
+    if (dwread(IMAGES_ISCRIPT + IMG_SIEGE_TURRET * 4) != bakTurretIsc) return 0;
+    if (bread(IMAGES_FULL_ISC + IMG_SIEGE_TURRET) != bakTurretFull) return 0;
+    if (dwread(IMAGES_ISCRIPT + IMG_WRAITH * 4) != bakWraithIsc) return 0;
+    if (bread(IMAGES_FULL_ISC + IMG_WRAITH) != bakWraithFull) return 0;
+    if (dwread(IMAGES_ISCRIPT + IMG_BC_SHADOW * 4) != bakBcShadIsc) return 0;
+    if (dwread(IMAGES_ISCRIPT + IMG_BRUSH_NIB * 4) != bakNibIsc) return 0;
+    if (bread(IMAGES_FULL_ISC + IMG_BRUSH_NIB) != bakNibFull) return 0;
+    if (wread(SPRITES_IMAGE + SPR_STAMP_TURRET * 2) != bakSpr309Img) return 0;
+    if (wread(SPRITES_IMAGE + SPR_STAMP_WRAITH * 2) != bakSpr373Img) return 0;
+    if (bread(ORDERS_TECH + ORD_ATTACH_CAST) != bakOrd144Tech) return 0;
+    if (bread(ORDERS_ANIM + ORD_ATTACH_CAST) != bakOrd144Anim) return 0;
+    if (dwread(IMAGES_ISCRIPT + IMG_DOT_GOLD * 4) != bakGoldIsc) return 0;
+    if (dwread(IMAGES_ISCRIPT + IMG_DOT_CYAN * 4) != bakCyanIsc) return 0;
+    if (dwread(IMAGES_ISCRIPT + IMG_DOT_GREEN * 4) != bakGreenIsc) return 0;
+    return 1;
+}

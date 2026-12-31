@@ -1,0 +1,866 @@
+// 2-Act Split-Arena Desert Stage: Optical Flare Building Detector Lobotomy & 4-Marine Bunker Myopia
+//
+// Terrain: Bright sunny golden Desert (ERA 5, 0x0090) bisected at exact screen center
+//          (tx = 32, wx = 1024..1056) by a 1-tile pitch-black unwalkable divider (0x0001).
+// Vision Isolation:
+//   - Left Control side belongs to Red P3; Right Blinded side belongs to Red P2.
+//   - P2 and P3 share identical Red player color with Shared Vision strictly OFF,
+//     so Left structures (Sight 10-11) never share vision or detection with Right blinded ones.
+//   - Only P1 owns Map Revealers so the player camera stays fully sunlit with zero fog leak to P2/P3.
+//
+// Act 1 ([J] Detector Lobotomy, North Arena CAM = 1040, 896):
+//   - Left (Normal Red P3) vs Right (Blinded Red P2): identical 100%-HP Photon Cannon + Missile Turret
+//     + Spore Colony framed well inside screen margins (sx 80..112 Left / 528..560 Right, 0% burn).
+//   - 3 Blue P1 Medics stand inside the Right lane (sx = 376), fire Optical Flare onto all 3 Right
+//     buildings via Command Card (3 bright white flashes), then exit cleanly 0.5s after impact.
+//   - Identical cloaked squads (2 Dark Templars + 2 Cloaked Wraiths) strike both halves simultaneously:
+//       Left Normal towers detect and blow up all 4 cloaked attackers (3/3 towers 100% intact).
+//       Right Blinded towers lose detection permanently, fire 0 shots, and all 3 explode!
+//
+// Act 2 ([K] 4-Marine Bunker Myopia, South Arena CAM = 1040, 1536):
+//   - Left (Normal Red P3 4-Marine Bunker, Sight 10) vs Right (Blinded Red P2 4-Marine Bunker, Sight 2).
+//   - 1 Blue P1 Medic inside the Right lane (sx = 400) casts Optical Flare onto the Right Bunker
+//     (large white flash), then exits cleanly 0.5s after impact (zero corpse clutter).
+//   - Beat 2a (4.1-tile stand-off): 2 Blue P1 Hydralisks patrol 4.1 tiles in front of each Bunker.
+//       Left Normal Bunker immediately blasts and kills BOTH (2/2 kills, crimson blood pools);
+//       Right Blinded Bunker fires 0 shots while both Blue Hydralisks patrol alive right in front!
+//   - Beat 2b (1.0-tile doorstep rush): the 2 surviving Right Hydralisks rush up to 1.0 tile of the
+//       Right Blinded Bunker -> all 4 Marines erupt with muzzle flashes and kill BOTH (2/2 kills)!
+//
+// [L] Reset active act   |   [O] Restore exact stock DAT bytes
+import tech as T;
+
+const WORK = $L("Location 1");
+const CAM  = $L("Location 2");
+
+// Shared center camera X (screen_x = wx - 720 -> divider wx 1024..1056 at screen_x 304..336)
+const CAM_X  = 1040;
+const CAM1_Y = 896;   // Act 1 North Arena: screen_y = wy - 704, safe world_y [732..957]
+const CAM2_Y = 1536;  // Act 2 South Arena: screen_y = wy - 1344, safe world_y [1372..1597]
+
+// Unit IDs
+const UID_MARINE   = 0;
+const UID_WRAITH   = 8;
+const UID_MEDIC    = 34;
+const UID_HYDRA    = 38;
+const UID_DT       = 61;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_TURRET   = 124;
+const UID_BUNKER   = 125;
+const UID_SPORE    = 144;
+const UID_PYLON    = 156;
+const UID_CANNON   = 162;
+
+// Orders & flags
+const ORD_MOVE        = 6;
+const ORD_ATTACK_UNIT = 10;
+const ORD_ENTER_TRANS = 92;
+const ORD_HOLD        = 107;
+const INVINCIBLE      = 0x04000000;
+const IN_TRANSPORT    = 0x00000060;
+const STATUS_DISABLED = 0x00000400;
+
+// Standard memory addresses
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const NEXT_UNIT   = 0x628438;
+const TECH_SC_RES = 0x58CF44; // 12 players x 24 SC techs
+const TECH_BW_RES = 0x58F140; // 12 players x 20 BW techs (id 24..43)
+const UPG_SC_RES  = 0x58D2B0; // 12 players x 46 SC upgrades
+
+// Modes & synchronized key relay ([J]=1, [K]=2, [L]=3, [O]=4)
+const SCENE_ACT1   = 1;
+const SCENE_ACT2   = 2;
+const REQ_RESET    = 3;
+const REQ_RESTORE  = 4;
+
+const KEY_VKS = [0x4A, 0x4B, 0x4C, 0x4F]; // J, K, L, O
+const INPUT   = Db(8);
+const keyDown = EUDArray(4);
+const hud     = StringBuffer(1024);
+
+// Act 1 Geometry (tile-aligned 2x2 buildings inset with 48-80px outer margins; zero edge clipping!)
+// Cross-divider clearance >= 288px (9.0 tiles >> 7-tile 224px tower range -> zero cross-lane leak!)
+const TOWER_CNT   = 3;
+const TOWER_UID   = [UID_CANNON, UID_TURRET, UID_SPORE];
+const L_TOWER_X   = [832, 800, 832];    // screen_x: 112, 80, 112
+const R_TOWER_X   = [1248, 1280, 1248]; // screen_x: 528, 560, 528
+const TOWER_Y     = [768, 832, 896];    // screen_y: 64, 128, 192
+
+// Act 1 Right Medics clearly INSIDE Right lane (sx = 376, 40px right of center black divider!)
+// screen: (376,64), (376,128), (376,192) -> Flare targets (528,64), (560,128), (528,192)
+const A1_MED_X    = [1096, 1096, 1096];
+const A1_MED_Y    = [768, 832, 896];
+
+// Act 1 Cloaked Strike Squad (2 DTs + 2 Cloaked Wraiths per side, butterfly mirror outward from center)
+const STRIKE_CNT  = 4;
+const STRIKE_UID  = [UID_DT, UID_DT, UID_WRAITH, UID_WRAITH];
+const L_STRIKE_X  = [992, 992, 960, 960];
+const R_STRIKE_X  = [1088, 1088, 1120, 1120];
+const STRIKE_Y    = [768, 824, 820, 888];
+
+// Act 2 Geometry (3x2 Bunkers inset with 48px outer margins; 268px cross-divider clearance > 240px range!)
+const L_BUNK_X    = 816;  // screen (96, 128)
+const R_BUNK_X    = 1264; // screen (544, 128)
+const BUNK_Y      = 1472;
+const A2_MED_X    = 1120; // screen (400, 156): 64px inside Right lane -> Flare onto Right Bunker (544, 128)
+const A2_MED_Y    = 1500;
+
+// Act 2 Target Squad: 2 Blue P1 Hydralisks per side (55 HP -> fast lethal kills & crimson blood pools!)
+// Beat 2a: dx = 180px center / 4.1t edge vertical patrol; Beat 2b: rush to dx = 72px (1.0t doorstep!)
+const TGT_CNT     = 2;
+const L_TGT_X     = [996, 996];   // screen_x = 276 (4.1t east of Left Bunker)
+const R_TGT_X     = [1084, 1084]; // screen_x = 364 (4.1t west of Right Bunker)
+const R_TGT_CLOSE = [1192, 1192]; // screen_x = 472 (1.0t doorstep of Right Bunker)
+const TGT_Y       = [1444, 1500];
+const TGT_PAT_Y0  = [1420, 1476];
+const TGT_PAT_Y1  = [1468, 1524];
+
+const MAR_CNT     = 4;
+
+// Actor handles
+const leftTowers     = EUDArray(TOWER_CNT);
+const rightTowers    = EUDArray(TOWER_CNT);
+const leftTowerPCd   = EUDArray(TOWER_CNT);
+const rightTowerPCd  = EUDArray(TOWER_CNT);
+const act1Medics     = EUDArray(TOWER_CNT);
+const leftStrikers   = EUDArray(STRIKE_CNT);
+const rightStrikers  = EUDArray(STRIKE_CNT);
+var leftPylon        = 0;
+var rightPylon       = 0;
+
+var leftBunker       = 0;
+var rightBunker      = 0;
+var act2Medic        = 0;
+const leftMarines    = EUDArray(MAR_CNT);
+const rightMarines   = EUDArray(MAR_CNT);
+const leftMarPCd     = EUDArray(MAR_CNT);
+const rightMarPCd    = EUDArray(MAR_CNT);
+const leftTargets    = EUDArray(TGT_CNT);
+const rightTargets   = EUDArray(TGT_CNT);
+
+// Stage state
+var tick           = 0;
+var scene          = 0;
+var sceneAge       = 0;
+var ready          = 0;
+var request        = 0;
+var pendingBuild   = 0;
+var resets         = 0;
+
+// Act 1 telemetry
+var act1BlindCount    = 0;
+var act1AssaultPhase  = 0; // 0 = casting 3 flares, 1 = 0.5s flash hold -> clean medic exit, 2 = assault active
+var act1WaitTimer     = 0;
+var act1LeftTowers    = 0;
+var act1RightTowers   = 0;
+var act1LeftStrikers  = 0;
+var act1RightStrikers = 0;
+var act1LeftShots     = 0;
+var act1RightShots    = 0;
+var act1CannonsPwr    = 0;
+
+// Act 2 telemetry
+var act2LeftLoaded     = 0;
+var act2RightLoaded    = 0;
+var act2BunkerBlind    = 0;
+var act2Phase          = 0; // 0 = flare cast, 1 = 0.5s flash hold -> medic exit, 2 = Beat 2a (4.1t), 3 = Beat 2b (1.0t)
+var act2PhaseAge       = 0;
+var act2LeftShots      = 0;
+var act2RightShotsPre  = 0;
+var act2RightShotsPost = 0;
+var act2LeftKills      = 0;
+var act2RightKills     = 0;
+var act2RightAlivePre  = 0;
+
+var errors             = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cy) {
+    boxLoc(CAM, CAM_X, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(CAM);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function setFacing(u, dir256) {
+    if (T.isAlive(u) == 0) return;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+}
+
+function issueAttackTarget(u, target) {
+    if (T.isAlive(u) == 0 || T.isAlive(target) == 0) return;
+    wwrite(u + 0x58, wread(target + 0x28));
+    wwrite(u + 0x5A, wread(target + 0x2A));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ATTACK_UNIT);
+}
+
+function issueMoveXY(u, x, y) {
+    if (T.isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+function issueHold(u, dir256) {
+    if (T.isAlive(u) == 0) return;
+    setFacing(u, dir256);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function issueEnterBunker(marine, bunker) {
+    if (T.isAlive(marine) == 0 || T.isAlive(bunker) == 0) return;
+    wwrite(marine + 0x58, wread(bunker + 0x28));
+    wwrite(marine + 0x5A, wread(bunker + 0x2A));
+    dwwrite(marine + 0x5C, bunker);
+    bwrite(marine + 0x4E, 0);
+    bwrite(marine + 0x54, 0);
+    bwrite(marine + 0x4D, ORD_ENTER_TRANS);
+}
+
+// Synchronized key relay via unused P7/P8/P9 alliance bits ([J]=1, [K]=2, [L]=3, [O]=4).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7 && p != 8) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= ((n >> 1) & 1) << 14;
+    links |= ((n >> 2) & 1) << 16;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 4; k++) {
+            if (bread(KEYS + KEY_VKS[k]) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1)
+          + ((bread(ALLIES + 7) & 1) * 2)
+          + ((bread(ALLIES + 8) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        bwrite(ALLIES + 8, 0);
+        request = n;
+    }
+}
+
+function clearDynamicUnits() {
+    RemoveUnit(UID_MEDIC,  P1);
+    RemoveUnit(UID_DT,     P1);
+    RemoveUnit(UID_WRAITH, P1);
+    RemoveUnit(UID_HYDRA,  P1);
+
+    RemoveUnit(UID_CANNON, P2);
+    RemoveUnit(UID_TURRET, P2);
+    RemoveUnit(UID_SPORE,  P2);
+    RemoveUnit(UID_PYLON,  P2);
+    RemoveUnit(UID_BUNKER, P2);
+    RemoveUnit(UID_MARINE, P2);
+
+    RemoveUnit(UID_CANNON, P3);
+    RemoveUnit(UID_TURRET, P3);
+    RemoveUnit(UID_SPORE,  P3);
+    RemoveUnit(UID_PYLON,  P3);
+    RemoveUnit(UID_BUNKER, P3);
+    RemoveUnit(UID_MARINE, P3);
+
+    for (var i = 0; i < TOWER_CNT; i++) {
+        leftTowers[i]    = 0;
+        rightTowers[i]   = 0;
+        leftTowerPCd[i]  = 0;
+        rightTowerPCd[i] = 0;
+        act1Medics[i]    = 0;
+    }
+    for (var s = 0; s < STRIKE_CNT; s++) {
+        leftStrikers[s]  = 0;
+        rightStrikers[s] = 0;
+    }
+    leftPylon   = 0;
+    rightPylon  = 0;
+
+    leftBunker  = 0;
+    rightBunker = 0;
+    act2Medic   = 0;
+    for (var m = 0; m < MAR_CNT; m++) {
+        leftMarines[m]  = 0;
+        rightMarines[m] = 0;
+        leftMarPCd[m]   = 0;
+        rightMarPCd[m]  = 0;
+    }
+    for (var t = 0; t < TGT_CNT; t++) {
+        leftTargets[t]  = 0;
+        rightTargets[t] = 0;
+    }
+
+    act1BlindCount     = 0;
+    act1AssaultPhase   = 0;
+    act1WaitTimer      = 0;
+    act1LeftTowers     = 0;
+    act1RightTowers    = 0;
+    act1LeftStrikers   = 0;
+    act1RightStrikers  = 0;
+    act1LeftShots      = 0;
+    act1RightShots     = 0;
+    act1CannonsPwr     = 0;
+
+    act2LeftLoaded     = 0;
+    act2RightLoaded    = 0;
+    act2BunkerBlind    = 0;
+    act2Phase          = 0;
+    act2PhaseAge       = 0;
+    act2LeftShots      = 0;
+    act2RightShotsPre  = 0;
+    act2RightShotsPost = 0;
+    act2LeftKills      = 0;
+    act2RightKills     = 0;
+    act2RightAlivePre  = 0;
+}
+
+function startAct(targetScene) {
+    scene = targetScene;
+    sceneAge = 0;
+    ready = 0;
+    clearDynamicUnits();
+    T.applyBuildingFlare();
+    pendingBuild = targetScene;
+    if (targetScene == SCENE_ACT1) aimCamera(CAM1_Y);
+    else aimCamera(CAM2_Y);
+}
+
+function buildAct1() {
+    // Hidden off-screen Pylons 6 tiles outer-side of Cannons (screen_x = -80 / +720, invisible & invincible)
+    leftPylon  = spawnUnit(UID_PYLON, P3, 640,  768, 4);
+    rightPylon = spawnUnit(UID_PYLON, P2, 1440, 768, 4);
+    if (leftPylon != 0)  dwwrite(leftPylon + 0xDC,  dwread(leftPylon + 0xDC)  | INVINCIBLE);
+    if (rightPylon != 0) dwwrite(rightPylon + 0xDC, dwread(rightPylon + 0xDC) | INVINCIBLE);
+
+    // Identical 100%-Full-HP Red Detector Trios (zero burning fire on start!)
+    for (var i = 0; i < TOWER_CNT; i++) {
+        leftTowers[i]  = spawnUnit(TOWER_UID[i], P3, L_TOWER_X[i], TOWER_Y[i], 4);
+        rightTowers[i] = spawnUnit(TOWER_UID[i], P2, R_TOWER_X[i], TOWER_Y[i], 4);
+    }
+
+    // 3 Blue P1 Medics clearly INSIDE the Right lane (sx = 376) to cast Optical Flare via Command Card
+    for (var m = 0; m < TOWER_CNT; m++) {
+        var med = spawnUnit(UID_MEDIC, P1, A1_MED_X[m], A1_MED_Y[m], 4);
+        act1Medics[m] = med;
+        if (med != 0) {
+            wwrite(med + 0xA2, 200 * 256);
+            issueHold(med, 64); // Face East toward Right towers
+        }
+    }
+
+    aimCamera(CAM1_Y);
+    ready = 1;
+}
+
+function spawnAct1Pair(sStart, sEnd) {
+    for (var s = sStart; s < sEnd; s++) {
+        var uid = STRIKE_UID[s];
+        var lu = spawnUnit(uid, P1, L_STRIKE_X[s], STRIKE_Y[s], 4);
+        leftStrikers[s] = lu;
+        if (lu != 0) {
+            if (uid == UID_DT) {
+                dwwrite(lu + 0x08, 12 * 256);
+                dwwrite(lu + 0x60, 4 * 256);
+                setFacing(lu, 192);
+            } else {
+                dwwrite(lu + 0x08, 28 * 256);
+                wwrite(lu + 0xA2, 200 * 256);
+                dwwrite(lu + 0xDC, dwread(lu + 0xDC) | 0x300); // Instant full cloak
+                dwwrite(lu + 0xE4, 0x80000000);                // Sync translucent cloak shader on frame 1
+                bwrite(lu + 0x91, 0);
+                setFacing(lu, 192);
+            }
+        }
+
+        var ru = spawnUnit(uid, P1, R_STRIKE_X[s], STRIKE_Y[s], 4);
+        rightStrikers[s] = ru;
+        if (ru != 0) {
+            if (uid == UID_DT) {
+                dwwrite(ru + 0x08, 12 * 256);
+                dwwrite(ru + 0x60, 4 * 256);
+                setFacing(ru, 64);
+            } else {
+                dwwrite(ru + 0x08, 28 * 256);
+                wwrite(ru + 0xA2, 200 * 256);
+                dwwrite(ru + 0xDC, dwread(ru + 0xDC) | 0x300); // Instant full cloak
+                dwwrite(ru + 0xE4, 0x80000000);                // Sync translucent cloak shader on frame 1
+                bwrite(ru + 0x91, 0);
+                setFacing(ru, 64);
+            }
+        }
+    }
+}
+
+function firstLiveTower(isRight) {
+    for (var i = 0; i < TOWER_CNT; i++) {
+        var u = (isRight == 0) ? leftTowers[i] : rightTowers[i];
+        if (T.isAlive(u) != 0) return u;
+    }
+    return 0;
+}
+
+function buildAct2() {
+    leftBunker  = spawnUnit(UID_BUNKER, P3, L_BUNK_X, BUNK_Y, 4);
+    rightBunker = spawnUnit(UID_BUNKER, P2, R_BUNK_X, BUNK_Y, 4);
+
+    // Spawn 4 Marines right touching each Bunker and immediately load them inside
+    for (var m = 0; m < MAR_CNT; m++) {
+        var dx = (m - 1) * 16 - 8;
+        var lm = spawnUnit(UID_MARINE, P3, L_BUNK_X + dx, BUNK_Y + 34, 4);
+        leftMarines[m] = lm;
+        if (lm != 0 && leftBunker != 0) issueEnterBunker(lm, leftBunker);
+
+        var rm = spawnUnit(UID_MARINE, P2, R_BUNK_X + dx, BUNK_Y + 34, 4);
+        rightMarines[m] = rm;
+        if (rm != 0 && rightBunker != 0) issueEnterBunker(rm, rightBunker);
+    }
+
+    // 1 Blue P1 Medic clearly INSIDE Right lane (sx = 400) to cast Optical Flare onto Right Bunker
+    act2Medic = spawnUnit(UID_MEDIC, P1, A2_MED_X, A2_MED_Y, 4);
+    if (act2Medic != 0) {
+        wwrite(act2Medic + 0xA2, 200 * 256);
+        issueHold(act2Medic, 32); // Face NE toward Right Bunker
+    }
+
+    aimCamera(CAM2_Y);
+    ready = 1;
+}
+
+function spawnAct2Targets() {
+    for (var t = 0; t < TGT_CNT; t++) {
+        var lt = spawnUnit(UID_HYDRA, P1, L_TGT_X[t], TGT_Y[t], 4);
+        leftTargets[t] = lt;
+        if (lt != 0) {
+            dwwrite(lt + 0x08, 52 * 256); // 52 HP -> ~9 Gauss shots (~1.3s each, 2/2 killed in ~2.6s!)
+            issueMoveXY(lt, L_TGT_X[t], TGT_PAT_Y0[t]);
+        }
+
+        var rt = spawnUnit(UID_HYDRA, P1, R_TGT_X[t], TGT_Y[t], 4);
+        rightTargets[t] = rt;
+        if (rt != 0) {
+            dwwrite(rt + 0x08, 52 * 256);
+            issueMoveXY(rt, R_TGT_X[t], TGT_PAT_Y0[t]);
+        }
+    }
+}
+
+function stepAct1() {
+    // Hold Right Photon Cannon cooldown only during Medic setup so Medics never take fire or die
+    if (act1AssaultPhase <= 1) {
+        var rc = rightTowers[0];
+        if (T.isAlive(rc) != 0) {
+            bwrite(rc + 0x55, 22);
+            bwrite(rc + 0x56, 22);
+            rightTowerPCd[0] = 22;
+        }
+    }
+
+    // Keep Left Spore Colony topped up (100% green, zero off-creep chip)
+    if (T.isAlive(leftTowers[2]) != 0 && dwread(leftTowers[2] + 0x08) < 120 * 256) {
+        dwwrite(leftTowers[2] + 0x08, 120 * 256);
+    }
+
+    // Count blinded Right towers (retain peak count so telemetry stays 3 after towers explode)
+    var bc = 0;
+    for (var i = 0; i < TOWER_CNT; i++) {
+        if (T.isBlind(rightTowers[i]) != 0) bc += 1;
+    }
+    if (bc > act1BlindCount) act1BlindCount = bc;
+
+    if (act1AssaultPhase == 0 && bc == TOWER_CNT) {
+        act1AssaultPhase = 1;
+        act1WaitTimer = 12; // 0.5s hold so all 3 white Optical Flare flashes shine cleanly
+        for (var m = 0; m < TOWER_CNT; m++) {
+            if (T.isAlive(act1Medics[m]) != 0) issueHold(act1Medics[m], 64);
+        }
+    } else if (act1AssaultPhase == 1) {
+        if (act1WaitTimer > 0) {
+            act1WaitTimer -= 1;
+        } else {
+            // Cleanly remove all 3 Medics (zero corpses, zero auto-heal clutter!) & launch cloaked strike
+            RemoveUnit(UID_MEDIC, P1);
+            for (var m = 0; m < TOWER_CNT; m++) act1Medics[m] = 0;
+            spawnAct1Pair(2, 4); // Cloaked Wraiths surge in first
+            act1WaitTimer = 0;
+            act1AssaultPhase = 2;
+        }
+    } else if (act1AssaultPhase == 2) {
+        act1WaitTimer += 1;
+        if (act1WaitTimer == 16) spawnAct1Pair(0, 1); // DT #1
+        if (act1WaitTimer == 30) spawnAct1Pair(1, 2); // DT #2 (staggered so Left Cannon 1-shots both cleanly!)
+        var ltgt = firstLiveTower(0);
+        var rtgt = firstLiveTower(1);
+        for (var s = 0; s < STRIKE_CNT; s++) {
+            var lu = leftStrikers[s];
+            if (T.isAlive(lu) != 0 && ltgt != 0) {
+                var lpick = (s >= 2 && T.isAlive(leftTowers[1]) != 0) ? leftTowers[1] : ltgt;
+                if (bread(lu + 0x4D) != ORD_ATTACK_UNIT || T.isAlive(dwread(lu + 0x5C)) == 0) {
+                    issueAttackTarget(lu, lpick);
+                }
+            }
+            var ru = rightStrikers[s];
+            if (T.isAlive(ru) != 0) {
+                if (rtgt != 0) {
+                    if (bread(ru + 0x4D) != ORD_ATTACK_UNIT || T.isAlive(dwread(ru + 0x5C)) == 0) {
+                        issueAttackTarget(ru, rtgt);
+                    }
+                } else if (bread(ru + 0x4D) != ORD_HOLD) {
+                    issueHold(ru, 64);
+                }
+            }
+        }
+    }
+
+    // Telemetry sampling
+    var lta = 0;
+    var rta = 0;
+    for (var i = 0; i < TOWER_CNT; i++) {
+        var lt = leftTowers[i];
+        if (T.isAlive(lt) != 0) {
+            lta += 1;
+            var gcd = bread(lt + 0x55);
+            var acd = bread(lt + 0x56);
+            var cd  = (gcd >= acd) ? gcd : acd;
+            if (cd > leftTowerPCd[i] && cd >= 10) act1LeftShots += 1;
+            leftTowerPCd[i] = cd;
+        }
+        var rt = rightTowers[i];
+        if (T.isAlive(rt) != 0) {
+            rta += 1;
+            var rgcd = bread(rt + 0x55);
+            var racd = bread(rt + 0x56);
+            var rcd  = (rgcd >= racd) ? rgcd : racd;
+            if (act1AssaultPhase == 2 && rcd > rightTowerPCd[i] && rcd >= 10) act1RightShots += 1;
+            rightTowerPCd[i] = rcd;
+        }
+    }
+    act1LeftTowers  = lta;
+    act1RightTowers = rta;
+
+    var pwr = 0;
+    if (T.isAlive(leftTowers[0]) != 0  && (dwread(leftTowers[0]  + 0xDC) & STATUS_DISABLED) == 0) pwr += 1;
+    if (T.isAlive(rightTowers[0]) != 0 && (dwread(rightTowers[0] + 0xDC) & STATUS_DISABLED) == 0) pwr += 1;
+    act1CannonsPwr = pwr;
+
+    var lsa = 0;
+    var rsa = 0;
+    for (var s = 0; s < STRIKE_CNT; s++) {
+        if (T.isAlive(leftStrikers[s]) != 0)  lsa += 1;
+        if (T.isAlive(rightStrikers[s]) != 0) rsa += 1;
+    }
+    act1LeftStrikers  = lsa;
+    act1RightStrikers = rsa;
+}
+
+function stepAct2() {
+    // Load Marines into both Bunkers; hold Right Marines cooldown during Medic Flare cast (phase 0..1)
+    // so Medic never takes fire or leaves a corpse!
+    var ll = 0;
+    var rl = 0;
+    for (var m = 0; m < MAR_CNT; m++) {
+        var lm = leftMarines[m];
+        if (T.isAlive(lm) != 0) {
+            if ((dwread(lm + 0xDC) & IN_TRANSPORT) != 0) {
+                ll += 1;
+                var lcd = bread(lm + 0x55);
+                if (act2Phase >= 2 && lcd > leftMarPCd[m] && lcd >= 10) act2LeftShots += 1;
+                leftMarPCd[m] = lcd;
+            } else if (leftBunker != 0 && bread(lm + 0x4D) != ORD_ENTER_TRANS) {
+                issueEnterBunker(lm, leftBunker);
+            }
+        }
+        var rm = rightMarines[m];
+        if (T.isAlive(rm) != 0) {
+            if ((dwread(rm + 0xDC) & IN_TRANSPORT) != 0) {
+                rl += 1;
+                if (act2Phase <= 1) {
+                    bwrite(rm + 0x55, 20);
+                    bwrite(rm + 0x56, 20);
+                    rightMarPCd[m] = 20;
+                } else {
+                    var rcd = bread(rm + 0x55);
+                    if (rcd > rightMarPCd[m] && rcd >= 10) {
+                        if (act2Phase == 2) act2RightShotsPre += 1;
+                        else act2RightShotsPost += 1;
+                    }
+                    rightMarPCd[m] = rcd;
+                }
+            } else if (rightBunker != 0 && bread(rm + 0x4D) != ORD_ENTER_TRANS) {
+                issueEnterBunker(rm, rightBunker);
+            }
+        }
+    }
+    act2LeftLoaded  = ll;
+    act2RightLoaded = rl;
+
+    act2BunkerBlind = T.isBlind(rightBunker);
+
+    if (act2Phase == 0 && act2BunkerBlind == 1 && ll == MAR_CNT && rl == MAR_CNT) {
+        act2Phase = 1;
+        act2PhaseAge = 0;
+        if (T.isAlive(act2Medic) != 0) issueHold(act2Medic, 32);
+    } else if (act2Phase == 1) {
+        act2PhaseAge += 1;
+        // 0.5s hold so the giant white Optical Flare flash on the Right Bunker shines clearly -> clean exit!
+        if (act2PhaseAge >= 12) {
+            RemoveUnit(UID_MEDIC, P1);
+            act2Medic = 0;
+            act2Phase = 2;
+            act2PhaseAge = 0;
+            spawnAct2Targets();
+        }
+    } else if (act2Phase == 2) {
+        act2PhaseAge += 1;
+        // Beat 2a (4.1t vertical patrol): Left Normal Bunker slaughters BOTH (2/2 kills, red blood pools!)
+        // while Right Blinded Bunker fires 0 shots and BOTH Blue Hydralisks patrol alive!
+        if (act2PhaseAge == 24 || act2PhaseAge == 54) {
+            for (var t = 0; t < TGT_CNT; t++) {
+                var ty = (act2PhaseAge == 24) ? TGT_PAT_Y1[t] : TGT_PAT_Y0[t];
+                if (T.isAlive(leftTargets[t]) != 0)  issueMoveXY(leftTargets[t],  L_TGT_X[t], ty);
+                if (T.isAlive(rightTargets[t]) != 0) issueMoveXY(rightTargets[t], R_TGT_X[t], ty);
+            }
+        }
+        var la = 0;
+        var ra = 0;
+        for (var t = 0; t < TGT_CNT; t++) {
+            if (T.isAlive(leftTargets[t]) != 0)  la += 1;
+            if (T.isAlive(rightTargets[t]) != 0) ra += 1;
+        }
+        act2LeftKills     = TGT_CNT - la;
+        act2RightAlivePre = ra;
+
+        // After 3.25s (78 ticks, Left 2/2 dead in crimson blood pools), rush Right survivors to 1.0t doorstep!
+        if (act2PhaseAge >= 78 && (act2LeftKills == TGT_CNT || act2PhaseAge >= 115)) {
+            act2Phase = 3;
+            act2PhaseAge = 0;
+            for (var t = 0; t < TGT_CNT; t++) {
+                if (T.isAlive(rightTargets[t]) != 0) {
+                    issueMoveXY(rightTargets[t], R_TGT_CLOSE[t], TGT_Y[t]);
+                }
+            }
+        }
+    } else if (act2Phase == 3) {
+        act2PhaseAge += 1;
+        var la = 0;
+        var ra = 0;
+        for (var t = 0; t < TGT_CNT; t++) {
+            if (T.isAlive(leftTargets[t]) != 0) la += 1;
+            var rt = rightTargets[t];
+            if (T.isAlive(rt) != 0) {
+                ra += 1;
+                if (wread(rt + 0x28) < 1184 && bread(rt + 0x4D) != ORD_MOVE) {
+                    issueMoveXY(rt, R_TGT_CLOSE[t], TGT_Y[t]);
+                } else if (wread(rt + 0x28) >= 1184 && bread(rt + 0x4D) != ORD_HOLD) {
+                    issueHold(rt, 64);
+                }
+            }
+        }
+        act2LeftKills  = TGT_CNT - la;
+        act2RightKills = TGT_CNT - ra;
+    }
+}
+
+function initStage() {
+    T.init();
+    T.applyBuildingFlare();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P12);
+
+    // Strictly isolate P2 & P3 vision (zero Shared Vision between any pair!)
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P3, Enemy);
+    RunAIScript("Turn OFF Shared Vision for Player 2");
+    RunAIScript("Turn OFF Shared Vision for Player 3");
+
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P3, Ally);
+    RunAIScript("Turn OFF Shared Vision for Player 1");
+    RunAIScript("Turn OFF Shared Vision for Player 3");
+
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Ally);
+    RunAIScript("Turn OFF Shared Vision for Player 1");
+    RunAIScript("Turn OFF Shared Vision for Player 2");
+    setcurpl(cp);
+
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+    bwrite(ALLIES + 8, 0);
+
+    // Guarantee techs & upgrades
+    bwrite(TECH_SC_RES + 0 * 24 + 9,  1); // P1 Cloaking Field
+    bwrite(TECH_BW_RES + 0 * 20 + 6,  1); // P1 Optical Flare (30 - 24 = 6)
+    bwrite(UPG_SC_RES  + 0 * 46 + 9,  3); // P1 Ship Weapons +3
+    bwrite(UPG_SC_RES  + 0 * 46 + 13, 3); // P1 Protoss Ground Weapons +3
+    bwrite(UPG_SC_RES  + 1 * 46 + 16, 1); // P2 U-238 Shells (6-tile Bunker range)
+    bwrite(UPG_SC_RES  + 2 * 46 + 16, 1); // P3 U-238 Shells (6-tile Bunker range)
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+    SetResources(P3, SetTo, 0, OreAndGas);
+
+    // Off-screen survival anchors far northwest (20+ tiles from Act 1, 35+ tiles from Act 2)
+    var s1 = spawnUnit(UID_DEPOT, P1, 128, 128, 8);
+    if (s1 != 0) dwwrite(s1 + 0xDC, dwread(s1 + 0xDC) | INVINCIBLE);
+    var s2 = spawnUnit(UID_DEPOT, P2, 256, 128, 8);
+    if (s2 != 0) dwwrite(s2 + 0xDC, dwread(s2 + 0xDC) | INVINCIBLE);
+    var s3 = spawnUnit(UID_DEPOT, P3, 384, 128, 8);
+    if (s3 != 0) dwwrite(s3 + 0xDC, dwread(s3 + 0xDC) | INVINCIBLE);
+
+    // P1-ONLY Map Revealers off-stage (full camera brightness for P1; zero vision leak to P2/P3!)
+    spawnUnit(UID_REVEALER, P1, 864,  672,  16);
+    spawnUnit(UID_REVEALER, P1, 1216, 672,  16);
+    spawnUnit(UID_REVEALER, P1, 864,  1120, 16);
+    spawnUnit(UID_REVEALER, P1, 1216, 1120, 16);
+
+    spawnUnit(UID_REVEALER, P1, 864,  1312, 16);
+    spawnUnit(UID_REVEALER, P1, 1216, 1312, 16);
+    spawnUnit(UID_REVEALER, P1, 864,  1760, 16);
+    spawnUnit(UID_REVEALER, P1, 1216, 1760, 16);
+
+    aimCamera(CAM1_Y);
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2) {
+        startAct(SCENE_ACT1);
+    }
+    if (scene == 0) return;
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == SCENE_ACT1) {
+            startAct(SCENE_ACT1);
+        } else if (r == SCENE_ACT2) {
+            startAct(SCENE_ACT2);
+        } else if (r == REQ_RESET) {
+            resets += 1;
+            startAct(scene);
+        } else if (r == REQ_RESTORE) {
+            T.restoreStock();
+        }
+        return;
+    }
+
+    if (pendingBuild != 0) {
+        var pb = pendingBuild;
+        pendingBuild = 0;
+        if (pb == SCENE_ACT1) buildAct1();
+        else buildAct2();
+        return;
+    }
+
+    sceneAge += 1;
+    if (scene == SCENE_ACT1) stepAct1();
+    else stepAct2();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                      200);
+    SetDeaths(P8, SetTo, scene,                     201);
+    SetDeaths(P8, SetTo, ready,                     202);
+    SetDeaths(P8, SetTo, T.isPatchApplied(),        203);
+    SetDeaths(P8, SetTo, T.isStockRestored(),       204);
+    SetDeaths(P8, SetTo, T.getUseWeaponTargeting(), 205);
+    SetDeaths(P8, SetTo, act1BlindCount,            206);
+    SetDeaths(P8, SetTo, act1AssaultPhase,          207);
+    SetDeaths(P8, SetTo, act1LeftTowers,            208);
+    SetDeaths(P8, SetTo, act1RightTowers,           209);
+    SetDeaths(P8, SetTo, act1LeftStrikers,          210);
+    SetDeaths(P8, SetTo, act1RightStrikers,         211);
+    SetDeaths(P8, SetTo, act1LeftShots,             212);
+    SetDeaths(P8, SetTo, act1RightShots,            213);
+    SetDeaths(P8, SetTo, act1CannonsPwr,            214);
+    SetDeaths(P8, SetTo, act2LeftLoaded,            215);
+    SetDeaths(P8, SetTo, act2RightLoaded,           216);
+    SetDeaths(P8, SetTo, act2BunkerBlind,           217);
+    SetDeaths(P8, SetTo, act2Phase,                 218);
+    SetDeaths(P8, SetTo, act2LeftShots,             219);
+    SetDeaths(P8, SetTo, act2RightShotsPre,         220);
+    SetDeaths(P8, SetTo, act2RightShotsPost,        221);
+    SetDeaths(P8, SetTo, act2LeftKills,             222);
+    SetDeaths(P8, SetTo, act2RightKills,            223);
+    SetDeaths(P8, SetTo, resets,                    224);
+    SetDeaths(P8, SetTo, sceneAge,                  225);
+    SetDeaths(P8, SetTo, act2RightAlivePre,         226);
+    SetDeaths(P8, SetTo, errors,                    227);
+}
+
+function drawHud() {
+    observe();
+    if (scene == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == SCENE_ACT1) {
+        hud.printfAt(9, "\x03Detector Lobotomy: \x04Left Normal ({}/3)   \x07Right Blinded ({}/3, Shots: {})", act1LeftTowers, act1RightTowers, act1RightShots);
+        hud.printAt(10, "\x07[J] Detector Lobotomy   \x04[K] Bunker Myopia   \x04[L] Reset");
+    } else {
+        if (act2Phase <= 2) {
+            hud.printfAt(9, "\x03Bunker Myopia (>2-Tile Sight): \x04Left Kills {}/2   \x07Right Blinded: {} shots", act2LeftKills, act2RightShotsPre);
+        } else {
+            hud.printfAt(9, "\x03Bunker Myopia (2-Tile Sight): \x04Left Kills {}/2   \x07Right Blinded Kills {}/2!", act2LeftKills, act2RightKills);
+        }
+        hud.printAt(10, "\x04[J] Detector Lobotomy   \x07[K] Bunker Myopia   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

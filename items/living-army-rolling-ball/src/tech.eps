@@ -1,0 +1,451 @@
+// 살아 있는 유닛을 공 표면 자리에 붙여 함께 굴리고, 구르는 동안 사방으로 쏘게 한다.
+// 순서: setup() 한 번 -> 소유자를 넘긴 다음 틱에 attach(u) -> 매 틱 stepBall(...) -> 끝낼 때 burst(...)
+// 화면 출력, 키 입력, 유닛 생성은 하지 않는다.
+
+const MAX_RIDER   = 40;
+const LAYER_FRONT = 17;            // 앞쪽 반구
+const LAYER_BACK  = 3;             // 뒤쪽 반구 (가운데 유닛은 그 사이)
+const ORDER_HOLD  = 107;
+const ORDER_LAYER = 169;           // 유닛 종류의 높이 값을 그림에 다시 옮기는 오더
+const FLAG_COLLIDE = 0x00100000;
+const FLAG_HOLD    = 0x08000000;
+const FLAG_BUSY    = 0x00001000;
+const UNIT_LAYER = 0x663150;       // units.dat 높이 (u8)
+const WEP_ANGLE  = 0x656990;       // weapons.dat 공격 각도 (u8)
+const GLIDE_SPEED = 0x1000;        // 0이 아니고, 먼 경유점까지의 거리보다 작으면 된다
+const FLY_TICKS   = 15;
+
+const ST_NONE = 0;
+const ST_RIDE = 1;
+const ST_FLY  = 2;
+const ST_LAND = 3;
+const ST_FREE = 4;
+
+// 붙일 수 있는 종류와 그 무기 (마린, 파이어뱃, 히드라리스크, 질럿)
+const KIND_N   = 4;
+const KIND_UID = [0, 32, 38, 65];
+const KIND_WEP = [0, 25, 38, 64];
+
+// 공 표면의 자리 (반지름 64, 64를 더해 0..128), 사인·코사인 표 (한 바퀴 4096), 내릴 때 흩어질 자리, 깊이에 따른 안쪽 채우기 비율
+const SEAT_X = [
+    23, 112, 37, 109, 46, 64, 1, 61, 108, 67,
+    86, 72, 27, 12, 127, 78, 101, 14, 114, 88,
+    44, 81, 11, 52, 13, 41, 119, 123, 29, 5,
+    56, 95, 24, 40, 92, 113, 85, 41, 75, 78,
+];
+const SEAT_Y = [
+    15, 105, 94, 19, 80, 28, 67, 128, 60, 33,
+    93, 113, 35, 100, 73, 3, 40, 85, 90, 13,
+    9, 119, 78, 110, 34, 119, 39, 51, 114, 45,
+    2, 118, 57, 62, 20, 82, 87, 20, 55, 64,
+];
+const SEAT_Z = [
+    62, 75, 14, 69, 123, 11, 72, 66, 18, 120,
+    117, 24, 21, 56, 59, 53, 110, 98, 34, 94,
+    37, 91, 30, 107, 88, 40, 43, 85, 82, 46,
+    78, 50, 114, 5, 27, 101, 8, 104, 2, 126,
+];
+const SIN_T = [
+    0, 25, 50, 75, 101, 126, 151, 176, 201, 226,
+    251, 276, 302, 327, 352, 377, 402, 427, 452, 477,
+    503, 528, 553, 578, 603, 628, 653, 678, 704, 729,
+    754, 779, 804, 829, 854, 879, 904, 929, 955, 980,
+    1005, 1030, 1055, 1080, 1105, 1130, 1155, 1180, 1205, 1230,
+    1255, 1280, 1306, 1331, 1356, 1381, 1406, 1431, 1456, 1481,
+    1506, 1531, 1556, 1581, 1606, 1631, 1656, 1681, 1706, 1731,
+    1756, 1781, 1806, 1831, 1856, 1881, 1906, 1931, 1956, 1981,
+    2006, 2031, 2055, 2080, 2105, 2130, 2155, 2180, 2205, 2230,
+    2255, 2280, 2305, 2329, 2354, 2379, 2404, 2429, 2454, 2479,
+    2503, 2528, 2553, 2578, 2603, 2628, 2652, 2677, 2702, 2727,
+    2752, 2776, 2801, 2826, 2851, 2875, 2900, 2925, 2949, 2974,
+    2999, 3024, 3048, 3073, 3098, 3122, 3147, 3172, 3196, 3221,
+    3246, 3270, 3295, 3320, 3344, 3369, 3393, 3418, 3442, 3467,
+    3492, 3516, 3541, 3565, 3590, 3614, 3639, 3663, 3688, 3712,
+    3737, 3761, 3786, 3810, 3835, 3859, 3883, 3908, 3932, 3957,
+    3981, 4005, 4030, 4054, 4078, 4103, 4127, 4151, 4176, 4200,
+    4224, 4249, 4273, 4297, 4321, 4346, 4370, 4394, 4418, 4442,
+    4467, 4491, 4515, 4539, 4563, 4587, 4612, 4636, 4660, 4684,
+    4708, 4732, 4756, 4780, 4804, 4828, 4852, 4876, 4900, 4924,
+    4948, 4972, 4996, 5020, 5044, 5068, 5092, 5115, 5139, 5163,
+    5187, 5211, 5235, 5259, 5282, 5306, 5330, 5354, 5377, 5401,
+    5425, 5449, 5472, 5496, 5520, 5543, 5567, 5591, 5614, 5638,
+    5661, 5685, 5708, 5732, 5756, 5779, 5803, 5826, 5850, 5873,
+    5897, 5920, 5943, 5967, 5990, 6014, 6037, 6060, 6084, 6107,
+    6130, 6154, 6177, 6200, 6223, 6247,
+];
+const COS_T = [
+    16384, 16384, 16384, 16384, 16384, 16384, 16383, 16383, 16383, 16382,
+    16382, 16382, 16381, 16381, 16380, 16380, 16379, 16378, 16378, 16377,
+    16376, 16375, 16375, 16374, 16373, 16372, 16371, 16370, 16369, 16368,
+    16367, 16365, 16364, 16363, 16362, 16360, 16359, 16358, 16356, 16355,
+    16353, 16352, 16350, 16348, 16347, 16345, 16343, 16341, 16340, 16338,
+    16336, 16334, 16332, 16330, 16328, 16326, 16324, 16321, 16319, 16317,
+    16315, 16312, 16310, 16308, 16305, 16303, 16300, 16298, 16295, 16292,
+    16290, 16287, 16284, 16281, 16279, 16276, 16273, 16270, 16267, 16264,
+    16261, 16258, 16255, 16251, 16248, 16245, 16242, 16238, 16235, 16232,
+    16228, 16225, 16221, 16218, 16214, 16210, 16207, 16203, 16199, 16195,
+    16192, 16188, 16184, 16180, 16176, 16172, 16168, 16164, 16160, 16156,
+    16151, 16147, 16143, 16138, 16134, 16130, 16125, 16121, 16116, 16112,
+    16107, 16103, 16098, 16093, 16088, 16084, 16079, 16074, 16069, 16064,
+    16059, 16054, 16049, 16044, 16039, 16034, 16029, 16024, 16018, 16013,
+    16008, 16002, 15997, 15991, 15986, 15980, 15975, 15969, 15964, 15958,
+    15952, 15946, 15941, 15935, 15929, 15923, 15917, 15911, 15905, 15899,
+    15893, 15887, 15881, 15875, 15868, 15862, 15856, 15849, 15843, 15837,
+    15830, 15824, 15817, 15810, 15804, 15797, 15791, 15784, 15777, 15770,
+    15763, 15757, 15750, 15743, 15736, 15729, 15722, 15715, 15707, 15700,
+    15693, 15686, 15679, 15671, 15664, 15656, 15649, 15642, 15634, 15627,
+    15619, 15611, 15604, 15596, 15588, 15581, 15573, 15565, 15557, 15549,
+    15541, 15533, 15525, 15517, 15509, 15501, 15493, 15485, 15476, 15468,
+    15460, 15451, 15443, 15435, 15426, 15418, 15409, 15401, 15392, 15383,
+    15375, 15366, 15357, 15349, 15340, 15331, 15322, 15313, 15304, 15295,
+    15286, 15277, 15268, 15259, 15250, 15240, 15231, 15222, 15213, 15203,
+    15194, 15184, 15175, 15166, 15156, 15146,
+];
+const SPOT_X = [
+    22, 0 - 28, 4, 35, 0 - 64, 61, 0 - 20, 0 - 39, 84, 0 - 87,
+    42, 31, 0 - 94, 110, 0 - 67, 0 - 15, 95, 0 - 128, 93, 0 - 6,
+    0 - 89, 141, 0 - 119, 33, 75, 0 - 147, 143, 0 - 62, 0 - 55, 147,
+    0 - 164, 93, 30, 0 - 140, 179, 0 - 124, 1, 126, 0 - 189, 153,
+];
+const SPOT_Y = [
+    0, 12, 0 - 23, 21, 0 - 5, 0 - 18, 35, 0 - 35, 14, 17,
+    0 - 42, 46, 0 - 25, 0 - 11, 45, 0 - 56, 38, 2, 0 - 44, 63,
+    0 - 50, 9, 39, 0 - 68, 62, 0 - 22, 0 - 31, 69, 0 - 72, 36,
+    20, 0 - 68, 81, 0 - 51, 0 - 7, 63, 0 - 87, 65, 0 - 8, 0 - 55,
+];
+const FILL = [
+    256, 254, 252, 250, 248, 247, 245, 243, 241, 240,
+    238, 236, 235, 233, 232, 230, 229, 228, 226, 225,
+    223, 222, 221, 220, 218, 217, 216, 215, 214, 212,
+    211, 210, 209, 208, 207, 206, 205, 204, 203, 202,
+    201, 200, 199, 198, 197, 196, 195, 194, 194, 193,
+    192, 191, 190, 189, 189, 188, 187, 186, 185, 185,
+    184, 183, 182, 182, 181, 180,
+];
+
+const rU     = EUDArray(MAX_RIDER);
+const rE     = EUDArray(MAX_RIDER);
+const rState = EUDArray(MAX_RIDER);
+const rAge   = EUDArray(MAX_RIDER);
+const rLayer = EUDArray(MAX_RIDER);   // 0 원래, 1 앞, 2 뒤
+const rWait  = EUDArray(MAX_RIDER);   // 층 바꾸는 오더를 기다리는 중
+const rOffX  = EUDArray(MAX_RIDER);   // 공 중심에서 자리까지 (1/256 px)
+const rOffY  = EUDArray(MAX_RIDER);
+const rGoX   = EUDArray(MAX_RIDER);   // 다음 프레임에 있어야 할 곳 (1/256 px)
+const rGoY   = EUDArray(MAX_RIDER);
+const s34 = EUDArray(MAX_RIDER);      // 붙기 전 이동 칸
+const s48 = EUDArray(MAX_RIDER);
+const s27 = EUDArray(MAX_RIDER);
+const s22 = EUDArray(MAX_RIDER);
+const spotUsed = EUDArray(MAX_RIDER);
+
+const oLayer = EUDArray(KIND_N);
+const oAngle = EUDArray(KIND_N);
+
+var count = 0;
+var radius = 0;
+var flips = 0;
+var side = 0;          // 이번에 층을 바꿀 쪽: 0 앞, 1 뒤
+var burstAt = 0;       // 0 이면 구르는 중, 아니면 내보낸 수 + 1
+var burstX = 0;
+var burstY = 0;
+
+// 공의 방향 (3x3, 1.0 = 16384)
+var xx, xy, xz, yx, yy, yz, zx, zy, zz;
+var remX, remY;
+
+function sar2(v)  { return ((v + 0x80000000) >> 2)  - 0x20000000; }
+function sar8(v)  { return ((v + 0x80000000) >> 8)  - 0x800000; }
+function sar12(v) { return ((v + 0x80000800) >> 12) - 0x80000; }
+function sar14(v) { return ((v + 0x80002000) >> 14) - 0x20000; }
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+function resetBall() {
+    count = 0; radius = 0; flips = 0; side = 0; burstAt = 0; remX = 0; remY = 0;
+    xx = 16384; xy = 0; xz = 0;
+    yx = 0; yy = 16384; yz = 0;
+    zx = 0; zy = 0; zz = 16384;
+    for (var i = 0; i < MAX_RIDER; i++) {
+        rState[i] = ST_NONE; rU[i] = 0; rWait[i] = 0; rLayer[i] = 0; spotUsed[i] = 0;
+    }
+}
+
+function setLayerTable(layer) {
+    for (var k = 0; k < KIND_N; k++) {
+        if (layer == 0) bwrite(UNIT_LAYER + KIND_UID[k], oLayer[k]);
+        else            bwrite(UNIT_LAYER + KIND_UID[k], layer);
+    }
+}
+
+// 원래 값을 적어 두고, 네 종류가 등 뒤의 적도 쏘게 한다
+function setup() {
+    for (var k = 0; k < KIND_N; k++) {
+        oLayer[k] = bread(UNIT_LAYER + KIND_UID[k]);
+        oAngle[k] = bread(WEP_ANGLE + KIND_WEP[k]);
+        bwrite(WEP_ANGLE + KIND_WEP[k], 128);
+    }
+    resetBall();
+}
+
+function restoreTables() {
+    for (var k = 0; k < KIND_N; k++) {
+        bwrite(UNIT_LAYER + KIND_UID[k], oLayer[k]);
+        bwrite(WEP_ANGLE + KIND_WEP[k], oAngle[k]);
+    }
+}
+
+// 홀드를 걸고 바로 표적을 찾게 한다
+function hold(e) {
+    maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+    maskwrite_epd(e + 0x54 / 4, 0, 0xFF);
+    maskwrite_epd(e + 0x4C / 4, ORDER_HOLD << 8, 0x00FFFF00);
+}
+
+function askLayer(i, e) {
+    maskwrite_epd(e + 0xDC / 4, FLAG_BUSY, FLAG_BUSY);
+    maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+    maskwrite_epd(e + 0x4C / 4, 0x01000000 | (ORDER_LAYER << 8), 0x01FFFF00);
+    rWait[i] = 1;
+}
+
+// 소유자를 넘긴 다음 틱에 부른다. 붙은 자리 번호 + 1 을 돌려준다
+function attach(u) {
+    if (count >= MAX_RIDER || burstAt != 0) return 0;
+    if (isAlive(u) == 0) return 0;
+    var i = count;
+    count += 1;
+    const e = EPD(u);
+    rU[i] = u; rE[i] = e;
+    rState[i] = ST_RIDE; rAge[i] = 0; rLayer[i] = 0; rWait[i] = 0;
+    s34[i] = dwread(u + 0x34);
+    s48[i] = wread(u + 0x48);
+    s27[i] = bread(u + 0x27);
+    s22[i] = bread(u + 0x22);
+    maskwrite_epd(e + 0xDC / 4, 0, FLAG_COLLIDE);
+    hold(e);
+    return i + 1;
+}
+
+// 16방향으로 어림한 바깥쪽 (0 위, 64 오른쪽)
+function outward(ox, oy) {
+    var a = ox;
+    var b = oy;
+    var west = 0;
+    var south = 1;
+    if (a >= 0x80000000) { a = 0 - a; west = 1; }
+    if (b >= 0x80000000) { b = 0 - b; south = 0; }
+    var d = 0;                      // 위에서 오른쪽으로 잰 각
+    if (a * 5 < b)          d = 0;
+    else if (a * 3 < b * 2) d = 16;
+    else if (a * 2 < b * 3) d = 32;
+    else if (a < b * 5)     d = 48;
+    else                    d = 64;
+    if (south != 0) d = 128 - d;
+    if (west != 0)  d = (256 - d) & 255;
+    return d;
+}
+
+// 다음 프레임에 정확히 (gx, gy) 로 가게 속도 칸을 채운다. ease 1 이면 남은 거리의 1/4 만 간다
+function glideTo(i, gx, gy, face, ease) {
+    const e = rE[i];
+    var px = dwread_epd(e + 0x2C / 4);
+    var vx = gx - px;
+    var vy = gy - dwread_epd(e + 0x30 / 4);
+    if (ease != 0) { vx = sar2(vx); vy = sar2(vy); }
+    var far = 16 | (16 << 16);
+    if (px < 512 * 256) far = 1008 | (16 << 16);
+    dwwrite_epd(e + 0x10 / 4, far);
+    dwwrite_epd(e + 0x18 / 4, far);
+    maskwrite_epd(e + 0x20 / 4, 0x00010006 | (face << 8), 0xFFFFFFF7);
+    maskwrite_epd(e + 0x24 / 4, 3 << 24, 0xFF000000);
+    dwwrite_epd(e + 0x34 / 4, 0x2000);
+    dwwrite_epd(e + 0x38 / 4, GLIDE_SPEED);
+    dwwrite_epd(e + 0x3C / 4, GLIDE_SPEED);
+    dwwrite_epd(e + 0x40 / 4, vx);
+    dwwrite_epd(e + 0x44 / 4, vy);
+    dwwrite_epd(e + 0x48 / 4, 0);
+    maskwrite_epd(e + 0x94 / 4, 9 << 24, 0xFF000000);
+    rGoX[i] = gx;
+    rGoY[i] = gy;
+}
+
+// 중심이 (dx, dy) 만큼 갔으니 그만큼 굴린다. 한 바퀴 = 4096
+function roll(dx, dy) {
+    if (radius == 0) return;
+    const unit = radius * 64;
+    var neg = 0;
+    remX += dx * 163;
+    var v = remX;
+    if (v >= 0x80000000) { v = 0 - v; neg = 1; }
+    var q = v / unit;
+    if (q > 255) q = 255;
+    if (neg != 0) remX += q * unit;
+    else          remX -= q * unit;
+    if (q != 0) {
+        const c = COS_T[q];
+        var s = SIN_T[q];
+        if (neg != 0) s = 0 - s;
+        var a = sar14(c * xx + s * zx); var b = sar14(c * zx - s * xx); xx = a; zx = b;
+        a = sar14(c * xy + s * zy); b = sar14(c * zy - s * xy); xy = a; zy = b;
+        a = sar14(c * xz + s * zz); b = sar14(c * zz - s * xz); xz = a; zz = b;
+    }
+    neg = 0;
+    remY += dy * 163;
+    v = remY;
+    if (v >= 0x80000000) { v = 0 - v; neg = 1; }
+    q = v / unit;
+    if (q > 255) q = 255;
+    if (neg != 0) remY += q * unit;
+    else          remY -= q * unit;
+    if (q != 0) {
+        const c2 = COS_T[q];
+        var s2 = SIN_T[q];
+        if (neg != 0) s2 = 0 - s2;
+        var a2 = sar14(c2 * yx + s2 * zx); var b2 = sar14(c2 * zx - s2 * yx); yx = a2; zx = b2;
+        a2 = sar14(c2 * yy + s2 * zy); b2 = sar14(c2 * zy - s2 * yy); yy = a2; zy = b2;
+        a2 = sar14(c2 * yz + s2 * zz); b2 = sar14(c2 * zz - s2 * yz); yz = a2; zz = b2;
+    }
+}
+
+// 걷기 칸과 충돌을 되돌린다
+function freeRider(i) {
+    const u = rU[i];
+    rState[i] = ST_FREE;
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x20, 0);
+    bwrite(u + 0x22, s22[i]);
+    bwrite(u + 0x27, s27[i]);
+    dwwrite(u + 0x34, s34[i]);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    wwrite(u + 0x48, s48[i]);
+    const pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x18, pos);
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) | FLAG_COLLIDE) & 0xF7FFFFFF);
+    bwrite(u + 0x97, 0x0B);
+}
+
+// 층 바꾸는 오더가 끝난 유닛에 홀드를 다시 건다. 아직 남은 수를 돌려준다
+function settleLayers() {
+    var left = 0;
+    for (var i = 0; i < count; i++) {
+        if (rWait[i] == 0) continue;
+        const e = rE[i];
+        if ((dwread_epd(e + 0x4C / 4) & 0x0100FF00) == (0x01000000 | (ORDER_LAYER << 8))) {
+            maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+            left += 1;
+        } else {
+            rWait[i] = 0;
+            flips += 1;
+            if (rState[i] == ST_LAND) freeRider(i);
+            else                      hold(e);
+        }
+    }
+    return left;
+}
+
+// (cx, cy) 를 가운데로 흩어져 내릴 준비를 한다. 이 뒤로도 stepBall 을 계속 부른다
+function burst(cx, cy) {
+    if (burstAt != 0) return;
+    burstAt = 1;
+    burstX = cx;
+    burstY = cy;
+}
+
+function stepBurst() {
+    setLayerTable(0);
+    // 바깥 자리부터 같은 방향에 있던 유닛을 한 틱에 열씩 내보낸다
+    for (var n = 0; n < 10; n++) {
+        if (burstAt > count) break;
+        const spot = count - burstAt;
+        const px = SPOT_X[spot];
+        const py = SPOT_Y[spot];
+        var best = MAX_RIDER;
+        var bestDot = 0;
+        for (var i = 0; i < count; i++) {
+            if (rState[i] != ST_RIDE) continue;
+            const dot = rOffX[i] * px + rOffY[i] * py + 0x80000000;
+            if (best == MAX_RIDER || dot > bestDot) { best = i; bestDot = dot; }
+        }
+        if (best < MAX_RIDER) {
+            rState[best] = ST_FLY;
+            rAge[best] = 0;
+            rGoX[best] = burstX + px * 256;
+            rGoY[best] = burstY + py * 256;
+        }
+        burstAt += 1;
+    }
+    for (var k = 0; k < count; k++) {
+        if (rState[k] == ST_RIDE) {
+            glideTo(k, rGoX[k], rGoY[k], outward(rOffX[k], rOffY[k]), 0);
+        } else if (rState[k] == ST_FLY) {
+            rAge[k] += 1;
+            var soft = 1;
+            if (rAge[k] >= FLY_TICKS) soft = 0;
+            glideTo(k, rGoX[k], rGoY[k], outward(rGoX[k] - burstX, rGoY[k] - burstY), soft);
+            if (rAge[k] == FLY_TICKS + 1) { rState[k] = ST_LAND; askLayer(k, rE[k]); }
+        }
+    }
+}
+
+// 매 틱 한 번. (cx, cy) 는 다음 프레임의 중심(1/256 px), (dx, dy) 는 중심이 한 프레임에 가는 거리
+function stepBall(cx, cy, dx, dy, r) {
+    radius = r;
+    const waiting = settleLayers();
+    if (burstAt != 0) { stepBurst(); return; }
+    roll(dx, dy);
+    const ax = sar12(xx * r); const ay = sar12(xy * r); const az = sar12(xz * r);
+    const bx = sar12(yx * r); const by = sar12(yy * r); const bz = sar12(yz * r);
+
+    // 자리 표에 더해 둔 64 를 한 번에 뺀다. 곱셈은 앞쪽 수가 작은 양수일수록 싸다
+    const ox0 = (ax + ay + az) * 64;
+    const oy0 = (bx + by + bz) * 64;
+    const oz0 = (zx + zy + zz) * 64;
+
+    // 높이 값은 종류마다 하나라서 한 틱에는 한쪽으로만 바꾼다
+    var asked = 0;
+    if (waiting == 0) side = 1 - side;
+    for (var i = 0; i < count; i++) {
+        if (rState[i] != ST_RIDE) continue;
+        const sx = SEAT_X[i];
+        const sy = SEAT_Y[i];
+        const sz = SEAT_Z[i];
+        var ox = sx * ax + sy * ay + sz * az - ox0;
+        var oy = sx * bx + sy * by + sz * bz - oy0;
+        // 구를 그대로 비추면 테두리에만 몰린다. 깊은 자리일수록 안쪽으로 당겨 고르게 채운다
+        const depth = sx * zx + sy * zy + sz * zz - oz0 + 0x80000000;
+        var deep = depth - 0x80000000;
+        if (deep >= 0x80000000) deep = 0 - deep;
+        const fill = FILL[deep >> 14];
+        ox = sar8(fill * ox);
+        oy = sar8(fill * oy);
+        rOffX[i] = ox;
+        rOffY[i] = oy;
+        var ease = 0;
+        if (rAge[i] < 9) ease = 1;
+        rAge[i] += 1;
+        glideTo(i, cx + ox, cy + oy, outward(ox, oy), ease);
+        if (waiting == 0 && rWait[i] == 0) {
+            if (side == 0) {
+                if (rLayer[i] != 1 && depth > 0x80000000 + 60000) { rLayer[i] = 1; askLayer(i, rE[i]); asked += 1; }
+            } else {
+                if (rLayer[i] != 2 && depth < 0x80000000 - 60000) { rLayer[i] = 2; askLayer(i, rE[i]); asked += 1; }
+            }
+        }
+    }
+    if (waiting == 0) {
+        if (asked == 0)     setLayerTable(0);
+        else if (side == 0) setLayerTable(LAYER_FRONT);
+        else                setLayerTable(LAYER_BACK);
+    }
+}

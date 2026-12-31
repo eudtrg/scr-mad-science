@@ -1,0 +1,571 @@
+// Stage layout, camera, S-maze arena, synchronized key input, 2-line HUD, and P8 Deaths telemetry.
+//   [J] Launch a wire-guided Yamato plasma missile from the Battlecruiser.
+//   [Right-Click] Steer the live missile in real time via Order 155 around the S-maze walls.
+//   [S] Sever guidance via MoveUnit so the missile airbursts over the enemy squad behind cover.
+//   [L] Reset the enemy squad and re-arm the launcher.
+import tech as T;
+
+const WORK        = $L("Location 1");
+const SRC_LOC     = $L("Location 2");
+const CORNER_LOC  = $L("Location 3");
+const ALL_LOC     = $L("Anywhere");
+
+// Camera centered at (1024, 964) so world_y in [800, 1024] maps cleanly to screen_y [28, 252]
+// (video_y [42, 378] at 960x720, strictly inside the safe HUD-free viewport).
+const CAM_X       = 1024;
+const CAM_Y       = 964;
+
+const ARENA_MIN_X = 744;      // screen_x 40
+const ARENA_MAX_X = 1304;     // screen_x 600
+const ARENA_MIN_Y = 812;      // screen_y 40
+const ARENA_MAX_Y = 1012;     // screen_y 240
+
+// Shooter launchpad (left) and initial east launch target (W0)
+const SHOOT_X     = 800;      // screen (96, 92)
+const SHOOT_Y     = 864;
+const INIT_PX     = 1064;     // screen (360, 92) - straight east from shooter
+const INIT_PY     = 864;
+
+// Off-screen beacon evacuation corner and defeat-guard buildings
+const CORNER_X    = 160;
+const CORNER_Y    = 288;
+
+const MARINE      = 0;
+const TANK_SIEGE  = 30;
+const REVEALER    = 101;
+const DEPOT       = 109;
+const PYLON       = 156;
+const CTF_FLAG    = 215;
+
+const INVINCIBLE  = 0x04000000;
+const FIRST_EMPTY = 0x628438;
+const BULLET_CNT  = 0x64DEBC;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+
+// Missile state machine
+const ST_IDLE     = 0;
+const ST_LAUNCH   = 1;
+const ST_FLYING   = 2;
+const ST_CUTTING  = 3;
+const ST_TERMINAL = 4;
+const ST_DONE     = 5;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);  // 0: [J] Launch, 1: [L] Reset
+const hud     = StringBuffer(1024);
+
+// S-maze wall Pylons (neutral P12, invincible, 2x2 tiles = 64x64 px)
+// Wall 1 blocks top-left to center; Wall 2 blocks center to bottom-right (overlapping center band).
+const WALL_X = [960, 960, 1120, 1120];
+const WALL_Y = [832, 896, 928,  992];
+
+// Enemy fortress squad (right room, all 8 units within 60 px of center (1232, 916))
+const ENEMY_COUNT = 8;
+const ENEMY_UID   = [TANK_SIEGE, TANK_SIEGE, MARINE, MARINE, MARINE, MARINE, MARINE, MARINE];
+const ENEMY_X     = [1216, 1256, 1192, 1244, 1280, 1184, 1212, 1272];
+const ENEMY_Y     = [896,  932,  864,  864,  892,  928,  964,  964];
+
+const enemies     = EUDArray(ENEMY_COUNT);
+const enemyDead   = EUDArray(ENEMY_COUNT);
+
+var shooter = 0;
+var beacon  = 0;
+
+var tick, roundNum, ready, request;
+var missileState, launchSub, launchTimer;
+var pendingSteer, expectPx, expectPy;
+var pendingReset, resetStep;
+
+// Verified telemetry metrics exported to P8 Deaths 200..220
+var bulletsNow, peakBullets, shotsFired;
+var order155Moves, bulletAliveAfter155, beaconPosMoved;
+var moveUnitCuts, bulletAliveAtCut;
+var kills, enemiesAlive, beaconHidden;
+var bcMovedPx, flagSpawns, errors;
+var totalKills, totalOrder155, totalCuts;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(FIRST_EMPTY);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(FIRST_EMPTY) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Synchronized key bridge for [J] (Launch) and [L] (Reset) via unused P7/P8 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        // [J] = 0x4A -> request 1
+        if (bread(KEYS + 0x4A) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else {
+            keyDown[0] = 0;
+        }
+        // [L] = 0x4C -> request 2
+        if (bread(KEYS + 0x4C) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else {
+            keyDown[1] = 0;
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function spawnWalls() {
+    for (var i = 0; i < 4; i++) {
+        var wx = WALL_X[i];
+        var wy = WALL_Y[i];
+        var w = spawnChecked(PYLON, P1, wx, wy);
+        if (w != 0) {
+            setBox(WORK, wx, wy, 24);
+            GiveUnits(1, PYLON, P1, WORK, P12);
+            dwwrite(w + 0xDC, dwread(w + 0xDC) | INVINCIBLE);
+        }
+    }
+}
+
+function spawnShooter() {
+    // Spawn facing due East (8 << 3 = 64) and lock top speed to 1/256 px/frame so it stays anchored
+    bwrite(T.U_START_DIR + T.SHOOTER_UID, 8);
+    shooter = spawnChecked(T.SHOOTER_UID, P1, SHOOT_X, SHOOT_Y);
+    bwrite(T.U_START_DIR + T.SHOOTER_UID, T.bakShooterDir);
+    if (shooter != 0) {
+        dwwrite(shooter + 0xDC, dwread(shooter + 0xDC) | INVINCIBLE);
+        dwwrite(shooter + 0x34, 1);          // Anchored launchpad speed (1/256 px/frame)
+        T.parkShooterHold(shooter);
+    }
+}
+
+function spawnBeacon() {
+    dwwrite(T.U_FLAGS + T.BEACON_UID * 4, T.FLAG_FLYER);
+    beacon = spawnChecked(T.BEACON_UID, P2, CORNER_X, CORNER_Y);
+    if (beacon != 0) {
+        setBox(SRC_LOC, CORNER_X, CORNER_Y, 32);
+        setBox(CORNER_LOC, CORNER_X, CORNER_Y, 16);
+        T.isolateBeaconFromFinder(P2, SRC_LOC, CORNER_LOC);
+        T.setBeaconInvincible(beacon, 1);
+    }
+}
+
+function clearEnemies() {
+    RemoveUnit(MARINE, P2);
+    RemoveUnit(TANK_SIEGE, P2);
+    for (var i = 0; i < ENEMY_COUNT; i++) {
+        enemies[i] = 0;
+        enemyDead[i] = 0;
+    }
+    enemiesAlive = 0;
+}
+
+function spawnEnemies() {
+    var count = 0;
+    for (var i = 0; i < ENEMY_COUNT; i++) {
+        var u = spawnChecked(ENEMY_UID[i], P2, ENEMY_X[i], ENEMY_Y[i]);
+        enemies[i] = u;
+        enemyDead[i] = 0;
+        if (u != 0) {
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, T.ORD_HOLD);
+            count += 1;
+        }
+    }
+    enemiesAlive = count;
+}
+
+function resetRoundCounters() {
+    peakBullets = 0;
+    order155Moves = 0;
+    bulletAliveAfter155 = 0;
+    beaconPosMoved = 0;
+    moveUnitCuts = 0;
+    bulletAliveAtCut = 0;
+    kills = 0;
+    bcMovedPx = 0;
+    missileState = ST_IDLE;
+    launchSub = 0;
+    launchTimer = 0;
+    pendingSteer = 0;
+}
+
+function beginResetRound() {
+    ready = 0;
+    pendingReset = 1;
+    resetStep = 1;
+    clearEnemies();
+    if (T.isAlive(shooter) == 1) {
+        RemoveUnit(T.SHOOTER_UID, P1);
+        shooter = 0;
+    }
+    if (T.isAlive(beacon) == 1) {
+        T.setBeaconInvincible(beacon, 1);
+        T.steerBeaconOrder155(beacon, CORNER_X, CORNER_Y);
+    }
+    resetRoundCounters();
+    aimCamera();
+}
+
+function stepResetRound() {
+    if (resetStep == 1) {
+        if (T.isAlive(beacon) == 1) T.finishBeaconOrder155(beacon);
+        resetStep = 2;
+        return;
+    }
+    spawnShooter();
+    spawnEnemies();
+    roundNum += 1;
+    pendingReset = 0;
+    resetStep = 0;
+    if (T.isAlive(shooter) == 1 && T.isAlive(beacon) == 1 && enemiesAlive == ENEMY_COUNT && errors == 0) {
+        ready = 1;
+    }
+}
+
+function startLaunch() {
+    if (T.isAlive(shooter) == 0 || T.isAlive(beacon) == 0) return;
+    if (missileState == ST_LAUNCH || missileState == ST_FLYING || missileState == ST_CUTTING) return;
+    if (enemiesAlive == 0) {
+        spawnEnemies();
+        kills = 0;
+    }
+    // Move beacon to initial east launch point and clear invincibility for the launch tick
+    T.setBeaconInvincible(beacon, 0);
+    T.steerBeaconOrder155(beacon, INIT_PX, INIT_PY);
+    missileState = ST_LAUNCH;
+    launchSub = 0;
+    launchTimer = 0;
+    pendingSteer = 0;
+}
+
+function clampX(x) {
+    if (x < ARENA_MIN_X) return ARENA_MIN_X;
+    if (x > ARENA_MAX_X) return ARENA_MAX_X;
+    return x;
+}
+
+function clampY(y) {
+    if (y < ARENA_MIN_Y) return ARENA_MIN_Y;
+    if (y > ARENA_MAX_Y) return ARENA_MAX_Y;
+    return y;
+}
+
+function updateEnemies() {
+    var aliveNow = 0;
+    for (var i = 0; i < ENEMY_COUNT; i++) {
+        var u = enemies[i];
+        if (u == 0) continue;
+        if (T.isAlive(u) == 0) {
+            if (enemyDead[i] == 0) {
+                enemyDead[i] = 1;
+                kills += 1;
+                totalKills += 1;
+            }
+            enemies[i] = 0;
+        } else {
+            aliveNow += 1;
+        }
+    }
+    enemiesAlive = aliveNow;
+}
+
+function updateShooterDrift() {
+    if (T.isAlive(shooter) == 0) return;
+    var sx = wread(shooter + 0x28);
+    var sy = wread(shooter + 0x2A);
+    var dx = (sx >= SHOOT_X) ? (sx - SHOOT_X) : (SHOOT_X - sx);
+    var dy = (sy >= SHOOT_Y) ? (sy - SHOOT_Y) : (SHOOT_Y - sy);
+    var d = dx + dy;
+    if (d > bcMovedPx) bcMovedPx = d;
+}
+
+function handleLaunchState() {
+    launchTimer += 1;
+    if (launchSub == 0) {
+        // Tick after Order 155 placed beacon at (INIT_PX, INIT_PY): cancel Order 153 and fire!
+        T.finishBeaconOrder155(beacon);
+        T.orderLaunchAtBeacon(shooter, beacon);
+        launchSub = 1;
+        return;
+    }
+    if (bulletsNow >= 1) {
+        // Missile is live! Lock beacon invincible and park Battlecruiser in Hold Position
+        T.setBeaconInvincible(beacon, 1);
+        T.parkShooterHold(shooter);
+        shotsFired += 1;
+        missileState = ST_FLYING;
+        return;
+    }
+    if (launchTimer > 24) {
+        errors += 1;
+        T.setBeaconInvincible(beacon, 1);
+        T.parkShooterHold(shooter);
+        missileState = ST_IDLE;
+    }
+}
+
+function handleFlyingState() {
+    // Finish any pending Order 155 steering move from the previous tick
+    if (pendingSteer != 0) {
+        T.finishBeaconOrder155(beacon);
+        var bx = wread(beacon + 0x28);
+        var by = wread(beacon + 0x2A);
+        if (bx == expectPx && by == expectPy) {
+            beaconPosMoved += 1;
+        }
+        if (bulletsNow >= 1) {
+            bulletAliveAfter155 += 1;
+        }
+        pendingSteer = 0;
+    }
+
+    if (bulletsNow == 0) {
+        T.parkShooterHold(shooter);
+        missileState = ST_DONE;
+        return;
+    }
+
+    // Keep shooter cooldown topped up while flying so it never fires a second bullet
+    bwrite(shooter + 0x56, 120);
+
+    var ord = bread(shooter + 0x4D);
+    if (ord == T.ORD_MOVE || (ord == T.ORD_ATTACK_UNIT && dwread(shooter + 0x5C) != beacon)) {
+        // Right-click detected! Read synchronized target coordinates and steer beacon via Order 155
+        var tx = wread(shooter + 0x58);
+        var ty = wread(shooter + 0x5A);
+        var tgt = dwread(shooter + 0x5C);
+        if (tgt != 0 && T.isAlive(tgt) == 1) {
+            tx = wread(tgt + 0x28);
+            ty = wread(tgt + 0x2A);
+        }
+        tx = clampX(tx);
+        ty = clampY(ty);
+        T.steerBeaconOrder155(beacon, tx, ty);
+        T.parkShooterHold(shooter);
+        expectPx = tx;
+        expectPy = ty;
+        pendingSteer = 1;
+        order155Moves += 1;
+        totalOrder155 += 1;
+        return;
+    }
+
+    if (ord == T.ORD_STOP || ord == T.ORD_GUARD) {
+        // [S] Stop key detected! Begin 2-tick MoveUnit wire-cut sequence
+        T.parkShooterHold(shooter);
+        T.armBeaconForMoveCut(beacon);
+        missileState = ST_CUTTING;
+        return;
+    }
+}
+
+function handleCuttingState() {
+    setBox(CORNER_LOC, CORNER_X, CORNER_Y, 16);
+    var moved = T.executeMoveUnitWireCut(beacon, P2, ALL_LOC, CORNER_LOC);
+    if (moved != 0) {
+        moveUnitCuts += 1;
+        totalCuts += 1;
+    }
+    var postBullets = dwread(BULLET_CNT);
+    bulletsNow = postBullets;
+    if (postBullets >= 1) {
+        bulletAliveAtCut = 1;
+        missileState = ST_TERMINAL;
+    } else {
+        missileState = ST_DONE;
+    }
+}
+
+function handleTerminalState() {
+    if (T.isAlive(shooter) == 1) {
+        var ord = bread(shooter + 0x4D);
+        if (ord != T.ORD_HOLD) T.parkShooterHold(shooter);
+    }
+    if (bulletsNow == 0) {
+        missileState = ST_DONE;
+    }
+}
+
+function checkRuntimeInvariants() {
+    // Verify beacon stays hidden from spatial lookup (Bring == 0 while beacon is alive)
+    if (T.isAlive(beacon) == 1 && Bring(P2, Exactly, 0, T.BEACON_UID, ALL_LOC)) {
+        beaconHidden = 1;
+    } else {
+        beaconHidden = 0;
+    }
+    // Verify Order 153 never spawned a stray CTF flag
+    if (Bring(P2, AtLeast, 1, CTF_FLAG, ALL_LOC)) {
+        flagSpawns += 1;
+    }
+}
+
+function initStage() {
+    T.applyGuidedMissileTables();
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);            // Enemy squad holds position and never shoots back
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+
+    // Map revealers outside the arena walls so P1 has permanent full vision without building collisions
+    setBox(WORK, 704, 912, 16);
+    CreateUnit(1, REVEALER, WORK, P1);
+    setBox(WORK, 1344, 912, 16);
+    CreateUnit(1, REVEALER, WORK, P1);
+    setBox(WORK, 1024, 672, 16);
+    CreateUnit(1, REVEALER, WORK, P1);
+
+    // Off-screen invincible anchor buildings keep both players alive across resets
+    var d1 = spawnRaw(DEPOT, P1, 160, 160);
+    if (d1 != 0) dwwrite(d1 + 0xDC, dwread(d1 + 0xDC) | INVINCIBLE);
+    var d2 = spawnRaw(PYLON, P2, 288, 160);
+    if (d2 != 0) dwwrite(d2 + 0xDC, dwread(d2 + 0xDC) | INVINCIBLE);
+
+    spawnWalls();
+    spawnBeacon();
+    spawnShooter();
+    spawnEnemies();
+
+    roundNum = 1;
+    resetRoundCounters();
+    if (T.isAlive(shooter) == 1 && T.isAlive(beacon) == 1 && enemiesAlive == ENEMY_COUNT && errors == 0) {
+        ready = 1;
+    }
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+    bulletsNow = dwread(BULLET_CNT);
+    if (bulletsNow > peakBullets) peakBullets = bulletsNow;
+
+    if (request != 0) {
+        var req = request;
+        request = 0;
+        if (req == 2) {
+            beginResetRound();
+            return;
+        }
+        if (req == 1 && pendingReset == 0) {
+            startLaunch();
+            return;
+        }
+    }
+
+    if (pendingReset != 0) {
+        stepResetRound();
+        checkRuntimeInvariants();
+        return;
+    }
+
+    if (missileState == ST_LAUNCH) {
+        handleLaunchState();
+    } else if (missileState == ST_FLYING) {
+        handleFlyingState();
+    } else if (missileState == ST_CUTTING) {
+        handleCuttingState();
+    } else if (missileState == ST_TERMINAL) {
+        handleTerminalState();
+    } else {
+        // Keep shooter anchored in Hold Position while idle or done
+        if (T.isAlive(shooter) == 1) {
+            var idleOrd = bread(shooter + 0x4D);
+            if (idleOrd != T.ORD_HOLD) T.parkShooterHold(shooter);
+        }
+    }
+
+    updateEnemies();
+    updateShooterDrift();
+    checkRuntimeInvariants();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                200);
+    SetDeaths(P8, SetTo, roundNum,            201);
+    SetDeaths(P8, SetTo, ready,               202);
+    SetDeaths(P8, SetTo, missileState,        203);
+    SetDeaths(P8, SetTo, bulletsNow,          204);
+    SetDeaths(P8, SetTo, peakBullets,         205);
+    SetDeaths(P8, SetTo, shotsFired,          206);
+    SetDeaths(P8, SetTo, order155Moves,       207);
+    SetDeaths(P8, SetTo, bulletAliveAfter155, 208);
+    SetDeaths(P8, SetTo, beaconPosMoved,      209);
+    SetDeaths(P8, SetTo, moveUnitCuts,        210);
+    SetDeaths(P8, SetTo, bulletAliveAtCut,    211);
+    SetDeaths(P8, SetTo, kills,               212);
+    SetDeaths(P8, SetTo, enemiesAlive,        213);
+    SetDeaths(P8, SetTo, beaconHidden,        214);
+    SetDeaths(P8, SetTo, bcMovedPx,           215);
+    SetDeaths(P8, SetTo, flagSpawns,          216);
+    SetDeaths(P8, SetTo, errors,              217);
+    SetDeaths(P8, SetTo, totalKills,          218);
+    SetDeaths(P8, SetTo, totalOrder155,       219);
+    SetDeaths(P8, SetTo, totalCuts,           220);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (missileState == ST_FLYING || missileState == ST_LAUNCH) {
+        hud.printfAt(9, "\x03Guided Missile\x04 | \x07LIVE\x04 | Turns: {} | Cut: {} | Kills: {}/8",
+            order155Moves, moveUnitCuts, kills);
+        hud.printAt(10, "\x04[J] Fire   \x07[Right-Click] Steer   [S] Airburst\x04   [L] Reset");
+    } else if (missileState == ST_CUTTING || missileState == ST_TERMINAL) {
+        hud.printfAt(9, "\x03Guided Missile\x04 | \x07WIRE CUT -> Airburst\x04 | Turns: {} | Kills: {}/8",
+            order155Moves, kills);
+        hud.printAt(10, "\x04[J] Fire   [Right-Click] Steer   \x07[S] Airburst\x04   [L] Reset");
+    } else if (missileState == ST_DONE) {
+        hud.printfAt(9, "\x03Guided Missile\x04 | \x07Impact!\x04 | Turns: {} | Cut: {} | Kills: {}/8",
+            order155Moves, moveUnitCuts, kills);
+        hud.printAt(10, "\x04[J] Fire   [Right-Click] Steer   [S] Airburst   \x07[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Guided Missile\x04 | \x07Ready\x04 | Turns: {} | Cut: {} | Kills: {}/8",
+            order155Moves, moveUnitCuts, kills);
+        hud.printAt(10, "\x07[J] Fire\x04   [Right-Click] Steer   [S] Airburst   [L] Reset");
+    }
+    setcurpl(cp);
+}

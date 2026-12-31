@@ -1,0 +1,254 @@
+// Predatory enemy Archon assimilation core mechanism.
+//
+// Three-step chain:
+//   1. Target-type-unchecked mutual meld binding:
+//      When the player right-clicks an enemy ground unit B with predator A (clearing the
+//      auto-target status bit), B's ownership is transferred cleanly to A's player while
+//      preserving B's enemy sprite tint, and both units are mutually linked (+0x5C) with
+//      Order 105 (Archon Meld) on odd devours or Order 183 (Dark Archon Meld) on even
+//      devours. Both handlers pull the pair together magnetically without checking unit IDs.
+//
+//   2. Contact-frame host lock:
+//      As the pair closes within the meld safety margin, status bit 0x0400 (Disabled) is
+//      set exclusively on B. B skips its order handler while A's meld handler ignores B's
+//      disabled bit and consumes B, guaranteeing A's slot and selection circle never break.
+//
+//   3. Native buff/kill absorption, invincible-piercing removal, and sprite morph:
+//      A's meld handler natively copies B's status timers and shield matrix (stim, matrix,
+//      etc.), adds B's kill count (+0x8F), grants 50 energy (0x3200) on Dark Archon meld,
+//      erases B (and any turret subunit) silently without a corpse even if invincible,
+//      and morphs A's sprite into the swirling Archon / Dark Archon orb.
+
+const UID_DT           = 61;
+const UID_DARK_ARCHON  = 63;
+const UID_ARCHON       = 68;
+
+const ORD_STOP         = 1;
+const ORD_GUARD        = 2;
+const ORD_MOVE         = 6;
+const ORD_ATTACK_UNIT  = 10;
+const ORD_STAY_RANGE   = 21;
+const ORD_FOLLOW       = 49;
+const ORD_ARCHON_MELD  = 105;
+const ORD_MELD_DONE    = 106;
+const ORD_HOLD         = 107;
+const ORD_DARK_MELD    = 183;
+const ORD_MAELSTROM    = 186;
+
+const TECH_MAELSTROM   = 31;
+
+// Logical table addresses
+const U_BUILD_TIME     = 0x660428;   // units.dat build time (2B)
+const U_FLAGS          = 0x664080;   // units.dat advanced flags (4B)
+const T_ENERGY_COST    = 0x656380;   // techdata.dat energy cost (2B)
+const BW_TECH_RES      = 0x58F140;   // Expansion technologies researched (20B per player, tech 24..43)
+
+// Status bitmasks
+const FLAG_SKIP_PREY   = 0x00000011; // Building (0x01) | Subunit (0x10)
+const MASK_NO_PCLOAK   = 0xFFBFFFFF;
+const STATUS_INAIR     = 0x00000004;
+const STATUS_FREEZE    = 0x00000400;
+const STATUS_INVINC    = 0x04000000;
+const STATUS_AUTO_TGT  = 0x08000000;
+
+// Shortened warp orb swirl (46 ticks swirl + 18 ticks emergence = ~2.7s per evolution)
+const MORPH_TICKS      = 46;
+const FREEZE_DIST_105  = 24;
+const FREEZE_DIST_183  = 34;
+
+var saved = 0;
+var bakArchonBuild, bakDarkArchonBuild, bakMaelstromCost, bakDtFlags;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function saveStockTables() {
+    if (saved != 0) return 1;
+    bakArchonBuild     = wread(U_BUILD_TIME + UID_ARCHON * 2);
+    bakDarkArchonBuild = wread(U_BUILD_TIME + UID_DARK_ARCHON * 2);
+    bakMaelstromCost   = wread(T_ENERGY_COST + TECH_MAELSTROM * 2);
+    bakDtFlags         = dwread(U_FLAGS + UID_DT * 4);
+    saved = 1;
+    return 1;
+}
+
+function restoreStockTables() {
+    if (saved == 0) return 0;
+    wwrite(U_BUILD_TIME + UID_ARCHON * 2, bakArchonBuild);
+    wwrite(U_BUILD_TIME + UID_DARK_ARCHON * 2, bakDarkArchonBuild);
+    wwrite(T_ENERGY_COST + TECH_MAELSTROM * 2, bakMaelstromCost);
+    dwwrite(U_FLAGS + UID_DT * 4, bakDtFlags);
+    return 1;
+}
+
+function applyAssimilationTables() {
+    saveStockTables();
+    wwrite(U_BUILD_TIME + UID_ARCHON * 2, MORPH_TICKS);
+    wwrite(U_BUILD_TIME + UID_DARK_ARCHON * 2, MORPH_TICKS);
+    // Match Dark Archon's native 50-energy meld grant so Maelstrom can fire immediately
+    wwrite(T_ENERGY_COST + TECH_MAELSTROM * 2, 50);
+    // Clear PermanentCloak on the starting Dark Templar so evolved Archon forms do not
+    // inherit cloak translucency or trigger enemy flee-from-cloaked behavior.
+    dwwrite(U_FLAGS + UID_DT * 4, bakDtFlags & MASK_NO_PCLOAK);
+    return 1;
+}
+
+function enableMaelstromFor(player) {
+    bwrite(BW_TECH_RES + player * 20 + (TECH_MAELSTROM - 24), 1);
+    return 1;
+}
+
+function approxDist(u1, u2) {
+    var x1 = wread(u1 + 0x28);
+    var y1 = wread(u1 + 0x2A);
+    var x2 = wread(u2 + 0x28);
+    var y2 = wread(u2 + 0x2A);
+    var dx = (x1 >= x2) ? (x1 - x2) : (x2 - x1);
+    var dy = (y1 >= y2) ? (y1 - y2) : (y2 - y1);
+    var hi = dx;
+    var lo = dy;
+    if (dy > dx) {
+        hi = dy;
+        lo = dx;
+    }
+    return hi + (lo >> 1);
+}
+
+function paintUnitTint(u, colorPlayer) {
+    if (isAlive(u) == 0) return 0;
+    var spr = dwread(u + 0x0C);
+    if (spr != 0) bwrite(spr + 0x0A, colorPlayer);
+    var sub = dwread(u + 0x70);
+    if (sub != 0 && isAlive(sub) == 1) {
+        var subSpr = dwread(sub + 0x0C);
+        if (subSpr != 0) bwrite(subSpr + 0x0A, colorPlayer);
+    }
+    return 1;
+}
+
+// Detects an explicit player right-click onto an enemy ground non-building unit.
+// Guard auto-acquisitions set bit 0x08000000 and are skipped so normal combat still works.
+// When the player right-clicks an invincible enemy, Attack Unit converts into Move (Order 6)
+// targeting that enemy's exact coordinates, which is caught via the fallback scan.
+function detectRightClickedPrey(predator) {
+    if (isAlive(predator) == 0) return 0;
+    var ord = bread(predator + 0x4D);
+    if (ord == ORD_ARCHON_MELD || ord == ORD_DARK_MELD || ord == ORD_MELD_DONE) return 0;
+
+    var predOwner = bread(predator + 0x4C);
+
+    if (ord == ORD_ATTACK_UNIT || ord == ORD_FOLLOW || ord == ORD_STAY_RANGE) {
+        if ((dwread(predator + 0xDC) & STATUS_AUTO_TGT) != 0) return 0;
+        var tgt = dwread(predator + 0x5C);
+        if (tgt == 0 || isAlive(tgt) == 0) return 0;
+        if (bread(tgt + 0x4C) == predOwner) return 0;
+        var tgtUid = wread(tgt + 0x64);
+        if ((dwread(U_FLAGS + tgtUid * 4) & FLAG_SKIP_PREY) != 0) return 0;
+        if ((dwread(tgt + 0xDC) & STATUS_INAIR) != 0) return 0;
+        return tgt;
+    }
+
+    if (ord == ORD_MOVE) {
+        var tx = wread(predator + 0x58);
+        var ty = wread(predator + 0x5A);
+        var found = 0;
+        foreach (ptr, epd : EUDLoopUnit2()) {
+            if (isAlive(ptr) == 1 && bread(ptr + 0x4C) != predOwner) {
+                var st = dwread(ptr + 0xDC);
+                if ((st & STATUS_INVINC) != 0 && (st & STATUS_INAIR) == 0) {
+                    var uid = wread(ptr + 0x64);
+                    if ((dwread(U_FLAGS + uid * 4) & FLAG_SKIP_PREY) == 0) {
+                        var bx = wread(ptr + 0x28);
+                        var by = wread(ptr + 0x2A);
+                        var dx = (tx >= bx) ? (tx - bx) : (bx - tx);
+                        var dy = (ty >= by) ? (ty - by) : (by - ty);
+                        if (dx <= 14 && dy <= 14) {
+                            found = ptr;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    return 0;
+}
+
+// Transfers prey ownership cleanly via GiveUnits (preserving red enemy tint), locks any
+// turret subunit from firing on former allies, and binds both units into a mutual meld.
+function bindPredatoryMeld(predator, prey, meldOrder, workLoc) {
+    if (isAlive(predator) == 0 || isAlive(prey) == 0) return 0;
+    var predOwner = bread(predator + 0x4C);
+    var preyOwner = bread(prey + 0x4C);
+    var preyUid   = wread(prey + 0x64);
+    var bx        = wread(prey + 0x28);
+    var by        = wread(prey + 0x2A);
+
+    if (preyOwner != predOwner) {
+        setloc(workLoc, bx - 16, by - 16, bx + 16, by + 16);
+        GiveUnits(1, preyUid, preyOwner, workLoc, predOwner);
+        if (bread(prey + 0x4C) != predOwner) {
+            setloc(workLoc, bx - 48, by - 48, bx + 48, by + 48);
+            GiveUnits(1, preyUid, preyOwner, workLoc, predOwner);
+        }
+        if (bread(prey + 0x4C) != predOwner) return 0;
+    }
+
+    // Keep prey visually tinted in its original enemy player color during magnetic pull
+    paintUnitTint(prey, preyOwner);
+
+    // Freeze turret subunit if present so the captured prey never fires at former allies
+    var sub = dwread(prey + 0x70);
+    if (sub != 0 && isAlive(sub) == 1) {
+        dwwrite(sub + 0xDC, dwread(sub + 0xDC) | STATUS_FREEZE);
+        bwrite(sub + 0x55, 120);
+        bwrite(sub + 0x56, 120);
+    }
+
+    // Bind mutual meld partner pointers and orders
+    dwwrite(predator + 0x5C, prey);
+    dwwrite(prey + 0x5C, predator);
+    bwrite(predator + 0x4E, 0);
+    bwrite(prey + 0x4E, 0);
+    bwrite(predator + 0x85, 0);
+    bwrite(prey + 0x85, 0);
+    bwrite(predator + 0x4D, meldOrder);
+    bwrite(prey + 0x4D, meldOrder);
+    return 1;
+}
+
+// Advances one frame of magnetic pull and locks host priority on the contact window.
+// Returns: 0 = aborted, 1 = pulling, 2 = prey consumed & morph orb active.
+function stepPredatoryPull(predator, prey, meldOrder, preyColor) {
+    if (isAlive(predator) == 0) return 0;
+    var pOrd = bread(predator + 0x4D);
+    if (pOrd == ORD_MELD_DONE || isAlive(prey) == 0) {
+        return 2;
+    }
+
+    paintUnitTint(prey, preyColor);
+    var sub = dwread(prey + 0x70);
+    if (sub != 0 && isAlive(sub) == 1) {
+        dwwrite(sub + 0xDC, dwread(sub + 0xDC) | STATUS_FREEZE);
+    }
+
+    // Re-assert mutual link in case an attack/order tick nudged prey
+    if (bread(prey + 0x4D) != meldOrder) {
+        dwwrite(prey + 0x5C, predator);
+        bwrite(prey + 0x4E, 0);
+        bwrite(prey + 0x4D, meldOrder);
+    }
+
+    var d = approxDist(predator, prey);
+    var threshold = (meldOrder == ORD_ARCHON_MELD) ? FREEZE_DIST_105 : FREEZE_DIST_183;
+    if (d <= threshold) {
+        // Freeze prey exclusively so predator always executes the merge and keeps selection
+        dwwrite(prey + 0xDC, dwread(prey + 0xDC) | STATUS_FREEZE);
+    }
+    return 1;
+}

@@ -1,0 +1,197 @@
+// Mid-air passenger rescue: riders of a doomed transport move into another transport over open space.
+//
+// 1. Unload over open space. It always fails, but the game first moves the rider to the ship's position,
+//    so a rider that was still recorded at the boarding place is now recorded at the ship.
+// 2. Bump the rider's reuse counter. The ship remembers riders by slot number and that counter, so it no
+//    longer recognizes this one and does not take it along when it blows up.
+// 3. Clear the "aboard" marks and let the hidden rider run the order that calls a transport.
+// 4. The game skips transports below 75% health, so the doomed ship is never picked. A healthy one flies
+//    to the recorded spot, takes the rider in with the new counter, and unloads at the given place.
+//
+// Only unit fields are written: no unit data tables and no map data are changed.
+
+const UNIT_FIRST  = 0x59CCA8;
+const UNIT_SIZE   = 336;
+const UNIT_SLOTS  = 1700;
+const LIST_HEAD   = 0x628430;   // first visible unit, next one at +0x04
+const MAX_HP      = 0x662350;   // 4 bytes per type
+const ABILITY     = 0x664080;   // 4 bytes per type
+const SEATS_GIVEN = 0x660988;   // 1 byte per type
+
+const ABILITY_SUBUNIT = 0x10;
+const ABOARD          = 0x40;
+
+const ORD_CALL_TRANSPORT = 96;
+const ORD_UNLOAD         = 111;
+
+const JOBS  = 2;
+const SEATS = 8;
+const SYNC_LIMIT = 24;          // ticks before an unfinished job is given up
+
+const jobShip  = EUDArray(JOBS);
+const jobStage = EUDArray(JOBS);   // 0 idle, 1 matching positions, 2 waiting for the rescue ship, 3 finished
+const jobFull  = EUDArray(JOBS);
+const jobTicks = EUDArray(JOBS);
+const jobX     = EUDArray(JOBS);
+const jobY     = EUDArray(JOBS);
+const riders   = EUDArray(JOBS);   // found at the start
+const synced   = EUDArray(JOBS);   // moved to the ship's position
+const released = EUDArray(JOBS);   // no longer known to the ship
+const boarded  = EUDArray(JOBS);   // taken in by the rescue ship
+const seat     = EUDArray(JOBS * SEATS);
+const waiting  = EUDArray(JOBS * SEATS);
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAboard(u, ship) {
+    if (isAlive(u) == 0) return 0;
+    if (dwread(u + 0x80) != ship) return 0;
+    if ((dwread(u + 0xDC) & ABOARD) == 0) return 0;
+    return 1;
+}
+
+function absDiff(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+function distance(a, b) {
+    var dx = absDiff(wread(a + 0x28), wread(b + 0x28));
+    var dy = absDiff(wread(a + 0x2A), wread(b + 0x2A));
+    if (dy > dx) return dy;
+    return dx;
+}
+
+// A transport of the same player with at least 75% health. Without one, riders must stay where they are.
+function findRescueShip(ship) {
+    var owner = bread(ship + 0x4C);
+    var u = dwread(LIST_HEAD);
+    for (var n = 0; n < UNIT_SLOTS; n++) {
+        if (u == 0) return 0;
+        if (u != ship && bread(u + 0x4C) == owner) {
+            var uid = wread(u + 0x64);
+            if (uid < 228 && bread(SEATS_GIVEN + uid) != 0 && isAlive(u)) {
+                if (dwread(u + 0x08) * 4 >= dwread(MAX_HP + uid * 4) * 3) return u;
+            }
+        }
+        u = dwread(u + 0x04);
+    }
+    return 0;
+}
+
+function resetJob(j) {
+    jobShip[j] = 0; jobStage[j] = 0; jobFull[j] = 0; jobTicks[j] = 0;
+    riders[j] = 0; synced[j] = 0; released[j] = 0; boarded[j] = 0;
+    for (var i = 0; i < SEATS; i++) {
+        seat[j * SEATS + i] = 0;
+        waiting[j * SEATS + i] = 0;
+    }
+}
+
+// full = 1: the whole rescue. full = 0: only the failing unload, the riders stay on the ship's list.
+function startRescue(j, ship, x, y, full) {
+    resetJob(j);
+    if (isAlive(ship) == 0) return 0;
+    if (findRescueShip(ship) == 0) return 0;
+    var found = 0;
+    var e = EPD(UNIT_FIRST);
+    for (var n = 0; n < UNIT_SLOTS; n++) {
+        if (MemoryEPD(e + 0x80 / 4, Exactly, ship)) {
+            var u = UNIT_FIRST + n * UNIT_SIZE;
+            var uid = wread(u + 0x64);
+            if (found < SEATS && isAboard(u, ship) && (dwread(ABILITY + uid * 4) & ABILITY_SUBUNIT) == 0) {
+                seat[j * SEATS + found] = u;
+                found += 1;
+            }
+        }
+        e += UNIT_SIZE / 4;
+    }
+    if (found == 0) return 0;
+    riders[j] = found;
+    jobShip[j] = ship; jobX[j] = x; jobY[j] = y; jobFull[j] = full;
+    jobStage[j] = 1;
+    return found;
+}
+
+function orderUnload(ship) {
+    bwrite(ship + 0x4D, ORD_UNLOAD);
+    bwrite(ship + 0x4E, 0);
+    bwrite(ship + 0x54, 0);
+    bwrite(ship + 0x85, 0);
+}
+
+function releaseRider(p) {
+    var counter = bread(p + 0xA5);
+    bwrite(p + 0xA5, (counter + 1) & 0x1F);
+}
+
+function callTransport(p, x, y) {
+    dwwrite(p + 0x80, 0);
+    dwwrite(p + 0xDC, dwread(p + 0xDC) & 0xFFFFFFBF);
+    dwwrite(p + 0x5C, 0);
+    wwrite(p + 0x58, x);
+    wwrite(p + 0x5A, y);
+    bwrite(p + 0x4D, ORD_CALL_TRANSPORT);
+    bwrite(p + 0x4E, 0);
+    bwrite(p + 0x85, 0);
+}
+
+function stepSync(j) {
+    var ship = jobShip[j];
+    jobTicks[j] += 1;
+    if (isAlive(ship) == 0 || jobTicks[j] > SYNC_LIMIT) { jobStage[j] = 2; return; }
+    var left = 0;
+    for (var i = 0; i < SEATS; i++) {
+        var k = j * SEATS + i;
+        var p = seat[k];
+        if (p == 0) continue;
+        if (distance(p, ship) <= 16) {
+            seat[k] = 0;
+            synced[j] += 1;
+            if (jobFull[j] != 0) {
+                releaseRider(p);
+                released[j] += 1;
+                callTransport(p, jobX[j], jobY[j]);
+                waiting[k] = p;
+            }
+        } else {
+            left += 1;
+        }
+    }
+    if (jobFull[j] == 0 && synced[j] != 0) { jobStage[j] = 3; return; }
+    if (left == 0) { jobStage[j] = 2; return; }
+    orderUnload(ship);
+}
+
+// Hidden units look at their order every ninth tick. Clearing that wait makes boarding brisk.
+function stepWaiting(j) {
+    var left = 0;
+    for (var i = 0; i < SEATS; i++) {
+        var k = j * SEATS + i;
+        var p = waiting[k];
+        if (p == 0) continue;
+        if (isAlive(p) == 0) { waiting[k] = 0; continue; }
+        if (dwread(p + 0x80) != 0) {
+            waiting[k] = 0;
+            boarded[j] += 1;
+            continue;
+        }
+        left += 1;
+        if (bread(p + 0x4D) != ORD_CALL_TRANSPORT) callTransport(p, jobX[j], jobY[j]);
+        bwrite(p + 0x85, 0);
+    }
+    if (left == 0 && jobStage[j] == 2) jobStage[j] = 3;
+}
+
+function stepRescue() {
+    for (var j = 0; j < JOBS; j++) {
+        if (jobStage[j] == 1) stepSync(j);
+        if (jobStage[j] == 1 || jobStage[j] == 2) stepWaiting(j);
+    }
+}

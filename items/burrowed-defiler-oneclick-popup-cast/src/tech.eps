@@ -1,0 +1,175 @@
+// A burrowed Defiler of a human player takes one spell click, digs itself out, casts and hides again.
+// The engine already does all of that for a Defiler that carries a military AI record: its spell
+// buttons stay lit underground, the unburrow is put in front of the spell, and an idle one burrows.
+// This file gives that record to Defilers of a human player, once. Nothing runs afterwards.
+//
+//   frame T     beginBind(u), then runBind(player, home) once
+//   frame T+1   finishBind(u)
+//
+// The script command that hands out the record only accepts Dark Templar, so the Defiler wears that
+// unit type for a single frame. The home is the pathing region under the center of the location.
+// The Defiler has to stand above ground, inside its home, while it is bound. It burrows on its own a
+// moment later. Keep enemies out of its way until then.
+//
+// An AI Defiler casts by itself until the first spell of its player. Let one that is bound this way
+// cast once off-screen (castSwarmAt) before the real ones are bound: after that they only obey clicks.
+
+const AISCRIPT_PTR = 0x68C104;     // pointer to the loaded AI script file
+const FIRST_UNIT   = 0x628430;
+const TECH_AVAIL   = 0x58CE24;     // 24 bytes per player
+const TECH_DONE    = 0x58CF44;     // 24 bytes per player
+
+const UID_DEFILER = 46;
+const UID_DARK_TEMPLAR = 61;
+const UID_HERO_DARK_TEMPLAR = 74;
+const TECH_BURROW = 11;
+const TECH_SWARM  = 14;
+const TECH_PLAGUE = 15;
+const TECH_CONSUME = 16;
+const ORDER_SWARM = 119;
+const ST_BURROWED = 0x10;
+
+const INVINCIBLE  = 0x04000000;
+const NOT_INVINCIBLE = 0xFBFFFFFF;
+const CMD_STOP    = 0x24;
+const CMD_BIND_DARK_TEMPLAR = 0x26;
+
+var aiFile, entry, tail;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUid(u)   { return wread(u + 0x64); }
+function getOrder(u) { return bread(u + 0x4D); }
+function getX(u)     { return wread(u + 0x28); }
+function getY(u)     { return wread(u + 0x2A); }
+
+function getEnergy(u) { return wread(u + 0xA2) >> 8; }
+
+function isBurrowed(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & ST_BURROWED) != 0) return 1;
+    return 0;
+}
+
+function openTech(player, tech) {
+    bwrite(TECH_AVAIL + player * 24 + tech, 1);
+    bwrite(TECH_DONE  + player * 24 + tech, 1);
+}
+
+function openDefilerTech(player) {
+    if (player >= 8) return;
+    openTech(player, TECH_BURROW);
+    openTech(player, TECH_SWARM);
+    openTech(player, TECH_PLAGUE);
+    openTech(player, TECH_CONSUME);
+}
+
+// Direct Dark Swarm order for a Defiler that stands above ground. Only the off-screen caster needs it.
+function castSwarmAt(u, x, y) {
+    if (isAlive(u) == 0) return 0;
+    if (isBurrowed(u)) return 0;
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_SWARM);
+    return 1;
+}
+
+// Finds the script entry "PB3F" and writes the two-byte script (bind, stop) into the free space that
+// follows the entry table. The entry itself is only redirected inside runBind.
+function prepare() {
+    if (tail != 0) return 1;
+    aiFile = dwread(AISCRIPT_PTR);
+    if (aiFile == 0) return 0;
+    var off = wread(aiFile) + wread(aiFile + 2) * 65536;
+    var found = 0;
+    var last = 0;
+    for (var i = 0; i < 512; i++) {
+        var lo = wread(aiFile + off);
+        var hi = wread(aiFile + off + 2);
+        if (lo == 0 && hi == 0) { last = off; break; }
+        if (lo == 0x4250 && hi == 0x4633) found = off;
+        off += 16;
+    }
+    if (found == 0 || last == 0) return 0;
+    var spot = (last + 24) & 0xFFFFFFFC;
+    if (spot >= 0xFF00) return 0;
+    entry = found;
+    tail = spot;
+    bwrite(aiFile + tail, CMD_BIND_DARK_TEMPLAR);
+    bwrite(aiFile + tail + 1, CMD_STOP);
+    return 1;
+}
+
+// A real Dark Templar of the same player would be bound to the same home. Check before the disguise.
+function hasDarkTemplar(player) {
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (bread(u + 0x4C) == player && isAlive(u)) {
+            const uid = getUid(u);
+            if (uid == UID_DARK_TEMPLAR || uid == UID_HERO_DARK_TEMPLAR) return 1;
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return 0;
+}
+
+// Frame T, per Defiler: disguise. It cannot be hurt and cannot attack during that frame.
+function beginBind(u) {
+    if (isAlive(u) == 0) return 0;
+    if (getUid(u) != UID_DEFILER) return 0;
+    if (isBurrowed(u)) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+    bwrite(u + 0x54, 15);
+    bwrite(u + 0x55, 15);
+    bwrite(u + 0x56, 15);
+    wwrite(u + 0x64, UID_DARK_TEMPLAR);
+    return 1;
+}
+
+// Frame T, once: queue the script. It runs at the start of the next frame.
+function runBind(player, home) {
+    if (player >= 8) return 0;
+    if (prepare() == 0) return 0;
+    const slot = aiFile + entry + 4;
+    var a = bread(slot);
+    var b = bread(slot + 1);
+    var c = bread(slot + 2);
+    var d = bread(slot + 3);
+    bwrite(slot,     tail & 0xFF);
+    bwrite(slot + 1, (tail >> 8) & 0xFF);
+    bwrite(slot + 2, 0);
+    bwrite(slot + 3, 0);
+    const cp = getcurpl();
+    setcurpl(player);
+    RunAIScriptAt("PB3F", home);
+    setcurpl(cp);
+    bwrite(slot,     a);
+    bwrite(slot + 1, b);
+    bwrite(slot + 2, c);
+    bwrite(slot + 3, d);
+    return 1;
+}
+
+// Frame T+1, per Defiler: take the disguise off and clear the shield it picked up meanwhile.
+function finishBind(u) {
+    if (isAlive(u) == 0) return 0;
+    if (getUid(u) != UID_DARK_TEMPLAR) return 0;
+    wwrite(u + 0x64, UID_DEFILER);
+    dwwrite(u + 0x58, dwread(u + 0x28));     // it is home already: no walk to the center of the region
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & NOT_INVINCIBLE);
+    dwwrite(u + 0x60, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x55, 0);
+    bwrite(u + 0x56, 0);
+    return 1;
+}

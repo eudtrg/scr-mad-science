@@ -1,0 +1,214 @@
+// Infested Command Center as a tower factory: it trains Sunken and Spore Colonies in its regular
+// five-slot queue and puts every finished tower on the ground next to it. No Drone, no creep.
+//
+//   1) The button sends the regular "mutate this building" command. It accepts only Zerg buildings,
+//      and it puts the ordered building into the five-slot queue and takes the price.
+//   2) Nothing works on that queue yet. feed() starts the regular training job, the one a Barracks
+//      runs. That job refuses every Zerg building except the Infested Command Center, so a Hatchery
+//      with the same buttons fills its queue and never gets further.
+//   3) The command also tells the building to mutate itself, unless it already has that order. So
+//      feed() parks the idle building in exactly that order and keeps its order timer up. The order
+//      only runs when the timer is down to zero, so it never runs and is never given again.
+//      Once in 150 frames the game deals new timers to all units, and one in eight gets a zero. For
+//      the frame before that, beginFrame() has the order put down and the two buttons refused.
+//   4) The towers must not count as buildings. Then the training job hides them while they grow and
+//      looks for free ground at the end, like for any other trained unit. They also need no creep.
+//   5) A trained tower starts with its standing order. The original one spreads creep, so it is
+//      replaced by the one that guards and shoots.
+//   6) The console shows the queue only if the number in front belongs to a movable unit. The job
+//      reads that number once, when it starts. After that showQueue() puts a cocoon there, so
+//      the five slots, the progress bar and the cancel button appear.
+//
+// Call enable() before the first tower exists. Every frame: beginFrame() once, then feed() and
+// showQueue() for every factory.
+// Do not set a rally point: the towers cannot walk.
+
+const UID_FACTORY  = 130;      // Infested Command Center
+const UID_HATCHERY = 131;
+const UID_SPORE    = 144;
+const UID_SUNKEN   = 146;
+const UID_COCOON   = 59;       // its icon is a cocoon, stands for the tower that is growing
+const LAST_MOVABLE = 105;      // unit types above this one are buildings and other objects
+const EMPTY_SLOT   = 228;
+
+const ORD_NOTHING  = 23;
+const ORD_GUARD    = 18;       // stand and shoot
+const ORD_MUTATE   = 43;       // building mutates itself
+const JOB_TRAIN    = 38;
+const TIMER_FULL   = 8;
+const ON_GROUND    = 0x02;
+
+const UNIT_FLAGS     = 0x664080;   // 4 bytes per unit type
+const IS_BUILDING    = 0x00001;
+const NEEDS_CREEP    = 0x20000;
+const COMPUTER_ORDER = 0x662EA0;   // standing order, 1 byte per unit type
+const HUMAN_ORDER    = 0x662268;
+
+const REQ_LIST  = 0x514178;    // unit requirements, 2 bytes each
+const REQ_START = 0x660A70;    // where the list of a unit type starts, 2 bytes per unit type
+const REQ_NEVER = 0;           // no list at all, always refused
+const REQ_NONE  = 0x0220;      // a list without conditions
+const REQ_WORDS = 0x0221;
+const REQ_IS_ON_GROUND = 0xFF05;
+const REQ_END   = 0xFFFF;
+
+const CARD_TABLE = 0x5187E8;   // command card per unit type: button count, buttons, link
+const CARD_SPACE = 0x516630;   // room for 10 buttons, belongs to an unused hero
+const CARD_SHOWN = 0x68C14C;   // card on screen, 0xFFFF draws it again
+const GAME_FRAME = 0x57F23C;
+const DEAL_EVERY = 150;
+const DEAL_NEXT  = 7;          // new timers come in the next frame
+const PANE_DRAW  = 0x59723C;   // not zero: draw the unit panel again, only on this screen
+
+const IF_CAN_MAKE = 0x428E60;
+const IF_BUSY     = 0x428530;
+const IF_FLYING   = 0x428420;
+const IF_CAN_LAND = 0x4283F0;
+const IF_CAN_LIFT = 0x4287D0;
+const DO_MUTATE   = 0x423860;
+const DO_CANCEL   = 0x423490;
+const DO_MOVE     = 0x424440;
+const DO_STOP     = 0x4233F0;
+const DO_LAND     = 0x423C30;
+const DO_LIFT     = 0x423230;
+
+var active = 0;
+var towerList = 0;
+var dealing = 0;
+
+// Requirement lists are found through an index that the game fills on first use, all entries at once.
+// Fill it now, so that the changed entries stay.
+function fillIndex() {
+    if (wread(REQ_START) != 0xFFFF) return;
+    var at = 1;
+    var key = wread(REQ_LIST + 2);
+    for (var i = 0; i < 228; i++) {
+        if (key == 0xFFFF) break;
+        if (key < 228) wwrite(REQ_START + key * 2, at + 1);
+        var cur = key;
+        for (var k = 0; k < 64; k++) {
+            if (cur == 0xFFFF) break;
+            at += 1;
+            cur = wread(REQ_LIST + at * 2);
+        }
+        at += 1;
+        key = wread(REQ_LIST + at * 2);
+    }
+    for (var n = 0; n < 228; n++) {
+        if (wread(REQ_START + n * 2) == 0xFFFF) wwrite(REQ_START + n * 2, 0);
+    }
+}
+
+// A list with the single condition "stands on the ground". The game has it at the end of other lists.
+// Without it a flying factory would take the order and mutate in the air.
+function findGroundList() {
+    for (var w = 2; w < REQ_WORDS - 1; w++) {
+        if (wread(REQ_LIST + w * 2) != REQ_IS_ON_GROUND) continue;
+        if (wread(REQ_LIST + w * 2 + 2) == REQ_END) return w;
+    }
+    return REQ_NONE;
+}
+
+function button(slot, pos, icon, condition, action, conditionValue, actionValue, text) {
+    var b = CARD_SPACE + slot * 20;
+    dwwrite(b, pos + icon * 65536);
+    dwwrite(b + 0x04, condition);
+    dwwrite(b + 0x08, action);
+    dwwrite(b + 0x0C, conditionValue + actionValue * 65536);
+    dwwrite(b + 0x10, text);
+}
+
+function towerButtons(slot) {
+    button(slot,     7, UID_SUNKEN, IF_CAN_MAKE, DO_MUTATE, UID_SUNKEN, UID_SUNKEN, 628);
+    button(slot + 1, 8, UID_SPORE,  IF_CAN_MAKE, DO_MUTATE, UID_SPORE,  UID_SPORE,  627);
+    button(slot + 2, 9, 236,        IF_BUSY,     DO_CANCEL, 0,          254,        693);
+}
+
+function card(uid, slot, count) {
+    dwwrite(CARD_TABLE + uid * 12, count);
+    dwwrite(CARD_TABLE + uid * 12 + 4, CARD_SPACE + slot * 20);
+}
+
+function openTower(uid) {
+    dwwrite(UNIT_FLAGS + uid * 4, dwread(UNIT_FLAGS + uid * 4) & (0xFFFFFFFF - IS_BUILDING - NEEDS_CREEP));
+    bwrite(COMPUTER_ORDER + uid, ORD_GUARD);
+    bwrite(HUMAN_ORDER + uid, ORD_GUARD);
+    wwrite(REQ_START + uid * 2, towerList);
+}
+
+function enable() {
+    if (active != 0) return;
+    active = 1;
+    fillIndex();
+    towerList = findGroundList();
+    openTower(UID_SUNKEN);
+    openTower(UID_SPORE);
+    towerButtons(0);
+    button(3, 1, 228, IF_FLYING,   DO_MOVE, 0, 0,           664);
+    button(4, 2, 229, IF_FLYING,   DO_STOP, 0, 0,           665);
+    button(5, 9, 283, IF_CAN_LAND, DO_LAND, 0, UID_FACTORY, 670);
+    button(6, 9, 282, IF_CAN_LIFT, DO_LIFT, 0, 0,           671);
+    towerButtons(7);
+    card(UID_FACTORY, 0, 7);
+    card(UID_HATCHERY, 7, 3);
+    SetMemoryX(CARD_SHOWN, SetTo, 0xFFFF, 0xFFFF);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function hasWork(u) {
+    if (wread(u + 0x98 + bread(u + 0xA4) * 2) == EMPTY_SLOT) return 0;
+    return 1;
+}
+
+// Call once per frame, before the first feed().
+function beginFrame() {
+    if (dwread(GAME_FRAME) % DEAL_EVERY == DEAL_NEXT) {
+        dealing = 1;
+        wwrite(REQ_START + UID_SUNKEN * 2, REQ_NEVER);
+        wwrite(REQ_START + UID_SPORE * 2, REQ_NEVER);
+    } else if (dealing != 0) {
+        dealing = 0;
+        wwrite(REQ_START + UID_SUNKEN * 2, towerList);
+        wwrite(REQ_START + UID_SPORE * 2, towerList);
+        SetMemoryX(CARD_SHOWN, SetTo, 0xFFFF, 0xFFFF);   // in case the card was drawn without them
+    }
+}
+
+// Call once per frame for every factory.
+function feed(u) {
+    if (isAlive(u) == 0) return;
+    if (dealing != 0) {
+        if (bread(u + 0x4D) == ORD_MUTATE) bwrite(u + 0x4D, ORD_NOTHING);
+    } else {
+        // Only while it stands idle. Lift-off, flight and landing replace the parked order by themselves.
+        if (bread(u + 0x4D) == ORD_NOTHING && (dwread(u + 0xDC) & ON_GROUND) != 0) {
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, ORD_MUTATE);
+        }
+        if (bread(u + 0x4D) == ORD_MUTATE) bwrite(u + 0x85, TIMER_FULL);
+    }
+    if ((dwread(u + 0xDC) & ON_GROUND) == 0) return;
+    if (hasWork(u) == 0) return;
+    if (bread(u + 0xA6) == JOB_TRAIN) return;
+    bwrite(u + 0xE2, 0);
+    bwrite(u + 0xA6, JOB_TRAIN);
+}
+
+// refused = 1 for a building whose training job never starts, so that its waiting queue is visible too.
+function showQueue(u, refused) {
+    if (isAlive(u) == 0) return;
+    if (hasWork(u) == 0) return;
+    var front = u + 0x98 + bread(u + 0xA4) * 2;
+    if (wread(front) <= LAST_MOVABLE) return;
+    if (dwread(u + 0xEC) != 0 || refused != 0) {
+        wwrite(front, UID_COCOON);
+        SetMemoryX(CARD_SHOWN, SetTo, 0xFFFF, 0xFFFF);
+    } else dwwrite(PANE_DRAW, 0);          // the next tower starts in a moment, keep the old picture
+}

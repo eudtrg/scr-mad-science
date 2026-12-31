@@ -1,0 +1,538 @@
+// Interactive 3-act showcase for combat-unit .lol exhaust & live dual-smoke switching:
+//   [J] Act 1 (Vanilla vs Emerald)  : Left 8 stock combat units vs Right 8 emerald-gas exhaust units
+//   [K] Act 2 (Emerald vs Steam)    : Left 8 emerald vespene gas vs Right 8 depleted gray steam
+//   [H] Act 3 (Live Color Swap)     : Flips left/right gas polarity in-place with zero respawns
+//   [L] Reset                       : Restores all DAT entries and resets cleanly to Act 1
+import tech as T;
+
+const LOC_WORK     = $L("Location 1");
+const LOC_DEST     = $L("Location 2");
+
+// Centered cleanly on the col-32 black divider strip (world x = 1024..1055)
+const CAM_X        = 1040;
+const CAM_Y        = 1024;
+
+const UID_GOLIATH  = 3;
+const UID_TANK     = 5;
+const UID_WRAITH   = 8;
+const UID_BC       = 12;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+const INVINCIBLE   = 0x04000000;
+const NEXT_UNIT    = 0x628438;
+const ALLIES       = 0x58D634;
+const KEYS         = 0x596A18;
+
+const KEY_J        = 0x4A;
+const KEY_K        = 0x4B;
+const KEY_H        = 0x48;
+const KEY_L        = 0x4C;
+
+// Symmetric 8-unit elite formation per side (safe visual band: y = 924..1040)
+//   Row 1 (air):    Wraith, Battlecruiser, Battlecruiser, Wraith
+//   Row 2 (ground): Goliath, Siege Tank, Siege Tank, Goliath
+const SIDE_COUNT   = 8;
+const SQUAD_UID    = [
+    UID_WRAITH, UID_BC, UID_BC, UID_WRAITH,
+    UID_GOLIATH, UID_TANK, UID_TANK, UID_GOLIATH
+];
+
+// Base left coordinates (right side mirrors across CAM_X = 1040: rx = 2080 - lx)
+const LEFT_BASE_X  = [796, 852, 924, 976, 804, 856, 916, 968];
+const LEFT_BASE_Y  = [936, 926, 926, 936, 1026, 1022, 1022, 1026];
+
+// 4-leg maneuver offsets so units march, fly, and rotate 360 deg without leaving safe band
+const LEG_DX       = [ 28, -28, -24,  24];
+const LEG_AIR_DY   = [ 30,  -4,  22,  -4];
+const LEG_GND_DY   = [ 12, -24,  10, -22];
+
+const INPUT        = Db(8);
+const keyDown      = EUDArray(4);
+const hud          = StringBuffer(1024);
+
+const leftUnits    = EUDArray(8);
+const rightUnits   = EUDArray(8);
+const leftPrevX    = EUDArray(8);
+const leftPrevY    = EUDArray(8);
+const rightPrevX   = EUDArray(8);
+const rightPrevY   = EUDArray(8);
+const leftPrevDir  = EUDArray(8);
+const rightPrevDir = EUDArray(8);
+const leftPrevSt   = EUDArray(8);
+const rightPrevSt  = EUDArray(8);
+
+var tick              = 0;
+var scene             = 0;  // 1 = Vanilla vs Emerald, 2 = Emerald vs Steam, 3 = Live Swapped
+var age               = 0;
+var ready             = 0;
+var request           = 0;
+var errors            = 0;
+var tablesOk          = 1;
+
+// Active mode flags per side: 0 = vanilla (no exhaust), 1 = emerald (+0xD0=228), 2 = steam (+0xD0=0)
+var leftMode          = 0;
+var rightMode         = 0;
+var swapCount         = 0;
+
+// Telemetry counters (P8 Deaths 200..227)
+var emeraldUnitsNow   = 0;
+var steamUnitsNow     = 0;
+var emeraldPulses     = 0;
+var steamPulses       = 0;
+var act1EmeraldPulses = 0;
+var act2EmeraldPulses = 0;
+var act2SteamPulses   = 0;
+var swapEmeraldPulses = 0;
+var swapSteamPulses   = 0;
+var totalMoveDist     = 0;
+var totalDirChanges   = 0;
+var intactSpritesNow  = 0;
+var badSpritesEver    = 0;
+var aliveLeftNow      = 0;
+var aliveRightNow     = 0;
+var spawnArmSeen      = 0;
+var resetCount        = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function makeUnit(uid, owner, x, y, exhaust, steamMode) {
+    setBox(LOC_WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+
+    if (exhaust != 0) {
+        T.beginExhaustSpawn(uid);
+        if (T.getIscriptId(T.imgForUnit(uid)) == T.ISCR_REFINERY) {
+            spawnArmSeen += 1;
+        }
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (exhaust != 0) {
+        T.endExhaustSpawn(uid);
+    }
+
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    if (exhaust != 0) {
+        T.configureExhaustUnit(u, uid, steamMode);
+    }
+    return u;
+}
+
+function spawnInv(uid, owner, x, y) {
+    var u = makeUnit(uid, owner, x, y, 0, 0);
+    if (u != 0) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+    }
+    return u;
+}
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 10;
+    links |= (n & 2) << 11;
+    links |= (n & 4) << 12;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        const vks = [KEY_J, KEY_K, KEY_H, KEY_L];
+        for (var i = 0; i < 4; i++) {
+            if (bread(KEYS + vks[i]) != 0) {
+                if (keyDown[i] == 0) sendRequest(i + 1);
+                keyDown[i] = 1;
+            } else {
+                keyDown[i] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 5) & 1) + ((bread(ALLIES + 6) & 1) * 2) + ((bread(ALLIES + 7) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 5, 0);
+        wwrite(ALLIES + 6, 0);
+        if (n <= 4) request = n;
+    }
+}
+
+function clearSquads() {
+    RemoveUnit(UID_BC, P1);
+    RemoveUnit(UID_TANK, P1);
+    RemoveUnit(UID_GOLIATH, P1);
+    RemoveUnit(UID_WRAITH, P1);
+    for (var i = 0; i < SIDE_COUNT; i++) {
+        leftUnits[i] = 0;
+        rightUnits[i] = 0;
+        leftPrevSt[i] = 0;
+        rightPrevSt[i] = 0;
+    }
+}
+
+function orderFormationLeg(legIdx) {
+    var dx = LEG_DX[legIdx];
+    var ady = LEG_AIR_DY[legIdx];
+    var gdy = LEG_GND_DY[legIdx];
+
+    for (var i = 0; i < SIDE_COUNT; i++) {
+        var uid = SQUAD_UID[i];
+        var isAir = (i < 4) ? 1 : 0;
+        var dy = (isAir != 0) ? ady : gdy;
+
+        var lu = leftUnits[i];
+        if (T.isAliveUnit(lu) != 0) {
+            var lx = LEFT_BASE_X[i] + dx;
+            var ly = LEFT_BASE_Y[i] + dy;
+            if (lx < 768) lx = 768;
+            if (lx > 992) lx = 992;
+            if (ly < 918) ly = 918;
+            if (ly > 1042) ly = 1042;
+            var cx = wread(lu + 0x28);
+            var cy = wread(lu + 0x2A);
+            setBox(LOC_WORK, cx, cy, 18);
+            setBox(LOC_DEST, lx, ly, 12);
+            Order(uid, P1, LOC_WORK, Move, LOC_DEST);
+        }
+
+        var ru = rightUnits[i];
+        if (T.isAliveUnit(ru) != 0) {
+            var rx = (2080 - LEFT_BASE_X[i]) - dx;
+            var ry = LEFT_BASE_Y[i] + dy;
+            if (rx < 1088) rx = 1088;
+            if (rx > 1312) rx = 1312;
+            if (ry < 918) ry = 918;
+            if (ry > 1042) ry = 1042;
+            var rcx = wread(ru + 0x28);
+            var rcy = wread(ru + 0x2A);
+            setBox(LOC_WORK, rcx, rcy, 18);
+            setBox(LOC_DEST, rx, ry, 12);
+            Order(uid, P1, LOC_WORK, Move, LOC_DEST);
+        }
+    }
+}
+
+function spawnDualScene(lMode, rMode, scId) {
+    clearSquads();
+    T.restoreAll();
+    leftMode = lMode;
+    rightMode = rMode;
+    scene = scId;
+    age = 0;
+
+    for (var i = 0; i < SIDE_COUNT; i++) {
+        var uid = SQUAD_UID[i];
+        var lx = LEFT_BASE_X[i];
+        var ly = LEFT_BASE_Y[i];
+        var rx = 2080 - lx;
+        var ry = ly;
+
+        var lEx = (lMode != 0) ? 1 : 0;
+        var lSt = (lMode == 2) ? 1 : 0;
+        var lu = makeUnit(uid, P1, lx, ly, lEx, lSt);
+        leftUnits[i] = lu;
+        if (lu != 0) {
+            leftPrevX[i] = wread(lu + 0x28);
+            leftPrevY[i] = wread(lu + 0x2A);
+            leftPrevDir[i] = bread(lu + 0x21);
+            leftPrevSt[i] = (lEx != 0) ? T.SEC_ORDER_PULSE : 0;
+        }
+
+        var rEx = (rMode != 0) ? 1 : 0;
+        var rSt = (rMode == 2) ? 1 : 0;
+        var ru = makeUnit(uid, P1, rx, ry, rEx, rSt);
+        rightUnits[i] = ru;
+        if (ru != 0) {
+            rightPrevX[i] = wread(ru + 0x28);
+            rightPrevY[i] = wread(ru + 0x2A);
+            rightPrevDir[i] = bread(ru + 0x21);
+            rightPrevSt[i] = (rEx != 0) ? T.SEC_ORDER_PULSE : 0;
+        }
+    }
+
+    tablesOk = T.isStockClean();
+    aimCamera();
+}
+
+// Live in-place polarity flip with zero unit respawns!
+function toggleLiveSwap() {
+    if (scene == 1) {
+        // Flip right side between Emerald (1) and Steam (2)
+        rightMode = (rightMode == 1) ? 2 : 1;
+        var rSt1 = (rightMode == 2) ? 1 : 0;
+        for (var i = 0; i < SIDE_COUNT; i++) {
+            var ru = rightUnits[i];
+            if (T.isAliveUnit(ru) != 0) {
+                T.setSmokeMode(ru, SQUAD_UID[i], rSt1);
+                T.triggerGasPulse(ru);
+                rightPrevSt[i] = T.SEC_ORDER_PULSE;
+            }
+        }
+        swapCount += 1;
+        tablesOk = T.isStockClean();
+        return;
+    }
+
+    // Scene 2 <-> Scene 3: flip both sides simultaneously in-place!
+    var newL = (leftMode == 1) ? 2 : 1;
+    var newR = (rightMode == 1) ? 2 : 1;
+    leftMode = newL;
+    rightMode = newR;
+    scene = 3;
+    swapCount += 1;
+
+    var lSt = (leftMode == 2) ? 1 : 0;
+    var rSt = (rightMode == 2) ? 1 : 0;
+    for (var j = 0; j < SIDE_COUNT; j++) {
+        var lu = leftUnits[j];
+        if (T.isAliveUnit(lu) != 0) {
+            T.setSmokeMode(lu, SQUAD_UID[j], lSt);
+            T.triggerGasPulse(lu);
+            leftPrevSt[j] = T.SEC_ORDER_PULSE;
+        }
+        var ru2 = rightUnits[j];
+        if (T.isAliveUnit(ru2) != 0) {
+            T.setSmokeMode(ru2, SQUAD_UID[j], rSt);
+            T.triggerGasPulse(ru2);
+            rightPrevSt[j] = T.SEC_ORDER_PULSE;
+        }
+    }
+    tablesOk = T.isStockClean();
+}
+
+function stepSideUnit(u, uid, mode, idx, isRight) {
+    if (T.isAliveUnit(u) == 0) return;
+
+    // 1. Track movement & 360-deg rotation
+    var cx = wread(u + 0x28);
+    var cy = wread(u + 0x2A);
+    var cdir = bread(u + 0x21);
+    var px = (isRight != 0) ? rightPrevX[idx] : leftPrevX[idx];
+    var py = (isRight != 0) ? rightPrevY[idx] : leftPrevY[idx];
+    var pd = (isRight != 0) ? rightPrevDir[idx] : leftPrevDir[idx];
+
+    var dx = (cx >= px) ? (cx - px) : (px - cx);
+    var dy = (cy >= py) ? (cy - py) : (py - cy);
+    totalMoveDist += dx + dy;
+    if (cdir != pd) totalDirChanges += 1;
+
+    if (isRight != 0) {
+        rightPrevX[idx] = cx;
+        rightPrevY[idx] = cy;
+        rightPrevDir[idx] = cdir;
+    } else {
+        leftPrevX[idx] = cx;
+        leftPrevY[idx] = cy;
+        leftPrevDir[idx] = cdir;
+    }
+
+    // 2. Verify CSprite integrity (zero goindol / sprite 0 corruption)
+    if (T.isSpriteIntact(u, uid) != 0) {
+        intactSpritesNow += 1;
+    } else {
+        badSpritesEver += 1;
+    }
+
+    if (mode == 0) return;
+
+    // 3. Keep walk-anim suppression locked
+    T.maintainWalkGuard(u);
+
+    // 4. Detect 38 (Train) -> 23 (Nothing) secondaryOrder consumption (confirms engine fired anim 20!)
+    var curSt = bread(u + 0xA6);
+    var prevSt = (isRight != 0) ? rightPrevSt[idx] : leftPrevSt[idx];
+    if (prevSt == T.SEC_ORDER_PULSE && curSt == T.SEC_ORDER_IDLE) {
+        var sw = T.readSmokeWord(u, uid);
+        if (sw == 0) {
+            steamPulses += 1;
+            if (scene == 2) act2SteamPulses += 1;
+            else if (scene == 3) swapSteamPulses += 1;
+        } else {
+            emeraldPulses += 1;
+            if (scene == 1) act1EmeraldPulses += 1;
+            else if (scene == 2) act2EmeraldPulses += 1;
+            else if (scene == 3) swapEmeraldPulses += 1;
+        }
+    }
+
+    // 5. Re-pulse anim 20 on an 8-frame cadence (wait 5 + 1 = 6t < 8t -> zero premature reset!)
+    //    Steam (10t life) gets 7-frame cadence so plumes stay thick and continuous!
+    var period = (mode == 2) ? 7 : 8;
+    var rem = (age + (idx & 1)) % period;
+    if (rem == 0 && curSt == T.SEC_ORDER_IDLE) {
+        T.triggerGasPulse(u);
+        curSt = T.SEC_ORDER_PULSE;
+    }
+
+    if (isRight != 0) rightPrevSt[idx] = curSt;
+    else              leftPrevSt[idx] = curSt;
+
+    // 6. Live telemetry of actual CUnit+0xD0 state
+    var wNow = T.readSmokeWord(u, uid);
+    if (wNow == 0) steamUnitsNow += 1;
+    else           emeraldUnitsNow += 1;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2) {
+        spawnDualScene(0, 1, 1);  // Boot directly into Act 1: Left Vanilla vs Right Emerald
+        return;
+    }
+    if (tick == 4) {
+        ready = 1;
+        aimCamera();
+    }
+    if (ready == 0) return;
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            spawnDualScene(0, 1, 1);      // [J] Vanilla vs Emerald
+        } else if (r == 2) {
+            spawnDualScene(1, 2, 2);      // [K] Emerald vs Steam
+        } else if (r == 3) {
+            toggleLiveSwap();             // [H] Live Polarity Flip (no respawn)
+        } else if (r == 4) {
+            resetCount += 1;
+            T.restoreAll();
+            spawnDualScene(0, 1, 1);      // [L] Full Restore & Reset
+        }
+        return;
+    }
+
+    age += 1;
+
+    // Issue synchronized 4-leg patrol maneuvers every 44 frames (~1.8s)
+    if (age == 4) {
+        orderFormationLeg(0);
+    } else if (age > 4 && ((age - 4) % 44) == 0) {
+        var leg = ((age - 4) / 44) & 3;
+        orderFormationLeg(leg);
+    }
+
+    emeraldUnitsNow = 0;
+    steamUnitsNow = 0;
+    intactSpritesNow = 0;
+    aliveLeftNow = 0;
+    aliveRightNow = 0;
+
+    for (var i = 0; i < SIDE_COUNT; i++) {
+        var uid = SQUAD_UID[i];
+        var lu = leftUnits[i];
+        var ru = rightUnits[i];
+        if (T.isAliveUnit(lu) != 0) aliveLeftNow += 1;
+        if (T.isAliveUnit(ru) != 0) aliveRightNow += 1;
+        stepSideUnit(lu, uid, leftMode, i, 0);
+        stepSideUnit(ru, uid, rightMode, i, 1);
+    }
+
+    if ((age & 3) == 0) {
+        tablesOk = T.isStockClean();
+    }
+}
+
+function initStage() {
+    T.saveStock();
+    T.restoreAll();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    bwrite(ALLIES + 5, 0);
+    wwrite(ALLIES + 6, 0);
+
+    // Map revealers outside arena footprint so full snow stage has crisp vision
+    makeUnit(UID_REVEALER, P1, 768, 768, 0, 0);
+    makeUnit(UID_REVEALER, P1, 1040, 768, 0, 0);
+    makeUnit(UID_REVEALER, P1, 1312, 768, 0, 0);
+    makeUnit(UID_REVEALER, P1, 1040, 1184, 0, 0);
+
+    // Off-screen invincible anchors prevent defeat during scene transitions
+    spawnInv(UID_DEPOT, P1, 96, 96);
+    spawnInv(UID_DEPOT, P2, 192, 96);
+
+    tablesOk = T.isStockClean();
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                               200);
+    SetDeaths(P8, SetTo, scene,                              201);
+    SetDeaths(P8, SetTo, ready,                              202);
+    SetDeaths(P8, SetTo, age,                                203);
+    SetDeaths(P8, SetTo, aliveLeftNow,                       204);
+    SetDeaths(P8, SetTo, aliveRightNow,                      205);
+    SetDeaths(P8, SetTo, emeraldUnitsNow,                    206);
+    SetDeaths(P8, SetTo, steamUnitsNow,                      207);
+    SetDeaths(P8, SetTo, emeraldPulses,                      208);
+    SetDeaths(P8, SetTo, steamPulses,                        209);
+    SetDeaths(P8, SetTo, act1EmeraldPulses,                  210);
+    SetDeaths(P8, SetTo, act2EmeraldPulses,                  211);
+    SetDeaths(P8, SetTo, act2SteamPulses,                    212);
+    SetDeaths(P8, SetTo, swapEmeraldPulses,                  213);
+    SetDeaths(P8, SetTo, swapSteamPulses,                    214);
+    SetDeaths(P8, SetTo, swapCount,                          215);
+    SetDeaths(P8, SetTo, totalMoveDist,                      216);
+    SetDeaths(P8, SetTo, totalDirChanges,                    217);
+    SetDeaths(P8, SetTo, intactSpritesNow,                   218);
+    SetDeaths(P8, SetTo, badSpritesEver,                     219);
+    SetDeaths(P8, SetTo, spawnArmSeen,                       220);
+    SetDeaths(P8, SetTo, T.getIscriptId(T.IMG_BC),           221);
+    SetDeaths(P8, SetTo, T.getGraphicTurns(T.IMG_BC),        222);
+    SetDeaths(P8, SetTo, leftMode,                           223);
+    SetDeaths(P8, SetTo, rightMode,                          224);
+    SetDeaths(P8, SetTo, resetCount,                         225);
+    SetDeaths(P8, SetTo, errors,                             226);
+    SetDeaths(P8, SetTo, tablesOk,                           227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == 1) {
+        if (rightMode == 1) {
+            hud.printfAt(9, "\x03Combat Exhaust: \x04Left Vanilla (0)  |  \x07Right Emerald Gas ({}/8)", emeraldUnitsNow);
+        } else {
+            hud.printfAt(9, "\x03Combat Exhaust: \x04Left Vanilla (0)  |  \x07Right Gray Steam ({}/8)", steamUnitsNow);
+        }
+        hud.printAt(10, "\x07[J] Emerald Exhaust   \x04[K] Emerald vs Steam   \x04[H] Live Swap   \x04[L] Reset");
+    } else if (scene == 2) {
+        hud.printfAt(9, "\x03Dual Smoke Split: \x07Left Emerald ({}/8)\x04  |  \x07Right Gray Steam ({}/8)", emeraldUnitsNow, steamUnitsNow);
+        hud.printAt(10, "\x04[J] Emerald Exhaust   \x07[K] Emerald vs Steam   \x04[H] Live Swap   \x04[L] Reset");
+    } else {
+        if (leftMode == 2) {
+            hud.printfAt(9, "\x03Live Color Flip: \x07Left Gray Steam ({}/8)\x04  |  \x07Right Emerald ({}/8)", steamUnitsNow, emeraldUnitsNow);
+        } else {
+            hud.printfAt(9, "\x03Live Color Flip: \x07Left Emerald ({}/8)\x04  |  \x07Right Gray Steam ({}/8)", emeraldUnitsNow, steamUnitsNow);
+        }
+        hud.printAt(10, "\x04[J] Emerald Exhaust   \x04[K] Emerald vs Steam   \x07[H] Live Swap   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

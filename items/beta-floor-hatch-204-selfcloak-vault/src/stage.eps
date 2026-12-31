@@ -1,0 +1,355 @@
+// Unused 8x4 Floor Hatch Self-Cloaking Vault Stage (Pure Vanilla CHK + Standard Triggers)
+//   4 identical pristine Vault Bays on bright Space Platform metal deck (2x2 grid, 1024px spacing):
+//     Bay 0: CAM (512, 512)   | Bay 1: CAM (1536, 512)
+//     Bay 2: CAM (512, 1536)  | Bay 3: CAM (1536, 1536)
+//   In every bay, screen layout is pixel-identical:
+//     Left  (P1 Blue Ally) : screen (144, 96)  above Blue Terran Beacon (144, 192)
+//     Right (P2 Red Enemy) : screen (496, 96)  above Red  Terran Beacon (496, 192)
+//     Blue Science Vessel  : screen (40, 48)   parked top-left clear of Right Hatch detection
+//   Controls:
+//     [J] Open Vaults  : Standard Set Doodad State (Disable) -> 10-frame iris open + permanent cloak.
+//     [K] Close Vaults : Standard Set Doodad State (Enable)  -> 10-frame iris close; cloak stays locked.
+//     [L] Reset        : Switches camera to the next pristine pre-placed CHK Vault Bay & parks Vessel.
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_LEFT  = $L("Location 2");
+const LOC_RIGHT = $L("Location 3");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+const BAY_COUNT = 4;
+const BAY_CAM_X = [512, 1536,  512, 1536];
+const BAY_CAM_Y = [512,  512, 1536, 1536];
+
+// Offsets relative to active bay camera center (CAM_X, CAM_Y):
+//   screen_x = 320 + (wx - camX), screen_y = 192 + (wy - camY)
+//   Safe playfield video_y [42..380] -> screen_y [28..253] -> dy in [-164..+61]
+//   Hatches: dx = -176/+176 (screen_x 144/496), dy = -96 (screen_y 96, painted [45..147])
+//   Beacons: dx = -176/+176 (screen_x 144/496), dy =   0 (screen_y 192, span [160..224])
+//   Vessel : dx = -280      (screen_x 40),      dy = -144 (screen_y 48)
+const OFF_HATCH_X  = 176;
+const OFF_HATCH_Y  = 96;
+const OFF_VESSEL_X = 280;
+const OFF_VESSEL_Y = 144;
+
+const hud = StringBuffer(1024);
+
+var bayIdx   = 0;
+var camX     = 512;
+var camY     = 512;
+var curLeftX = 336;
+var curRightX = 688;
+var curHatchY = 416;
+
+var uLeft    = 0;
+var uRight   = 0;
+var uVessel  = 0;
+
+var tick         = 0;
+var statePhase   = 0;  // 0=Closed Solid, 1=Opened+SelfCloaked, 2=ReClosed+StillCloaked
+var pendingReset = 0;
+var keyJPrev     = 0;
+var keyKPrev     = 0;
+var keyLPrev     = 0;
+
+// Telemetry state
+var leftFound             = 0;
+var rightFound            = 0;
+var leftCloakBits         = 0;
+var rightCloakBits        = 0;
+var leftDisabledBit       = 0;
+var rightDisabledBit      = 0;
+var leftOrderSig          = 0;
+var rightOrderSig         = 0;
+var leftVisP1             = 0;
+var rightVisP1            = 0;
+var leftOrder             = 0;
+var rightOrder            = 0;
+var vesselAlive           = 0;
+var vesselX               = 0;
+var vesselY               = 0;
+var leftX                 = 0;
+var leftY                 = 0;
+var rightX                = 0;
+var rightY                = 0;
+var openDetectPeak        = 0;
+var openHideAfterDetect   = 0;
+var closedCloakDetectPeak = 0;
+var disableCount          = 0;
+var enableCount           = 0;
+var resetCount            = 0;
+var errors                = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, camX, camY, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function pollKey(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2; // rising edge
+        return 1;                // still held
+    }
+    return 0;                    // released
+}
+
+function resetMetrics() {
+    statePhase            = 0;
+    openDetectPeak        = 0;
+    openHideAfterDetect   = 0;
+    closedCloakDetectPeak = 0;
+}
+
+function enterBay(idx) {
+    bayIdx    = idx;
+    camX      = BAY_CAM_X[idx];
+    camY      = BAY_CAM_Y[idx];
+    curLeftX  = camX - OFF_HATCH_X;
+    curRightX = camX + OFF_HATCH_X;
+    curHatchY = camY - OFF_HATCH_Y;
+
+    uLeft  = T.findHatchInBox(P1, curLeftX - 96, curHatchY - 96, curLeftX + 96, curHatchY + 96);
+    uRight = T.findHatchInBox(P2, curRightX - 96, curHatchY - 96, curRightX + 96, curHatchY + 96);
+    if (uLeft == 0 || uRight == 0) {
+        errors += 1;
+    }
+
+    var vx = camX - OFF_VESSEL_X;
+    var vy = camY - OFF_VESSEL_Y;
+    uVessel = spawnUnit(T.UID_VESSEL, P1, vx, vy);
+    boxLoc(LOC_WORK, vx, vy, 48);
+    SetInvincibility(Enable, T.UID_VESSEL, P1, LOC_WORK);
+
+    aimCamera();
+}
+
+function triggerDisableBoth() {
+    boxLoc(LOC_LEFT, curLeftX, curHatchY, 48);
+    boxLoc(LOC_RIGHT, curRightX, curHatchY, 48);
+    T.openHatch(P1, LOC_LEFT);
+    T.openHatch(P2, LOC_RIGHT);
+    disableCount += 1;
+    statePhase = 1;
+}
+
+function triggerEnableBoth() {
+    boxLoc(LOC_LEFT, curLeftX, curHatchY, 48);
+    boxLoc(LOC_RIGHT, curRightX, curHatchY, 48);
+    T.closeHatch(P1, LOC_LEFT);
+    T.closeHatch(P2, LOC_RIGHT);
+    enableCount += 1;
+    statePhase = 2;
+}
+
+function triggerReset() {
+    resetCount += 1;
+    RemoveUnit(T.UID_VESSEL, P1);
+    uVessel = 0;
+    resetMetrics();
+    if (bayIdx + 1 < BAY_COUNT) {
+        bayIdx += 1;
+    } else {
+        bayIdx = 0;
+    }
+    pendingReset = 4;
+}
+
+function sampleTelemetry() {
+    leftFound        = T.isUnitPresent(uLeft);
+    rightFound       = T.isUnitPresent(uRight);
+    leftCloakBits    = T.getCloakBits(uLeft);
+    rightCloakBits   = T.getCloakBits(uRight);
+    leftDisabledBit  = T.isDoodadDisabled(uLeft);
+    rightDisabledBit = T.isDoodadDisabled(uRight);
+    leftOrderSig     = T.getOrderSignal(uLeft);
+    rightOrderSig    = T.getOrderSignal(uRight);
+    leftVisP1        = T.isVisibleToP1(uLeft);
+    rightVisP1       = T.isVisibleToP1(uRight);
+    leftOrder        = T.getOrder(uLeft);
+    rightOrder       = T.getOrder(uRight);
+    leftX            = T.getX(uLeft);
+    leftY            = T.getY(uLeft);
+    rightX           = T.getX(uRight);
+    rightY           = T.getY(uRight);
+
+    vesselAlive = T.isAliveUnit(uVessel);
+    if (vesselAlive != 0) {
+        vesselX = T.getX(uVessel);
+        vesselY = T.getY(uVessel);
+    } else {
+        vesselX = 0;
+        vesselY = 0;
+    }
+
+    // Track detection transitions on the cloaked P2 Right Hatch
+    if (rightFound != 0 && rightCloakBits == 3) {
+        if (rightDisabledBit == 1) {
+            if (rightVisP1 == 1) {
+                openDetectPeak = 1;
+            } else if (openDetectPeak == 1) {
+                openHideAfterDetect = 1;
+            }
+        }
+        if (rightDisabledBit == 0 && statePhase == 2 && rightVisP1 == 1) {
+            closedCloakDetectPeak = 1;
+        }
+    }
+}
+
+function initStage() {
+    // Configure alliances: P1 vs P2 Enemy; others Allied
+    const cp = getcurpl();
+    for (var a = 0; a < 6; a++) {
+        setcurpl(a);
+        for (var b = 0; b < 6; b++) {
+            if (a != b) SetAllianceStatus(b, Ally);
+        }
+    }
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen non-detector invincible Supply Depots at north edge (prevent victory/defeat)
+    for (var k = 0; k < 6; k++) {
+        var ax = 160 + k * 128;
+        spawnUnit(T.UID_DEPOT, k, ax, 64);
+        boxLoc(LOC_WORK, ax, 64, 64);
+        SetInvincibility(Enable, T.UID_DEPOT, k, LOC_WORK);
+    }
+
+    // Populate all 4 identical Vault Bays with Map Revealers + Blue/Red Terran Beacons
+    for (var i = 0; i < BAY_COUNT; i++) {
+        var bx = BAY_CAM_X[i];
+        var by = BAY_CAM_Y[i];
+        var lx = bx - OFF_HATCH_X;
+        var rx = bx + OFF_HATCH_X;
+
+        for (var p = 0; p < 2; p++) {
+            boxLoc(LOC_WORK, lx, by - 224, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, p);
+            boxLoc(LOC_WORK, rx, by - 224, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, p);
+        }
+
+        spawnUnit(T.UID_BEACON, P1, lx, by);
+        boxLoc(LOC_WORK, lx, by, 64);
+        SetInvincibility(Enable, T.UID_BEACON, P1, LOC_WORK);
+
+        spawnUnit(T.UID_BEACON, P2, rx, by);
+        boxLoc(LOC_WORK, rx, by, 64);
+        SetInvincibility(Enable, T.UID_BEACON, P2, LOC_WORK);
+    }
+
+    enterBay(0);
+}
+
+function stepStage() {
+    tick += 1;
+
+    var kj = pollKey(KEY_J, keyJPrev);
+    if (kj == 2) { keyJPrev = 1; triggerDisableBoth(); }
+    else if (kj == 0) { keyJPrev = 0; }
+
+    var kk = pollKey(KEY_K, keyKPrev);
+    if (kk == 2) { keyKPrev = 1; triggerEnableBoth(); }
+    else if (kk == 0) { keyKPrev = 0; }
+
+    var kl = pollKey(KEY_L, keyLPrev);
+    if (kl == 2) { keyLPrev = 1; triggerReset(); return; }
+    else if (kl == 0) { keyLPrev = 0; }
+
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) enterBay(bayIdx);
+        return;
+    }
+
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                  200);
+    SetDeaths(P8, SetTo, statePhase,            201);
+    SetDeaths(P8, SetTo, leftFound,             202);
+    SetDeaths(P8, SetTo, rightFound,            203);
+    SetDeaths(P8, SetTo, leftCloakBits,         204);
+    SetDeaths(P8, SetTo, rightCloakBits,        205);
+    SetDeaths(P8, SetTo, leftDisabledBit,       206);
+    SetDeaths(P8, SetTo, rightDisabledBit,      207);
+    SetDeaths(P8, SetTo, leftOrderSig,          208);
+    SetDeaths(P8, SetTo, rightOrderSig,         209);
+    SetDeaths(P8, SetTo, leftVisP1,             210);
+    SetDeaths(P8, SetTo, rightVisP1,            211);
+    SetDeaths(P8, SetTo, leftOrder,             212);
+    SetDeaths(P8, SetTo, rightOrder,            213);
+    SetDeaths(P8, SetTo, vesselAlive,           214);
+    SetDeaths(P8, SetTo, vesselX,               215);
+    SetDeaths(P8, SetTo, vesselY,               216);
+    SetDeaths(P8, SetTo, leftX,                 217);
+    SetDeaths(P8, SetTo, leftY,                 218);
+    SetDeaths(P8, SetTo, rightX,                219);
+    SetDeaths(P8, SetTo, rightY,                220);
+    SetDeaths(P8, SetTo, openDetectPeak,        221);
+    SetDeaths(P8, SetTo, openHideAfterDetect,   222);
+    SetDeaths(P8, SetTo, closedCloakDetectPeak, 223);
+    SetDeaths(P8, SetTo, disableCount,          224);
+    SetDeaths(P8, SetTo, enableCount,           225);
+    SetDeaths(P8, SetTo, resetCount,            226);
+    SetDeaths(P8, SetTo, errors,                227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 4) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (statePhase == 0) {
+        hud.printfAt(9, "\x03Unused 8x4 Floor Hatch: \x07Closed & Solid \x04| Left: Ally   Right: Enemy");
+        hud.printAt(10, "\x04[J] Open Vaults (Disable)   \x04[K] Close Vaults (Enable)   \x04[L] Reset   \x07Fly Vessel to Scan");
+    } else if (statePhase == 1) {
+        if (rightVisP1 == 0) {
+            hud.printfAt(9, "\x03Vault Opened (Disable): \x07Permanent Self-Cloak! \x04| Left: Translucent   Right: \x07Hidden");
+        } else {
+            hud.printfAt(9, "\x03Detector Reveal: \x07Open Enemy Vault Exposed! \x04| Cloaked Iris Shaft");
+        }
+        hud.printAt(10, "\x07[J] Open Vaults (Disable)   \x04[K] Close Vaults (Enable)   \x04[L] Reset   \x04Fly Vessel to Scan");
+    } else {
+        if (rightVisP1 == 0) {
+            hud.printfAt(9, "\x03Vault Re-Closed (Enable): \x07Cloak Never Clears! \x04| Left: Cloaked   Right: \x07Hidden");
+        } else {
+            hud.printfAt(9, "\x03Detector Reveal: \x07Closed Vault Still Cloaked! \x04| Permanent Cloak Locked");
+        }
+        hud.printAt(10, "\x04[J] Open Vaults (Disable)   \x07[K] Close Vaults (Enable)   \x04[L] Reset   \x04Fly Vessel to Scan");
+    }
+
+    setcurpl(cp);
+}

@@ -1,0 +1,102 @@
+// Pure dual-key drag-box priority magnet technique and stock table restoration.
+//
+// When a player drag-selects more than 12 units, the selection buffer compares each
+// candidate's sprite sort key against existing slots with a strict greater-than test:
+//   sortKey = (((elev < 5 ? posY : 0) | (elev << 13)) << 5 | (flags & 0x10)) << 9 | index
+//
+// Raising elevation alone causes high-tier units with different sprite indices to
+// overwrite each other in slot 0. Combining two keys solves this cleanly:
+//   Key 1: units.dat Elevation Level (0x663150 + uid, 1B) in 5..11
+//          Removes posY bias while keeping stock ground movement and collision intact.
+//          Must be written before unit creation so the spawned sprite inherits it.
+//   Key 2: CSprite +0x10 index tie-lock (write 0 on completed ground units inside
+//          the base 2500-slot sprite pool [0x629D98 .. 0x63FD04]).
+//          All same-tier core units share an identical sort key so strict-greater
+//          eviction never cannibalizes peers and cleanly displaces lower-tier units.
+//          Multiplayer rule: write-only on CSprite+0x10; never read it to branch.
+
+const UID_MARINE        = 0;
+const UID_SCV           = 7;
+const UID_ZERGLING      = 37;
+const UID_ZEALOT        = 65;
+const UID_DRAGOON       = 66;
+const UID_HT            = 67;
+const UID_ARCHON        = 68;
+
+const U_ELEVATION       = 0x663150;  // units.dat Elevation Level (1B x 228)
+const SPRITE_POOL_MIN   = 0x629D98;  // Base CSprite pool slot 0
+const SPRITE_POOL_MAX   = 0x63FD04;  // Base CSprite pool slot 2499 (2500 x 36B)
+
+const ELEV_STOCK_GROUND = 4;
+const ELEV_TIER2        = 6;         // 5..11 range: ground physics, zero posY bias
+const ELEV_TIER1        = 8;         // Priority tier above tier 2 and stock ground
+
+const STATUS_COMPLETED  = 0x00000001;
+const STATUS_IN_AIR     = 0x00000004;
+const STATUS_INVINC     = 0x04000000;
+
+var saved = 0;
+var bakArchon, bakHT, bakDragoon, bakMarine, bakZergling, bakScv, bakZealot;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function saveStockElevations() {
+    if (saved != 0) return 1;
+    bakArchon   = bread(U_ELEVATION + UID_ARCHON);
+    bakHT       = bread(U_ELEVATION + UID_HT);
+    bakDragoon  = bread(U_ELEVATION + UID_DRAGOON);
+    bakMarine   = bread(U_ELEVATION + UID_MARINE);
+    bakZergling = bread(U_ELEVATION + UID_ZERGLING);
+    bakScv      = bread(U_ELEVATION + UID_SCV);
+    bakZealot   = bread(U_ELEVATION + UID_ZEALOT);
+    saved = 1;
+    return 1;
+}
+
+function restoreStockElevations() {
+    if (saved == 0) return 0;
+    bwrite(U_ELEVATION + UID_ARCHON,   bakArchon);
+    bwrite(U_ELEVATION + UID_HT,       bakHT);
+    bwrite(U_ELEVATION + UID_DRAGOON,  bakDragoon);
+    bwrite(U_ELEVATION + UID_MARINE,   bakMarine);
+    bwrite(U_ELEVATION + UID_ZERGLING, bakZergling);
+    bwrite(U_ELEVATION + UID_SCV,      bakScv);
+    bwrite(U_ELEVATION + UID_ZEALOT,   bakZealot);
+    return 1;
+}
+
+function setUnitElevation(uid, elev) {
+    saveStockElevations();
+    bwrite(U_ELEVATION + uid, elev);
+    return 1;
+}
+
+// Applies Tier-1 magnet elevation to Archon and High Templar, keeping grunts on stock ground.
+function applyMagnetElevations() {
+    saveStockElevations();
+    bwrite(U_ELEVATION + UID_ARCHON,   ELEV_TIER1);
+    bwrite(U_ELEVATION + UID_HT,       ELEV_TIER1);
+    bwrite(U_ELEVATION + UID_DRAGOON,  ELEV_TIER2);
+    bwrite(U_ELEVATION + UID_MARINE,   bakMarine);
+    bwrite(U_ELEVATION + UID_ZERGLING, bakZergling);
+    bwrite(U_ELEVATION + UID_SCV,      bakScv);
+    bwrite(U_ELEVATION + UID_ZEALOT,   bakZealot);
+    return 1;
+}
+
+// Key 2: tie-locks a completed ground unit's sprite index to 0 inside the base sprite pool.
+// Write-only on CSprite+0x10; never branches on the stored index value.
+function lockSpriteIndexZero(u) {
+    if (isAlive(u) == 0) return 0;
+    var st = dwread(u + 0xDC);
+    if ((st & STATUS_COMPLETED) == 0) return 0;
+    if ((st & STATUS_IN_AIR) != 0) return 0;
+    var sp = dwread(u + 0x0C);
+    if (sp < SPRITE_POOL_MIN || sp > SPRITE_POOL_MAX) return 0;
+    dwwrite(sp + 0x10, 0);
+    return 1;
+}

@@ -1,0 +1,1135 @@
+// 4-Act Mortal Nuclear Missile Showcase Stage:
+//   Act 1 [H]: Patriot Air Defense — 6 Missile Turrets + 4 Goliaths + 6 Marines shoot down
+//              an incoming enemy Nuclear Missile mid-air (zero nuclear explosion, base 100% intact).
+//   Act 2 [J]: Arbiter Stasis Freeze — Stasis Field freezes a descending Nuclear Missile solid
+//              in mid-air. Manual verification waits for a delayed airburst after natural thaw.
+//   Act 3 [K]: Recall Capture + Hallucination + Defensive Matrix — Arbiter Recalls a live
+//              launching Nuclear Missile that returns to order 188 in this scene,
+//              High Templar clones 2 blue Hallucination warheads, Science Vessel applies shield.
+//   Act 4 [L]: Dark Archon Mind Control — flips an incoming Red Nuclear Missile to Blue (P1)
+//              mid-descent. Check the return to order 188 separately from the ownership change.
+//
+// The missile trait patch changes one byte before creation. The stage separately controls
+// orders, timing and research. It leaves the Stasis timer alone.
+
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_ARENA = $L("Location 2");
+
+// Camera & viewport geometry (screen_x = world_x - 704, screen_y = world_y - 792)
+const CAM_X = 1024;
+const CAM_Y = 984;
+
+// Arena cleanup rectangle (strictly excludes off-screen infrastructure at y <= 360)
+const ARENA_L = 640;
+const ARENA_T = 620;
+const ARENA_R = 1440;
+const ARENA_B = 1280;
+
+// Off-screen twin P2 Nuclear Silos (y = 112..128, far outside arena & viewport)
+const P2_CC1_X   = 160; const P2_CC1_Y   = 112;
+const P2_SILO1_X = 256; const P2_SILO1_Y = 128;
+const P2_CC2_X   = 416; const P2_CC2_Y   = 112;
+const P2_SILO2_X = 512; const P2_SILO2_Y = 128;
+
+// Act 1: Patriot Air Defense fortress around (1024, 976)
+const A1_CC_X      = 1024; const A1_CC_Y      = 976; // 4x3 tile-aligned (32*32, 30*32+16)
+const A1_TARGET_X  = 1024; const A1_TARGET_Y  = 988;
+const A1_GHOST_X   = 1024; const A1_GHOST_Y   = 720; // Off-screen north, within 352px sight
+const A1_TUR_X     = [832, 896, 896, 1152, 1152, 1216];
+const A1_TUR_Y     = [992, 928, 992,  928,  992,  992];
+const A1_GOL_X     = [944, 944, 1104, 1104];
+const A1_GOL_Y     = [956, 1004, 956, 1004];
+const A1_MAR_X     = [964, 988, 1012, 1036, 1060, 1084];
+const A1_MAR_Y     = [912, 912,  912,  912,  912,  912];
+
+// Act 2: Arbiter Stasis Mid-Air Freeze
+const A2_TARGET_X  = 1024; const A2_TARGET_Y  = 1004;
+const A2_GHOST_X   = 1024; const A2_GHOST_Y   = 720;
+const A2_ARB_X     = 932;  const A2_ARB_Y     = 908;
+const A2_STASIS_X  = 1024; const A2_STASIS_Y  = 916;
+const A2_PROP_X    = [984, 1064, 984, 1064];
+const A2_PROP_Y    = [988,  988, 1020, 1020];
+
+// Act 3: Recall Capture + Hallucination 2x Clones + Defensive Matrix
+const A3_CC_X      = 800;  const A3_CC_Y      = 976; // 4x3 tile-aligned (25*32, 30*32+16)
+const A3_SILO_X    = 896;  const A3_SILO_Y    = 992; // Auto-docks at (+96, +16)
+const A3_GHOST_X   = 812;  const A3_GHOST_Y   = 908; // Outside +-64px Recall box [832..960]
+const A3_TARGET_X  = 1120; const A3_TARGET_Y  = 908;
+const A3_RECALL_X  = 896;  const A3_RECALL_Y  = 944; // +-64px covers rising warhead at t~32f
+const A3_ARB_X     = 1092; const A3_ARB_Y     = 936;
+const A3_HT_X      = 1168; const A3_HT_Y      = 976;
+const A3_VESSEL_X  = 1168; const A3_VESSEL_Y  = 896;
+
+// Act 4: Dark Archon Mind Control Mid-Air Hijack & Disarm (Red -> Blue, order 188, 0 blast!)
+// Dark Archon stands directly on the drop axis (x=1024) facing dead North (0.0 deg bearing),
+// so the falling warhead has zero angular velocity during Mind Control lock-on.
+const A4_DA_STARTX = 1024; const A4_DA_STARTY = 956; // Moves 16px North -> pre-aimed dead North
+const A4_DA_X      = 1024; const A4_DA_Y      = 940; // Directly on drop line x=1024!
+const A4_TARGET_X  = 1024; const A4_TARGET_Y  = 1004;
+const A4_GHOST_X   = 1024; const A4_GHOST_Y   = 724;
+const A4_MAR_X     = [972, 1000, 1048, 1076, 986, 1062];
+const A4_MAR_Y     = [1012, 1012, 1012, 1012, 976, 976];
+const A4_TANK_X    = [924, 1124];
+const A4_TANK_Y    = [988,  988];
+
+// Unit IDs
+const UID_MARINE   = 0;
+const UID_GHOST    = 1;
+const UID_GOLIATH  = 3;
+const UID_TANK     = 5;
+const UID_VESSEL   = 9;
+const UID_NUKE     = 14;
+const UID_DRAGOON  = 66;
+const UID_HT       = 67;
+const UID_DA       = 63;
+const UID_ARBITER  = 71;
+const UID_REVEALER = 101;
+const UID_CC       = 106;
+const UID_SILO     = 108;
+const UID_DEPOT    = 109;
+const UID_TURRET   = 124;
+
+// Order IDs
+const ORD_MOVE        = 6;
+const ORD_NOTHING     = 23;
+const ORD_TRAIN       = 38;
+const ORD_HOLD        = 107;
+const ORD_NUKE_WAIT   = 124;
+const ORD_NUKE_LAUNCH = 125;
+const ORD_NUKE_GROUND = 128;
+const ORD_NUKE_TRACK  = 129;
+const ORD_RECALL      = 137;
+const ORD_DMATRIX     = 141;
+const ORD_STASIS      = 147;
+const ORD_HALLUC      = 148;
+const ORD_MC          = 182;
+const ORD_NOTHING2    = 188;
+
+// Tech & Upgrade IDs
+const TECH_DMATRIX = 6;
+const TECH_HALLUC  = 20;
+const TECH_RECALL  = 21;
+const TECH_STASIS  = 22;
+const TECH_MC_BW   = 3;  // Tech 27 (Mind Control) = 27 - 24
+const UPG_OCULAR   = 20; // Ghost +2 sight (11 tiles = 352px)
+
+// Engine addresses (stage setup & read-only input)
+const NEXT_UNIT     = 0x628438;
+const FIRST_PUNIT   = 0x6283F8;
+const PLAYER_TYPE   = 0x57EEE8;
+const TECH_SC_AVAIL = 0x58CE24;
+const TECH_SC_DONE  = 0x58CF44;
+const TECH_BW_AVAIL = 0x58F050;
+const TECH_BW_DONE  = 0x58F140;
+const UPG_SC_LEVEL  = 0x58D2B0;
+const ALLIES        = 0x58D634;
+const VK_ARRAY      = 0x596A18;
+
+const FULL_ENERGY   = 200 * 256;
+
+// Keys: [H] Act 1, [J] Act 2, [K] Act 3, [L] Act 4, [F12] Restore check
+const KEY_H   = 0x48;
+const KEY_J   = 0x4A;
+const KEY_K   = 0x4B;
+const KEY_L   = 0x4C;
+const KEY_F12 = 0x7B;
+
+// Acts
+const ACT_BOOT    = 0;
+const ACT_PATRIOT = 1;
+const ACT_STASIS  = 2;
+const ACT_RECALL  = 3;
+const ACT_MC      = 4;
+const ACT_DONE    = 5;
+
+// Showcase pacing (Fastest 24fps -> ~17.5-18.5s total for 4 acts)
+const ORBIT_HOLD_A1   = 10; // Brief red dot warning before Patriot descent
+const ORBIT_HOLD_A2   = 8;  // Brief red dot warning before Stasis descent
+const ORBIT_HOLD_A4   = 8;  // Brief red dot warning before Mind Control descent
+const HOLD_AFTER_A1   = 28; // ~1.2s admire intact base after mid-air shootdown
+const HOLD_AFTER_A2   = 44; // ~1.8s admire frozen blue-crystal nuke in mid-air
+const HOLD_AFTER_A3   = 46; // ~1.9s admire 3 hovering pet nukes + green shield
+const HOLD_AFTER_A4   = 44; // ~1.8s admire Blue hijacked nuke hovering above saved squad
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(5);
+const hud     = StringBuffer(1024);
+
+// Persistent off-screen P2 silos
+var p2CC1   = 0;
+var p2Silo1 = 0;
+var p2CC2   = 0;
+var p2Silo2 = 0;
+
+// Arena handles
+var a1CC       = 0;
+const a1Tur    = EUDArray(6);
+const a1Gol    = EUDArray(4);
+const a1Mar    = EUDArray(6);
+
+var a2Arbiter  = 0;
+const a2Props  = EUDArray(4);
+
+var a3CC       = 0;
+var a3Silo     = 0;
+var a3Ghost    = 0;
+var a3Arbiter  = 0;
+var a3HT       = 0;
+var a3Vessel   = 0;
+
+var a4DA       = 0;
+const a4Mar    = EUDArray(6);
+const a4Tank   = EUDArray(2);
+
+var activeGhost  = 0;
+var activeNuke   = 0;
+var lastNukeX    = 0;
+var lastNukeY    = 0;
+var lastNukeSt   = 0;
+
+// Flow state
+var tick         = 0;
+var act          = ACT_BOOT;
+var actAge       = 0;
+var ready        = 0;
+var autoShowcase = 1;
+var pendingAct   = 0;
+var pendingWait  = 0;
+var request      = 0;
+
+var orbitTicks   = 0;
+var strikeSent   = 0;
+var spellSent    = 0;
+var cloneSent    = 0;
+var doneAtAge    = 0;
+var launchAge    = 0;
+var thawTick     = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var patriotNukeLaunched = 0;
+var patriotNukeKilled   = 0;
+var patriotKillY        = 0;
+var patriotBaseIntact   = 0;
+
+var stasisFrozen        = 0;
+var stasisTimerNow      = 0;
+var stasisFreezeY       = 0;
+var stasisThawAirburst  = 0;
+var stasisAirburstY     = 0;
+var stasisAirburstDelay = 0;
+
+var recallCaptured      = 0;
+var recallNukeOrder     = 0;
+var recallSurviveFrames = 0;
+var hallucinationNukes  = 0;
+var dmatrixShieldHp     = 0;
+
+var mcHijacked          = 0;
+var mcHijackY           = 0;
+var mcNukeOrder         = 0;
+var mcSurviveFrames     = 0;
+
+var errors              = 0;
+var restoreVerified     = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    return T.isAliveUnit(u);
+}
+
+function spawnRaw(uid, owner, x, y, r) {
+    setBox(LOC_WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    var curUid = wread(u + 0x64);
+    if (uid == UID_GOLIATH && curUid == 4) u = dwread(u + 0x70);
+    if (uid == UID_TANK    && curUid == 6) u = dwread(u + 0x70);
+    if (wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function setHold(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function setIdle(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+function pauseWeapons(u) {
+    if (!alive(u)) return;
+    bwrite(u + 0x55, 20);
+    bwrite(u + 0x56, 20);
+    var sub = dwread(u + 0x70);
+    if (sub != 0 && alive(sub)) {
+        bwrite(sub + 0x55, 20);
+        bwrite(sub + 0x56, 20);
+    }
+}
+
+function orderGround(u, ord, tx, ty) {
+    if (!alive(u)) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function orderUnit(u, ord, tgt) {
+    if (!alive(u) || !alive(tgt)) return;
+    wwrite(u + 0x58, wread(tgt + 0x28));
+    wwrite(u + 0x5A, wread(tgt + 0x2A));
+    dwwrite(u + 0x5C, tgt);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+// Fast vanilla silo arming via Order 38 (Train) + Order 124 (NukeWait).
+function tickSiloArm(silo) {
+    if (!alive(silo) || wread(silo + 0x64) != UID_SILO) return 0;
+    if (dwread(silo + 0xD4) != 0) return 1;
+    if (bread(silo + 0x4D) != ORD_NUKE_WAIT) {
+        bwrite(silo + 0x4D, ORD_NUKE_WAIT);
+        bwrite(silo + 0x4E, 0);
+    }
+    var bNuke = dwread(silo + 0xEC);
+    if (bNuke != 0 && dwread(bNuke + 0x0C) != 0 && wread(bNuke + 0x64) == UID_NUKE) {
+        if (bread(silo + 0x4E) == 1 && wread(bNuke + 0xAC) > 1) {
+            wwrite(bNuke + 0xAC, 1);
+        }
+        return 0;
+    }
+    if (bread(silo + 0x4E) == 0 && bread(silo + 0xA6) != ORD_TRAIN) {
+        var slot = bread(silo + 0xA4);
+        wwrite(silo + 0x98 + slot * 2, UID_NUKE);
+        bwrite(silo + 0xA6, ORD_TRAIN);
+    }
+    return 0;
+}
+
+function isSiloArmed(silo) {
+    if (!alive(silo) || wread(silo + 0x64) != UID_SILO) return 0;
+    if (dwread(silo + 0xD4) != 0) return 1;
+    return 0;
+}
+
+// Synced key input via unused P7/P8/P9 alliance bits (values 1..5).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 6 || p > 8) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= ((n >> 1) & 1) << 14;
+    links |= ((n >> 2) & 1) << 16;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(VK_ARRAY + KEY_H) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(VK_ARRAY + KEY_J) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+
+        if (bread(VK_ARRAY + KEY_K) != 0) {
+            if (!keyDown[2]) sendRequest(3);
+            keyDown[2] = 1;
+        } else keyDown[2] = 0;
+
+        if (bread(VK_ARRAY + KEY_L) != 0) {
+            if (!keyDown[3]) sendRequest(4);
+            keyDown[3] = 1;
+        } else keyDown[3] = 0;
+
+        if (bread(VK_ARRAY + KEY_F12) != 0) {
+            if (!keyDown[4]) sendRequest(5);
+            keyDown[4] = 1;
+        } else keyDown[4] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1)
+          + ((bread(ALLIES + 7) & 1) * 2)
+          + ((bread(ALLIES + 8) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        bwrite(ALLIES + 8, 0);
+        request = n;
+    }
+}
+
+function spawnArenaRevealers() {
+    for (var pl = 0; pl < 2; pl++) {
+        setBox(LOC_WORK, 840,  760, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, pl);
+        setBox(LOC_WORK, 1208, 760, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, pl);
+        setBox(LOC_WORK, 1024, 832, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, pl);
+    }
+}
+
+function clearArena() {
+    // Safely cancel any active orbiting or ascending nuke before removing arena units.
+    if (alive(activeNuke) && wread(activeNuke + 0x64) == UID_NUKE) {
+        if (bread(activeNuke + 0x4D) == ORD_NUKE_LAUNCH && bread(activeNuke + 0x4E) < 5) {
+            dwwrite(activeNuke + 0x80, 0);
+        }
+    }
+    if (alive(activeGhost) && bread(activeGhost + 0x4D) == ORD_NUKE_TRACK) {
+        dwwrite(activeGhost + 0x80, 0);
+    }
+
+    setloc(LOC_ARENA, ARENA_L, ARENA_T, ARENA_R, ARENA_B);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P12);
+
+    // Also clear any nuke unit sitting in off-screen climb/orbit (except warheads docked inside P2 silos).
+    for (var pl = 0; pl < 2; pl++) {
+        var cur = dwread(FIRST_PUNIT + pl * 4);
+        var lim = 0;
+        while (cur != 0 && lim < 512) {
+            var nxt = dwread(cur + 0x6C);
+            if (alive(cur) && wread(cur + 0x64) == UID_NUKE) {
+                var s1N = (alive(p2Silo1)) ? dwread(p2Silo1 + 0xD0) : 0;
+                var s2N = (alive(p2Silo2)) ? dwread(p2Silo2 + 0xD0) : 0;
+                if (cur != s1N && cur != s2N) {
+                    var nx = wread(cur + 0x28);
+                    var ny = wread(cur + 0x2A);
+                    setBox(LOC_WORK, nx, ny, 48);
+                    RemoveUnitAt(All, UID_NUKE, LOC_WORK, pl);
+                }
+            }
+            cur = nxt;
+            lim += 1;
+        }
+    }
+
+    a1CC = 0;
+    for (var i = 0; i < 6; i++) a1Tur[i] = 0;
+    for (var g = 0; g < 4; g++) a1Gol[g] = 0;
+    for (var m = 0; m < 6; m++) a1Mar[m] = 0;
+
+    a2Arbiter = 0;
+    for (var p = 0; p < 4; p++) a2Props[p] = 0;
+
+    a3CC = 0; a3Silo = 0; a3Ghost = 0; a3Arbiter = 0; a3HT = 0; a3Vessel = 0;
+    a4DA = 0;
+    for (var j = 0; j < 6; j++) a4Mar[j] = 0;
+    for (var k = 0; k < 2; k++) a4Tank[k] = 0;
+
+    activeGhost = 0;
+    activeNuke  = 0;
+    lastNukeX   = 0;
+    lastNukeY   = 0;
+    lastNukeSt  = 0;
+    orbitTicks  = 0;
+    strikeSent  = 0;
+    spellSent   = 0;
+    cloneSent   = 0;
+    doneAtAge   = 0;
+    launchAge   = 0;
+    thawTick    = 0;
+    ready       = 0;
+    actAge      = 0;
+    spawnArenaRevealers();
+}
+
+function queueAct(targetAct, keepAuto) {
+    autoShowcase = keepAuto;
+    clearArena();
+    pendingAct  = targetAct;
+    pendingWait = 3;
+    aimCamera();
+}
+
+// --- Per-Act Builders ---
+
+function buildAct1() {
+    if (!isSiloArmed(p2Silo1) && !isSiloArmed(p2Silo2)) return 0;
+
+    patriotNukeLaunched = 0;
+    patriotNukeKilled   = 0;
+    patriotKillY        = 0;
+    patriotBaseIntact   = 0;
+
+    a1CC = spawnRaw(UID_CC, P1, A1_CC_X, A1_CC_Y, 8);
+    for (var i = 0; i < 6; i++) {
+        a1Tur[i] = spawnRaw(UID_TURRET, P1, A1_TUR_X[i], A1_TUR_Y[i], 8);
+    }
+    for (var g = 0; g < 4; g++) {
+        var gu = spawnRaw(UID_GOLIATH, P1, A1_GOL_X[g], A1_GOL_Y[g], 4);
+        a1Gol[g] = gu;
+        setHold(gu);
+    }
+    for (var m = 0; m < 6; m++) {
+        var mu = spawnRaw(UID_MARINE, P1, A1_MAR_X[m], A1_MAR_Y[m], 4);
+        a1Mar[m] = mu;
+        setHold(mu);
+    }
+
+    activeGhost = spawnRaw(UID_GHOST, P2, A1_GHOST_X, A1_GHOST_Y, 4);
+    setIdle(activeGhost);
+    pauseWeapons(activeGhost);
+
+    act   = ACT_PATRIOT;
+    ready = 1;
+    aimCamera();
+    return 1;
+}
+
+function buildAct2() {
+    if (!isSiloArmed(p2Silo1) && !isSiloArmed(p2Silo2)) return 0;
+
+    stasisFrozen        = 0;
+    stasisTimerNow      = 0;
+    stasisFreezeY       = 0;
+    stasisThawAirburst  = 0;
+    stasisAirburstY     = 0;
+    stasisAirburstDelay = 0;
+
+    for (var p = 0; p < 4; p++) {
+        var du = spawnRaw(UID_DRAGOON, P1, A2_PROP_X[p], A2_PROP_Y[p], 4);
+        a2Props[p] = du;
+        setIdle(du);
+        pauseWeapons(du);
+    }
+    a2Arbiter = spawnRaw(UID_ARBITER, P1, A2_ARB_X, A2_ARB_Y, 4);
+    if (alive(a2Arbiter)) {
+        wwrite(a2Arbiter + 0xA2, FULL_ENERGY);
+        setHold(a2Arbiter);
+        pauseWeapons(a2Arbiter);
+    }
+
+    activeGhost = spawnRaw(UID_GHOST, P2, A2_GHOST_X, A2_GHOST_Y, 4);
+    setIdle(activeGhost);
+    pauseWeapons(activeGhost);
+
+    act   = ACT_STASIS;
+    ready = 1;
+    aimCamera();
+    return 1;
+}
+
+function buildAct3() {
+    recallCaptured      = 0;
+    recallNukeOrder     = 0;
+    recallSurviveFrames = 0;
+    hallucinationNukes  = 0;
+    dmatrixShieldHp     = 0;
+
+    // Spawn Silo first, then Command Center at (-96, -16) for automatic engine docking.
+    a3Silo = spawnRaw(UID_SILO, P1, A3_SILO_X, A3_SILO_Y, 8);
+    a3CC   = spawnRaw(UID_CC,   P1, A3_CC_X,   A3_CC_Y,   8);
+    tickSiloArm(a3Silo);
+
+    a3Ghost = spawnRaw(UID_GHOST, P1, A3_GHOST_X, A3_GHOST_Y, 4);
+    activeGhost = a3Ghost;
+    setIdle(a3Ghost);
+    pauseWeapons(a3Ghost);
+
+    a3Arbiter = spawnRaw(UID_ARBITER, P1, A3_ARB_X, A3_ARB_Y, 4);
+    a3HT      = spawnRaw(UID_HT,      P1, A3_HT_X,  A3_HT_Y,  4);
+    a3Vessel  = spawnRaw(UID_VESSEL,  P1, A3_VESSEL_X, A3_VESSEL_Y, 4);
+
+    if (alive(a3Arbiter)) { wwrite(a3Arbiter + 0xA2, FULL_ENERGY); setHold(a3Arbiter); pauseWeapons(a3Arbiter); }
+    if (alive(a3HT))      { wwrite(a3HT      + 0xA2, FULL_ENERGY); setIdle(a3HT); }
+    if (alive(a3Vessel))  { wwrite(a3Vessel  + 0xA2, FULL_ENERGY); setIdle(a3Vessel); }
+
+    act   = ACT_RECALL;
+    ready = 1;
+    aimCamera();
+    return 1;
+}
+
+function buildAct4() {
+    if (!isSiloArmed(p2Silo1) && !isSiloArmed(p2Silo2)) return 0;
+
+    mcHijacked      = 0;
+    mcHijackY       = 0;
+    mcNukeOrder     = 0;
+    mcSurviveFrames = 0;
+
+    a4DA = spawnRaw(UID_DA, P1, A4_DA_STARTX, A4_DA_STARTY, 4);
+    if (alive(a4DA)) {
+        wwrite(a4DA + 0xA2, FULL_ENERGY);
+        orderGround(a4DA, ORD_MOVE, A4_DA_X, A4_DA_Y);
+    }
+
+    // Protected P1 Blue squad beneath the red target dot (weapons paused so only Dark Archon saves them)
+    for (var j = 0; j < 6; j++) {
+        var mu = spawnRaw(UID_MARINE, P1, A4_MAR_X[j], A4_MAR_Y[j], 4);
+        a4Mar[j] = mu;
+        setIdle(mu);
+        pauseWeapons(mu);
+    }
+    for (var k = 0; k < 2; k++) {
+        var tu = spawnRaw(UID_TANK, P1, A4_TANK_X[k], A4_TANK_Y[k], 4);
+        a4Tank[k] = tu;
+        setIdle(tu);
+        pauseWeapons(tu);
+    }
+
+    activeGhost = spawnRaw(UID_GHOST, P2, A4_GHOST_X, A4_GHOST_Y, 4);
+    setIdle(activeGhost);
+    pauseWeapons(activeGhost);
+
+    act   = ACT_MC;
+    ready = 1;
+    aimCamera();
+    return 1;
+}
+
+// --- Shared Off-Screen Silo Launch & Orbit Pacing Helper (Acts 1, 2, 4) ---
+// Compresses only off-screen silo ascent/orbit wait (states 1..4) so the visible descent
+// (state 5) runs 100% under vanilla engine physics with zero per-frame writes.
+function stepIncomingNuke(tx, ty, orbitHold) {
+    if (strikeSent == 0 && actAge >= 2 && alive(activeGhost)) {
+        orderGround(activeGhost, ORD_NUKE_GROUND, tx, ty);
+        strikeSent = 1;
+    }
+
+    if (activeNuke == 0 && alive(activeGhost)) {
+        var gOrd = bread(activeGhost + 0x4D);
+        if (gOrd == ORD_NUKE_TRACK) {
+            var np = dwread(activeGhost + 0x80);
+            if (alive(np) && wread(np + 0x64) == UID_NUKE) {
+                activeNuke = np;
+                orbitTicks = 0;
+                lastNukeX  = wread(np + 0x28);
+                lastNukeY  = wread(np + 0x2A);
+                lastNukeSt = bread(np + 0x4E);
+            }
+        } else if (gOrd == ORD_NUKE_GROUND) {
+            bwrite(activeGhost + 0x85, 0);
+        }
+    }
+
+    if (activeNuke != 0 && alive(activeNuke) && bread(activeNuke + 0x4D) == ORD_NUKE_LAUNCH) {
+        var st = bread(activeNuke + 0x4E);
+        lastNukeSt = st;
+        lastNukeX  = wread(activeNuke + 0x28);
+        lastNukeY  = wread(activeNuke + 0x2A);
+        if (st == 1 && bread(activeNuke + 0x54) > 45) {
+            bwrite(activeNuke + 0x54, 45);
+        } else if (st == 2 && bread(activeNuke + 0x54) > 0) {
+            bwrite(activeNuke + 0x54, 0);
+        } else if (st == 4) {
+            orbitTicks += 1;
+            if (orbitTicks >= orbitHold) {
+                bwrite(activeNuke + 0x4F, bread(activeNuke + 0x4F) | 2);
+            }
+        }
+    }
+}
+
+// --- Act 1: Patriot Air Defense Mid-Air Intercept ---
+function checkAct1BaseIntact() {
+    if (!alive(a1CC) || dwread(a1CC + 0x08) < 1500 * 256) return 0;
+    for (var i = 0; i < 6; i++) {
+        if (!alive(a1Tur[i]) || dwread(a1Tur[i] + 0x08) < 200 * 256) return 0;
+    }
+    for (var g = 0; g < 4; g++) {
+        if (!alive(a1Gol[g]) || dwread(a1Gol[g] + 0x08) < 125 * 256) return 0;
+    }
+    for (var m = 0; m < 6; m++) {
+        if (!alive(a1Mar[m]) || dwread(a1Mar[m] + 0x08) < 40 * 256) return 0;
+    }
+    return 1;
+}
+
+function tickAct1() {
+    pauseWeapons(activeGhost);
+    stepIncomingNuke(A1_TARGET_X, A1_TARGET_Y, ORBIT_HOLD_A1);
+
+    if (activeNuke != 0) {
+        patriotNukeLaunched = 1;
+        if (!alive(activeNuke)) {
+            if (patriotNukeKilled == 0) {
+                // Killed during descent (state 5) BEFORE entering detonation (state 6)!
+                if (lastNukeSt == 5) {
+                    patriotNukeKilled = 1;
+                    patriotKillY      = lastNukeY;
+                } else {
+                    errors += 1;
+                }
+                doneAtAge = actAge;
+            }
+        }
+    }
+
+    patriotBaseIntact = checkAct1BaseIntact();
+
+    if (patriotNukeKilled == 1 && autoShowcase == 1) {
+        if (actAge - doneAtAge >= HOLD_AFTER_A1) {
+            queueAct(ACT_STASIS, 1);
+        }
+    }
+}
+
+// --- Act 2: Arbiter Stasis freeze and delayed airburst after natural thaw ---
+function tickAct2() {
+    pauseWeapons(activeGhost);
+    if (spellSent == 0) pauseWeapons(a2Arbiter);
+    for (var p = 0; p < 4; p++) pauseWeapons(a2Props[p]);
+
+    stepIncomingNuke(A2_TARGET_X, A2_TARGET_Y, ORBIT_HOLD_A2);
+
+    if (activeNuke != 0 && alive(activeNuke)) {
+        var st = bread(activeNuke + 0x4E);
+        var ny = wread(activeNuke + 0x2A);
+        var stimer = T.getStasisTimer(activeNuke);
+        stasisTimerNow = stimer;
+
+        // Track & cast Stasis Field directly onto the descending Nuclear Missile unit!
+        if (spellSent == 0 && st == 5 && ny >= 865 && alive(a2Arbiter)) {
+            wwrite(a2Arbiter + 0xA2, FULL_ENERGY);
+            orderUnit(a2Arbiter, ORD_STASIS, activeNuke);
+            spellSent = 1;
+        }
+
+        // Record the first observed freeze position.
+        if (stasisFrozen == 0 && stimer > 0) {
+            stasisFrozen  = 1;
+            stasisFreezeY = ny;
+            doneAtAge     = actAge;
+        }
+
+        // Count from the thaw tick through state 6 or observed death, including both endpoints.
+        if (stasisFrozen == 1 && stasisThawAirburst == 0) {
+            if (stimer == 0 && thawTick == 0) {
+                thawTick = tick;
+            }
+            if (thawTick != 0 && st == 6) {
+                stasisThawAirburst  = 1;
+                stasisAirburstY     = ny;
+                stasisAirburstDelay = (tick - thawTick) + 1;
+            }
+        }
+    } else if (activeNuke != 0 && !alive(activeNuke)) {
+        stasisTimerNow = 0;
+        if (stasisFrozen == 1 && stasisThawAirburst == 0 && thawTick != 0) {
+            stasisThawAirburst  = 1;
+            stasisAirburstY     = lastNukeY;
+            stasisAirburstDelay = (tick - thawTick) + 1;
+        }
+    }
+
+    if (stasisFrozen == 1 && autoShowcase == 1) {
+        if (actAge - doneAtAge >= HOLD_AFTER_A2) {
+            queueAct(ACT_RECALL, 1);
+        }
+    }
+}
+
+// --- Act 3: Arbiter Recall Mid-Air Capture + Hallucination 2x Clones + Defensive Matrix ---
+function countP1HallucNukes() {
+    var cnt = 0;
+    var cur = dwread(FIRST_PUNIT);
+    var lim = 0;
+    while (cur != 0 && lim < 512) {
+        if (alive(cur) && wread(cur + 0x64) == UID_NUKE && T.isHallucination(cur)) {
+            cnt += 1;
+        }
+        cur = dwread(cur + 0x6C);
+        lim += 1;
+    }
+    return cnt;
+}
+
+function tickAct3() {
+    pauseWeapons(a3Ghost);
+    pauseWeapons(a3Arbiter);
+    tickSiloArm(a3Silo);
+
+    // 1) Launch live P1 Nuclear Missile upward from the on-screen P1 Silo (pure vanilla ascent).
+    if (strikeSent == 0 && isSiloArmed(a3Silo) && alive(a3Ghost)) {
+        orderGround(a3Ghost, ORD_NUKE_GROUND, A3_TARGET_X, A3_TARGET_Y);
+        strikeSent = 1;
+    }
+
+    if (activeNuke == 0 && alive(a3Ghost)) {
+        var gOrd = bread(a3Ghost + 0x4D);
+        if (gOrd == ORD_NUKE_TRACK) {
+            var np = dwread(a3Ghost + 0x80);
+            if (alive(np) && wread(np + 0x64) == UID_NUKE) {
+                activeNuke = np;
+                launchAge  = actAge;
+            }
+        } else if (gOrd == ORD_NUKE_GROUND) {
+            bwrite(a3Ghost + 0x85, 0);
+        }
+    }
+
+    // 2) Cast Arbiter Recall directly onto the rising Nuclear Missile above the Silo!
+    if (activeNuke != 0 && alive(activeNuke)) {
+        var nOrd = bread(activeNuke + 0x4D);
+        recallNukeOrder = nOrd;
+
+        if (spellSent == 0 && actAge - launchAge >= 8 && alive(a3Arbiter)) {
+            wwrite(a3Arbiter + 0xA2, FULL_ENERGY);
+            orderGround(a3Arbiter, ORD_RECALL, A3_RECALL_X, A3_RECALL_Y);
+            spellSent = 1;
+        }
+
+        // 3) Detect the return to order 188 after Recall and track survival.
+        if (recallCaptured == 0 && nOrd == ORD_NOTHING2) {
+            recallCaptured      = 1;
+            recallSurviveFrames = 1;
+        } else if (recallCaptured == 1) {
+            recallSurviveFrames += 1;
+        }
+
+        // 4) Immediately cast Hallucination (2x blue clone nukes) + Defensive Matrix (green shield)!
+        if (recallCaptured == 1 && cloneSent == 0 && recallSurviveFrames >= 3) {
+            if (alive(a3HT)) {
+                wwrite(a3HT + 0xA2, FULL_ENERGY);
+                orderUnit(a3HT, ORD_HALLUC, activeNuke);
+            }
+            if (alive(a3Vessel)) {
+                wwrite(a3Vessel + 0xA2, FULL_ENERGY);
+                orderUnit(a3Vessel, ORD_DMATRIX, activeNuke);
+            }
+            cloneSent = 1;
+        }
+
+        // Retry cast cleanly if either caster was still turning.
+        if (cloneSent == 1 && recallSurviveFrames == 24) {
+            if (countP1HallucNukes() < 2 && alive(a3HT) && bread(a3HT + 0x4D) != ORD_HALLUC) {
+                wwrite(a3HT + 0xA2, FULL_ENERGY);
+                orderUnit(a3HT, ORD_HALLUC, activeNuke);
+            }
+            if (T.getDMatrixHp(activeNuke) == 0 && alive(a3Vessel) && bread(a3Vessel + 0x4D) != ORD_DMATRIX) {
+                wwrite(a3Vessel + 0xA2, FULL_ENERGY);
+                orderUnit(a3Vessel, ORD_DMATRIX, activeNuke);
+            }
+        }
+
+        dmatrixShieldHp = T.getDMatrixHp(activeNuke);
+    } else {
+        recallNukeOrder = 0;
+        dmatrixShieldHp = 0;
+    }
+
+    hallucinationNukes = countP1HallucNukes();
+
+    if (recallCaptured == 1 && hallucinationNukes >= 2 && dmatrixShieldHp > 0 && doneAtAge == 0) {
+        doneAtAge = actAge;
+    }
+
+    if (doneAtAge != 0 && autoShowcase == 1) {
+        if (actAge - doneAtAge >= HOLD_AFTER_A3) {
+            queueAct(ACT_MC, 1);
+        }
+    }
+}
+
+// --- Act 4: Dark Archon Mind Control Mid-Air Hijack & Disarm ---
+function checkAct4SquadIntact() {
+    for (var j = 0; j < 6; j++) {
+        if (!alive(a4Mar[j]) || dwread(a4Mar[j] + 0x08) < 40 * 256) return 0;
+    }
+    for (var k = 0; k < 2; k++) {
+        if (!alive(a4Tank[k]) || dwread(a4Tank[k] + 0x08) < 150 * 256) return 0;
+    }
+    return 1;
+}
+
+function tickAct4() {
+    pauseWeapons(activeGhost);
+    for (var j = 0; j < 6; j++) pauseWeapons(a4Mar[j]);
+    for (var k = 0; k < 2; k++) pauseWeapons(a4Tank[k]);
+
+    stepIncomingNuke(A4_TARGET_X, A4_TARGET_Y, ORBIT_HOLD_A4);
+
+    if (activeNuke != 0 && alive(activeNuke)) {
+        var st   = bread(activeNuke + 0x4E);
+        var ny   = wread(activeNuke + 0x2A);
+        var nOwn = bread(activeNuke + 0x4C);
+        var nOrd = bread(activeNuke + 0x4D);
+        mcNukeOrder = nOrd;
+
+        // Cast Dark Archon Mind Control on the descending Red Nuclear Missile right in clear sky!
+        if (spellSent == 0 && st == 5 && ny >= 840 && alive(a4DA)) {
+            wwrite(a4DA + 0xA2, FULL_ENERGY);
+            orderUnit(a4DA, ORD_MC, activeNuke);
+            spellSent = 1;
+        }
+        // Keep orderQueueTimer responsive while Mind Control locks onto the fast-falling warhead.
+        if (spellSent == 1 && mcHijacked == 0 && alive(a4DA) && bread(a4DA + 0x4D) == ORD_MC) {
+            if (bread(a4DA + 0x85) > 1) bwrite(a4DA + 0x85, 1);
+        }
+
+        // Latch the ownership change. The current order is sampled independently above.
+        if (mcHijacked == 0 && nOwn == 0) {
+            mcHijacked      = 1;
+            mcHijackY       = ny;
+            mcSurviveFrames = 1;
+            doneAtAge       = actAge;
+        } else if (mcHijacked == 1) {
+            mcSurviveFrames += 1;
+        }
+    } else {
+        mcNukeOrder = 0;
+    }
+
+    if (mcHijacked == 1 && autoShowcase == 1) {
+        if (actAge - doneAtAge >= HOLD_AFTER_A4) {
+            act = ACT_DONE;
+        }
+    }
+}
+
+// --- Public Stage Entrypoints ---
+
+function unlockSCTech(p, tid) {
+    bwrite(TECH_SC_AVAIL + p * 24 + tid, 1);
+    bwrite(TECH_SC_DONE  + p * 24 + tid, 1);
+}
+
+function unlockBWTech(p, bwIdx) {
+    bwrite(TECH_BW_AVAIL + p * 20 + bwIdx, 1);
+    bwrite(TECH_BW_DONE  + p * 20 + bwIdx, 1);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    // Switch P2 to Human type (2) to disable melee AI wandering and keep Silos in NukeWait (124).
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // Unlock P1 caster spells and Ocular Implants for P1 & P2 Ghosts.
+    unlockSCTech(0, TECH_DMATRIX);
+    unlockSCTech(0, TECH_HALLUC);
+    unlockSCTech(0, TECH_RECALL);
+    unlockSCTech(0, TECH_STASIS);
+    unlockBWTech(0, TECH_MC_BW);
+    bwrite(UPG_SC_LEVEL + 0 * 46 + UPG_OCULAR, 1);
+    bwrite(UPG_SC_LEVEL + 1 * 46 + UPG_OCULAR, 1);
+
+    SetResources(P1, SetTo, 10000, OreAndGas);
+    SetResources(P2, SetTo, 10000, OreAndGas);
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+    bwrite(ALLIES + 8, 0);
+
+    // Permanent full vision covering the entire viewport & vertical missile corridor,
+    // strictly clear of all building footprints (y <= 832 or y >= 1344).
+    for (var pl = 0; pl < 2; pl++) {
+        setBox(LOC_WORK, 832,  580,  16); CreateUnit(1, UID_REVEALER, LOC_WORK, pl);
+        setBox(LOC_WORK, 1216, 580,  16); CreateUnit(1, UID_REVEALER, LOC_WORK, pl);
+        setBox(LOC_WORK, 832,  1344, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, pl);
+        setBox(LOC_WORK, 1216, 1344, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, pl);
+    }
+    spawnArenaRevealers();
+
+    // Off-screen Supply Depots (prevent win/loss & supply cap for Nuke training).
+    for (var d = 0; d < 6; d++) {
+        spawnRaw(UID_DEPOT, P1, 64 + d * 96, 224, 8);
+        spawnRaw(UID_DEPOT, P2, 64 + d * 96, 304, 8);
+    }
+
+    // Twin off-screen P2 Nuclear Silos (spawn Silo first, then CC for clean auto-dock).
+    p2Silo1 = spawnRaw(UID_SILO, P2, P2_SILO1_X, P2_SILO1_Y, 8);
+    p2CC1   = spawnRaw(UID_CC,   P2, P2_CC1_X,   P2_CC1_Y,   8);
+    p2Silo2 = spawnRaw(UID_SILO, P2, P2_SILO2_X, P2_SILO2_Y, 8);
+    p2CC2   = spawnRaw(UID_CC,   P2, P2_CC2_X,   P2_CC2_Y,   8);
+
+    setloc(LOC_WORK, 16, 16, 704, 368);
+    SetInvincibility(Enable, "(any unit)", AllPlayers, LOC_WORK);
+
+    tickSiloArm(p2Silo1);
+    tickSiloArm(p2Silo2);
+
+    act          = ACT_BOOT;
+    autoShowcase = 1;
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    // Keep off-screen P2 silos armed continuously.
+    tickSiloArm(p2Silo1);
+    tickSiloArm(p2Silo2);
+
+    // Handle synced manual key triggers [H]/[J]/[K]/[L] and [F12] restore verification.
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1)      queueAct(ACT_PATRIOT, 0);
+        else if (r == 2) queueAct(ACT_STASIS,  0);
+        else if (r == 3) queueAct(ACT_RECALL,  0);
+        else if (r == 4) queueAct(ACT_MC,      0);
+        else if (r == 5) {
+            T.restoreMortalNuke();
+            if (T.getTraitTopByte() == T.STOCK_TRAIT_TOP) restoreVerified = 1;
+        }
+        return;
+    }
+
+    // Boot auto-start once off-screen P2 silos are armed (~5 frames).
+    if (act == ACT_BOOT && pendingAct == 0) {
+        if (tick >= 5 && isSiloArmed(p2Silo1) && isSiloArmed(p2Silo2)) {
+            queueAct(ACT_PATRIOT, 1);
+        }
+        return;
+    }
+
+    if (pendingAct != 0) {
+        if (pendingWait > 0) {
+            pendingWait -= 1;
+            return;
+        }
+        var ok = 0;
+        if (pendingAct == ACT_PATRIOT)     ok = buildAct1();
+        else if (pendingAct == ACT_STASIS) ok = buildAct2();
+        else if (pendingAct == ACT_RECALL) ok = buildAct3();
+        else if (pendingAct == ACT_MC)     ok = buildAct4();
+        if (ok != 0) pendingAct = 0;
+        return;
+    }
+
+    actAge += 1;
+    if (act == ACT_PATRIOT)     tickAct1();
+    else if (act == ACT_STASIS) tickAct2();
+    else if (act == ACT_RECALL) tickAct3();
+    else if (act == ACT_MC)     tickAct4();
+}
+
+function observe() {
+    var sm = 0;
+    if (isSiloArmed(p2Silo1)) sm |= 1;
+    if (isSiloArmed(p2Silo2)) sm |= 2;
+    if (isSiloArmed(a3Silo))  sm |= 4;
+
+    SetDeaths(P8, SetTo, tick,                200);
+    SetDeaths(P8, SetTo, act,                 201);
+    SetDeaths(P8, SetTo, ready,               202);
+    SetDeaths(P8, SetTo, T.getTraitTopByte(), 203);
+    SetDeaths(P8, SetTo, sm,                  204);
+    SetDeaths(P8, SetTo, patriotNukeLaunched, 205);
+    SetDeaths(P8, SetTo, patriotNukeKilled,   206);
+    SetDeaths(P8, SetTo, patriotKillY,        207);
+    SetDeaths(P8, SetTo, patriotBaseIntact,   208);
+    SetDeaths(P8, SetTo, stasisFrozen,        209);
+    SetDeaths(P8, SetTo, stasisTimerNow,      210);
+    SetDeaths(P8, SetTo, stasisFreezeY,       211);
+    SetDeaths(P8, SetTo, stasisThawAirburst,  212);
+    SetDeaths(P8, SetTo, stasisAirburstY,     213);
+    SetDeaths(P8, SetTo, stasisAirburstDelay, 214);
+    SetDeaths(P8, SetTo, recallCaptured,      215);
+    SetDeaths(P8, SetTo, recallNukeOrder,     216);
+    SetDeaths(P8, SetTo, recallSurviveFrames, 217);
+    SetDeaths(P8, SetTo, hallucinationNukes,  218);
+    SetDeaths(P8, SetTo, dmatrixShieldHp,     219);
+    SetDeaths(P8, SetTo, mcHijacked,            220);
+    SetDeaths(P8, SetTo, mcHijackY,             221);
+    SetDeaths(P8, SetTo, mcNukeOrder,           222);
+    SetDeaths(P8, SetTo, mcSurviveFrames,       223);
+    SetDeaths(P8, SetTo, checkAct4SquadIntact(), 224);
+    SetDeaths(P8, SetTo, errors,              225);
+    SetDeaths(P8, SetTo, actAge,              226);
+    SetDeaths(P8, SetTo, restoreVerified,     227);
+}
+
+function drawHud() {
+    observe();
+    if (act == ACT_BOOT) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (act == ACT_PATRIOT) {
+        if (patriotNukeKilled == 1 && patriotBaseIntact == 1) {
+            hud.printAt(9, "\x03Patriot Intercept: \x07Nuclear Missile Shot Down Mid-Air! \x04| Base: \x07Intact");
+        } else if (patriotNukeKilled == 1) {
+            hud.printAt(9, "\x03Patriot Intercept: \x07Nuclear Missile Shot Down Mid-Air!");
+        } else {
+            hud.printAt(9, "\x03Patriot Air Defense: \x07Incoming Enemy Warhead \x04| Anti-Air Lock On");
+        }
+        hud.printAt(10, "\x07[H] Patriot   \x04[J] Stasis   \x04[K] Recall+Clone   \x04[L] Mind Control");
+    } else if (act == ACT_STASIS) {
+        if (stasisThawAirburst == 1) {
+            hud.printfAt(9, "\x03Stasis Thaw: \x07Mid-Air Detonation at Y={} ({}-Tick Delay)",
+                stasisAirburstY, stasisAirburstDelay);
+        } else if (thawTick != 0) {
+            hud.printAt(9, "\x03Stasis Thaw: \x04Tracking Warhead");
+        } else if (stasisFrozen == 1) {
+            hud.printAt(9, "\x03Arbiter Stasis: \x07Nuclear Missile Frozen Solid in Mid-Air Ice!");
+        } else {
+            hud.printAt(9, "\x03Arbiter Stasis: \x07Incoming Warhead \x04| Freezing Trajectory Mid-Air");
+        }
+        hud.printAt(10, "\x04[H] Patriot   \x07[J] Stasis   \x04[K] Recall+Clone   \x04[L] Mind Control");
+    } else if (act == ACT_RECALL) {
+        if (recallCaptured == 1 && recallSurviveFrames > 0 && activeNuke != 0 && alive(activeNuke) && dmatrixShieldHp > 0 && hallucinationNukes >= 2) {
+            hud.printfAt(9, "\x03Pet Warhead Zoo: \x071 Real Shielded + {} Blue Clone Nukes Hovering!", hallucinationNukes);
+        } else if (recallCaptured == 1) {
+            hud.printAt(9, "\x03Recall Capture: \x07Warhead Captured Alive! \x04| Cloning + Shielding...");
+        } else {
+            hud.printAt(9, "\x03Recall Capture: \x07Snatching Live Warhead Out of the Sky");
+        }
+        hud.printAt(10, "\x04[H] Patriot   \x04[J] Stasis   \x07[K] Recall+Clone   \x04[L] Mind Control");
+    } else {
+        if (mcHijacked == 1 && mcNukeOrder == ORD_NOTHING2) {
+            hud.printAt(9, "\x03Mind Control: \x07Red Warhead Captured | Launch Order Ended!");
+        } else if (mcHijacked == 1) {
+            hud.printAt(9, "\x03Mind Control: \x07Red Warhead Captured!");
+        } else {
+            hud.printAt(9, "\x03Mind Control Hijack: \x07Dark Archon Intercepting Enemy Red Warhead");
+        }
+        hud.printAt(10, "\x04[H] Patriot   \x04[J] Stasis   \x04[K] Recall+Clone   \x07[L] Mind Control");
+    }
+
+    setcurpl(cp);
+}

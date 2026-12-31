@@ -1,0 +1,201 @@
+// Tank and Goliath to fortress: the vehicle turns its own body into a building and keeps its turret.
+//
+// The Drone's build command does not check who carries it out, and the change of unit type does not
+// check whether the new type is a building when it hands the turret over. So a Siege Tank or a
+// Goliath that takes the Drone's way ends up as a building with a living turret on its roof.
+// The same building made in the normal way never gets a turret.
+//
+//   1) Requirements: the command and the two building types ask for nothing.
+//   2) Turrets: each building type names the turret that the vehicle's own turret turns into.
+//   3) Picture: the Refinery picture has a mounting point for a turret. Most buildings have none,
+//      and the game stops when a turret asks for one.
+//   4) Cocoon: the Zerg cocoon finishes a building that grows by itself. The Terran scaffold does not.
+//   5) The turret must not copy the build commands of the body. If it does, the game stops.
+//   6) The building itself has no weapon, because the Refinery picture has no attack animation. The
+//      turret looks for targets by itself.
+//   7) The game lets a Goliath turret turn only 90 degrees away from its body to each side, and a
+//      building never turns. stepForts() lets the heading of the building follow the turret. The
+//      picture of a building has no heading, so nobody sees it, and the turret can turn all the way.
+//
+// 1 to 6 are data that is written once. Only 7 needs stepForts() every frame, and only for the
+// fortresses with a Goliath turret, registered with watch(). Do not use real Refineries, Armories or
+// Missile Turrets for something else on the same map, and do not select two fortresses together.
+
+const UID_GOLIATH = 3;
+const UID_TANK    = 5;
+const TURRET_GOLIATH = 4;
+const TURRET_SIEGE   = 31;
+const UID_FORT_AIR   = 123;    // Armory, carries the Goliath turret
+const UID_FORT_SIEGE = 124;    // Missile Turret, carries the siege turret
+
+const PICTURE       = 0x6644F8;   // 1 byte per unit type
+const SUBUNIT       = 0x6607C0;   // 2 bytes per unit type
+const BUILD_PICTURE = 0x6610B0;   // 4 bytes per unit type
+const AIR_WEAPON    = 0x6616E0;   // 1 byte per unit type
+const PIC_REFINERY  = 105;
+const PIC_COCOON    = 103;
+const NO_WEAPON     = 130;
+
+const CARD_TABLE = 0x5187E8;   // command card per unit type: button count, buttons, link
+const CARD_SPACE = 0x516630;   // room for 2 x 10 buttons, belongs to unused heroes
+const CARD_SHOWN = 0x68C14C;   // card on screen, 0xFFFF draws it again
+const BUTTON_POS    = 9;       // bottom right
+const TEXT_SIEGE    = 651;     // "Build Missile Turret"
+const TEXT_AIR      = 657;     // "Build Armory"
+const IF_CAN_BUILD  = 0x428E60;
+const DO_ZERG_BUILD = 0x423C50;
+
+const REQ_LIST  = 0x514178;    // unit requirements, 2 bytes each
+const REQ_START = 0x660A70;    // where the list of a unit type starts, 2 bytes per unit type
+const REQ_NONE  = 0x0220;      // a list without conditions
+const ORD_REQ_LIST  = 0x514CF8;   // the same for orders
+const ORD_REQ_START = 0x665580;
+const ORD_REQ_NONE  = 3;
+
+const ORD_BUILD  = 25;         // the Drone's build command, then landing, then the change itself
+const ORD_LAND   = 70;
+const ORD_CHANGE = 26;
+const ORD_GROW   = 45;
+const FOR_TURRET = 0x664A40;   // 1 byte per order: the turret gets the same order as the body
+
+const STATUS_COMPLETED = 1;
+
+const MAX_WATCHED = 12;
+const watched = EUDArray(MAX_WATCHED);
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function typeOf(u) {
+    if (isAlive(u) == 0) return 228;
+    return wread(u + 0x64);
+}
+
+function isFort(u) {
+    var t = typeOf(u);
+    if (t == UID_FORT_AIR) return 1;
+    if (t == UID_FORT_SIEGE) return 1;
+    return 0;
+}
+
+function isFinished(u) {
+    if (isFort(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & STATUS_COMPLETED) == 0) return 0;
+    return 1;
+}
+
+function turretOf(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x70);
+}
+
+// A finished fortress with the right turret on the roof.
+function isCrowned(u) {
+    if (isFinished(u) == 0) return 0;
+    var t = turretOf(u);
+    if (t == 0) return 0;
+    var k = wread(t + 0x64);
+    var b = wread(u + 0x64);
+    if (b == UID_FORT_SIEGE && k == TURRET_SIEGE) return 1;
+    if (b == UID_FORT_AIR && k == TURRET_GOLIATH) return 1;
+    return 0;
+}
+
+// Requirement lists are found through an index that the game fills on first use, all entries at once.
+// Fill it now, so that a changed entry stays.
+function fillIndex(starts, words, entries) {
+    if (wread(starts) != 0xFFFF) return;
+    var at = 1;
+    var key = wread(words + 2);
+    for (var i = 0; i < 256; i++) {
+        if (key == 0xFFFF) break;
+        if (key < entries) wwrite(starts + key * 2, at + 1);
+        var cur = key;
+        for (var k = 0; k < 64; k++) {
+            if (cur == 0xFFFF) break;
+            at += 1;
+            cur = wread(words + at * 2);
+        }
+        at += 1;
+        key = wread(words + at * 2);
+    }
+    for (var n = 0; n < entries; n++) {
+        if (wread(starts + n * 2) == 0xFFFF) wwrite(starts + n * 2, 0);
+    }
+}
+
+// The regular card of a vehicle plus one build button.
+function addButton(uid, fort, text, space) {
+    var count = dwread(CARD_TABLE + uid * 12);
+    var old   = dwread(CARD_TABLE + uid * 12 + 4);
+    if (count > 9) return;
+    for (var i = 0; i < count * 5; i++) dwwrite(space + i * 4, dwread(old + i * 4));
+    var b = space + count * 20;
+    dwwrite(b, BUTTON_POS + fort * 65536);
+    dwwrite(b + 0x04, IF_CAN_BUILD);
+    dwwrite(b + 0x08, DO_ZERG_BUILD);
+    dwwrite(b + 0x0C, fort + fort * 65536);
+    dwwrite(b + 0x10, text);
+    dwwrite(CARD_TABLE + uid * 12, count + 1);
+    dwwrite(CARD_TABLE + uid * 12 + 4, space);
+}
+
+function makeFort(fort, turret) {
+    bwrite(PICTURE + fort, PIC_REFINERY);
+    wwrite(SUBUNIT + fort * 2, turret);
+    dwwrite(BUILD_PICTURE + fort * 4, PIC_COCOON);
+    bwrite(AIR_WEAPON + fort, NO_WEAPON);
+    wwrite(REQ_START + fort * 2, REQ_NONE);
+}
+
+function turretFollowsBuild(v) {
+    bwrite(FOR_TURRET + ORD_BUILD, v);
+    bwrite(FOR_TURRET + ORD_LAND, v);
+    bwrite(FOR_TURRET + ORD_CHANGE, v);
+    bwrite(FOR_TURRET + ORD_GROW, v);
+}
+
+// Once, before the first fortress exists.
+function enable() {
+    fillIndex(REQ_START, REQ_LIST, 228);
+    fillIndex(ORD_REQ_START, ORD_REQ_LIST, 189);
+    makeFort(UID_FORT_SIEGE, TURRET_SIEGE);
+    makeFort(UID_FORT_AIR, TURRET_GOLIATH);
+    wwrite(ORD_REQ_START + ORD_BUILD * 2, ORD_REQ_NONE);
+    turretFollowsBuild(0);
+    addButton(UID_TANK, UID_FORT_SIEGE, TEXT_SIEGE, CARD_SPACE);
+    addButton(UID_GOLIATH, UID_FORT_AIR, TEXT_AIR, CARD_SPACE + 200);
+    SetMemoryX(CARD_SHOWN, SetTo, 0xFFFF, 0xFFFF);
+}
+
+// Register a Goliath, before or after it turns into a fortress. It stays the same unit.
+function watch(u) {
+    for (var i = 0; i < MAX_WATCHED; i++) {
+        if (watched[i] != 0) continue;
+        watched[i] = u;
+        return 1;
+    }
+    return 0;
+}
+
+function forgetAll() {
+    for (var i = 0; i < MAX_WATCHED; i++) watched[i] = 0;
+}
+
+// Call once per frame.
+function stepForts() {
+    for (var i = 0; i < MAX_WATCHED; i++) {
+        var u = watched[i];
+        if (u == 0) continue;
+        if (isAlive(u) == 0) { watched[i] = 0; continue; }
+        if (isCrowned(u) == 0) continue;
+        var heading = bread(dwread(u + 0x70) + 0x21);
+        bwrite(u + 0x21, heading);
+        bwrite(u + 0x23, heading);
+    }
+}

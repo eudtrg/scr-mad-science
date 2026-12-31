@@ -1,0 +1,123 @@
+// Campaign Index mass advisor portrait morph & off-map hero proxy control.
+//
+// The unit portrait lookup checks the 2-byte campaign index before returning advisor portraits:
+//   - Any structure with portrait 60 (all 24 Protoss structures: Aldaris):
+//       if campaign_index > 27 (i.e. >= 28), returns units.dat[39][78] (stock 51, Fenix Dragoon).
+//   - Any structure with portrait 38 (all 23 Zerg structures: Overmind):
+//       if campaign_index > 31 (i.e. >= 32), returns units.dat[39][152] (stock 35, Daggoth).
+//   - Any structure with portrait 17 (Terran Adjutant) bypasses both checks and stays unchanged.
+//
+// Because the redirect re-reads units.dat[39] at hero slots 78 and 152 dynamically, editing only
+// those two off-map hero slots while campaign_index >= 32 remaps every Protoss and Zerg building
+// portrait simultaneously without modifying a single building's portrait entry.
+
+const CAMPAIGN_INDEX        = 0x57F244;   // u16 Campaign Index (stock 0 in UMS)
+const UNIT_PORTRAIT_BASE    = 0x662F88;   // units.dat[39] u16[228]
+
+const UID_FENIX_PROXY       = 78;         // Fenix (Dragoon), stock portrait 51
+const UID_DAGGOTH_PROXY     = 152;        // Daggoth (Cerebrate), stock portrait 35
+
+const PORTRAIT_MARINE       = 0;          // Terran Marine
+const PORTRAIT_ADJUTANT     = 17;         // Terran Advisor
+const PORTRAIT_DAGGOTH      = 35;         // Daggoth
+const PORTRAIT_KERRIGAN_INF = 36;         // Infested Kerrigan
+const PORTRAIT_OVERMIND     = 38;         // Zerg Advisor (Overmind)
+const PORTRAIT_FENIX        = 51;         // Fenix (Dragoon)
+const PORTRAIT_ALDARIS      = 60;         // Protoss Advisor (Aldaris)
+
+// Representative buildings across all 3 races verified to stay 100% untouched
+const CHECK_P_BLDGS = [154, 156, 162, 166]; // Nexus, Pylon, Photon Cannon, Forge
+const CHECK_Z_BLDGS = [131, 139, 146];      // Hatchery, Evolution Chamber, Sunken Colony
+const CHECK_T_BLDGS = [106, 122];           // Command Center, Engineering Bay
+
+var hasSaved            = 0;
+var savedCampaignIdx    = 0;
+var savedFenixPortrait  = PORTRAIT_FENIX;
+var savedDaggothPortrait = PORTRAIT_DAGGOTH;
+
+function saveStock() {
+    if (hasSaved != 0) return;
+    savedCampaignIdx     = wread(CAMPAIGN_INDEX);
+    savedFenixPortrait   = wread(UNIT_PORTRAIT_BASE + UID_FENIX_PROXY * 2);
+    savedDaggothPortrait = wread(UNIT_PORTRAIT_BASE + UID_DAGGOTH_PROXY * 2);
+    hasSaved = 1;
+}
+
+function setStockMode() {
+    saveStock();
+    wwrite(CAMPAIGN_INDEX, savedCampaignIdx);
+    wwrite(UNIT_PORTRAIT_BASE + UID_FENIX_PROXY * 2, savedFenixPortrait);
+    wwrite(UNIT_PORTRAIT_BASE + UID_DAGGOTH_PROXY * 2, savedDaggothPortrait);
+    return 1;
+}
+
+function setThreshold28Mode() {
+    saveStock();
+    wwrite(UNIT_PORTRAIT_BASE + UID_FENIX_PROXY * 2, savedFenixPortrait);
+    wwrite(UNIT_PORTRAIT_BASE + UID_DAGGOTH_PROXY * 2, savedDaggothPortrait);
+    wwrite(CAMPAIGN_INDEX, 28);
+    return 1;
+}
+
+function setThreshold32Mode() {
+    saveStock();
+    wwrite(UNIT_PORTRAIT_BASE + UID_FENIX_PROXY * 2, savedFenixPortrait);
+    wwrite(UNIT_PORTRAIT_BASE + UID_DAGGOTH_PROXY * 2, savedDaggothPortrait);
+    wwrite(CAMPAIGN_INDEX, 32);
+    return 1;
+}
+
+function setRemoteProxyMode(protossProxyPortrait, zergProxyPortrait) {
+    saveStock();
+    wwrite(UNIT_PORTRAIT_BASE + UID_FENIX_PROXY * 2, protossProxyPortrait);
+    wwrite(UNIT_PORTRAIT_BASE + UID_DAGGOTH_PROXY * 2, zergProxyPortrait);
+    wwrite(CAMPAIGN_INDEX, 32);
+    return 1;
+}
+
+function restoreAll() {
+    return setStockMode();
+}
+
+function getCampaignIndex() {
+    return wread(CAMPAIGN_INDEX);
+}
+
+function getFenixProxyPortrait() {
+    return wread(UNIT_PORTRAIT_BASE + UID_FENIX_PROXY * 2);
+}
+
+function getDaggothProxyPortrait() {
+    return wread(UNIT_PORTRAIT_BASE + UID_DAGGOTH_PROXY * 2);
+}
+
+function getUnitPortraitRaw(uid) {
+    return wread(UNIT_PORTRAIT_BASE + uid * 2);
+}
+
+// Verify every on-stage building's own units.dat[39] entry remains 100% unmodified
+function buildingsUntouched() {
+    for (var i = 0; i < 4; i++) {
+        if (wread(UNIT_PORTRAIT_BASE + CHECK_P_BLDGS[i] * 2) != PORTRAIT_ALDARIS) return 0;
+    }
+    for (var j = 0; j < 3; j++) {
+        if (wread(UNIT_PORTRAIT_BASE + CHECK_Z_BLDGS[j] * 2) != PORTRAIT_OVERMIND) return 0;
+    }
+    for (var k = 0; k < 2; k++) {
+        if (wread(UNIT_PORTRAIT_BASE + CHECK_T_BLDGS[k] * 2) != PORTRAIT_ADJUTANT) return 0;
+    }
+    return 1;
+}
+
+// Mirrors the portrait lookup branch for telemetry validation
+function effectivePortrait(uid) {
+    var base = wread(UNIT_PORTRAIT_BASE + uid * 2);
+    var idx  = wread(CAMPAIGN_INDEX);
+    if (base == PORTRAIT_OVERMIND && idx > 31) {
+        return wread(UNIT_PORTRAIT_BASE + UID_DAGGOTH_PROXY * 2);
+    }
+    if (base == PORTRAIT_ALDARIS && idx > 27) {
+        return wread(UNIT_PORTRAIT_BASE + UID_FENIX_PROXY * 2);
+    }
+    return base;
+}

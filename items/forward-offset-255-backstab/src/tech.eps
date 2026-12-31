@@ -1,0 +1,126 @@
+// Forward-offset backstab: writing 255 to weapons.dat column 20 (Forward Offset) of
+// Artanis's air Anti-Matter Missiles (weapon 115) spawns the missiles 255 px ahead of the
+// shooter along its facing vector. Against a target 128 px away, both missiles materialize
+// 127 px behind the target, split +-90 degrees by launch spin, and whip back into its tail.
+// Mojo's identical stock air weapon (weapon 76, forward offset 5) stays untouched as control.
+
+const W_FWD_OFFSET  = 0x657910;   // weapons.dat column 20 (Forward Offset), 1B x 130
+const WEP_MOJO_AIR  = 76;         // Mojo air Anti-Matter Missiles (stock control, offset 5)
+const WEP_ART_AIR   = 115;        // Artanis air Anti-Matter Missiles (patched 5 -> 255)
+const FWD_STOCK     = 5;
+const FWD_BACKSTAB  = 255;
+
+// Full 24-column weapons.dat layout for clean snapshot, verification, and restore.
+const COLS = 24;
+const COL_ADDR = [
+    0x6572E0, 0x656CA8, 0x6573E8, 0x657998, 0x656A18, 0x657470, 0x6571D0, 0x657258,
+    0x656670, 0x657040, 0x6566F8, 0x656888, 0x6570C8, 0x657780, 0x656EB0, 0x657678,
+    0x656FB8, 0x6564E0, 0x656990, 0x657888, 0x657910, 0x656C20, 0x656568, 0x656780
+];
+const COL_SIZE = [
+    2, 4, 1, 2, 4, 4, 1, 1,
+    1, 1, 1, 2, 2, 2, 2, 2,
+    1, 1, 1, 1, 1, 1, 2, 2
+];
+
+const ROWS = 2;
+const rowWeapon = EUDArray(ROWS);
+const rowValue  = EUDArray(ROWS * COLS);
+var rowsSaved = 0;
+
+function readCol(c, w) {
+    var base = COL_ADDR[c];
+    var size = COL_SIZE[c];
+    if (size == 4) return dwread(base + w * 4);
+    if (size == 2) return wread(base + w * 2);
+    return bread(base + w);
+}
+
+function writeCol(c, w, v) {
+    var base = COL_ADDR[c];
+    var size = COL_SIZE[c];
+    if (size == 4) dwwrite(base + w * 4, v);
+    else if (size == 2) wwrite(base + w * 2, v);
+    else bwrite(base + w, v);
+}
+
+function rowSlot(w) {
+    for (var i = 0; i < rowsSaved; i++) {
+        if (rowWeapon[i] == w) return i;
+    }
+    return 0xFFFFFFFF;
+}
+
+function saveWeapon(w) {
+    if (rowsSaved >= ROWS) return 0;
+    if (rowSlot(w) != 0xFFFFFFFF) return 1;
+    var s = rowsSaved;
+    rowWeapon[s] = w;
+    for (var c = 0; c < COLS; c++) rowValue[s * COLS + c] = readCol(c, w);
+    rowsSaved = s + 1;
+    return 1;
+}
+
+function rowChanged(w) {
+    var s = rowSlot(w);
+    if (s == 0xFFFFFFFF) return 0xFFFFFFFF;
+    var n = 0;
+    for (var c = 0; c < COLS; c++) {
+        if (readCol(c, w) != rowValue[s * COLS + c]) n += 1;
+    }
+    return n;
+}
+
+function rowKeepsExceptCol20(w) {
+    var s = rowSlot(w);
+    if (s == 0xFFFFFFFF) return 0;
+    for (var c = 0; c < COLS; c++) {
+        if (c != 20 && readCol(c, w) != rowValue[s * COLS + c]) return 0;
+    }
+    return 1;
+}
+
+// Saves stock snapshots of weapon 76 and weapon 115 once at startup.
+function init() {
+    saveWeapon(WEP_MOJO_AIR);
+    saveWeapon(WEP_ART_AIR);
+}
+
+// Sets only weapon 115's forward offset byte to 255.
+function apply() {
+    init();
+    bwrite(W_FWD_OFFSET + WEP_ART_AIR, FWD_BACKSTAB);
+}
+
+// Restores weapon 115 back to its stock row (forward offset 5).
+function reset() {
+    var s = rowSlot(WEP_ART_AIR);
+    if (s == 0xFFFFFFFF) {
+        bwrite(W_FWD_OFFSET + WEP_ART_AIR, FWD_STOCK);
+        return;
+    }
+    for (var c = 0; c < COLS; c++) {
+        var v = rowValue[s * COLS + c];
+        if (readCol(c, WEP_ART_AIR) != v) writeCol(c, WEP_ART_AIR, v);
+    }
+}
+
+function forwardOffset(w) {
+    return bread(W_FWD_OFFSET + w);
+}
+
+// 1 when weapon 115 has forward offset 255 and every other column (and all of weapon 76) is stock.
+function isApplied() {
+    if (forwardOffset(WEP_ART_AIR) != FWD_BACKSTAB) return 0;
+    if (rowKeepsExceptCol20(WEP_ART_AIR) == 0) return 0;
+    if (rowChanged(WEP_MOJO_AIR) != 0) return 0;
+    return 1;
+}
+
+// 1 when both weapon 115 and weapon 76 match their saved stock rows completely.
+function isRestored() {
+    if (forwardOffset(WEP_ART_AIR) != FWD_STOCK) return 0;
+    if (rowChanged(WEP_ART_AIR) != 0) return 0;
+    if (rowChanged(WEP_MOJO_AIR) != 0) return 0;
+    return 1;
+}

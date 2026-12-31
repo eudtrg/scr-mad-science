@@ -1,0 +1,195 @@
+// Paid Announcer 5-Cast Live Unit Lip-Sync Booth (0 KB map WAV, pure sound-table remapping).
+//
+// Remastered loads all 1,646 entries from rez/sfx.json into the numbered sound table with zero
+// DLC ownership checks. Paid announcer entries 1145..1645 (501 lines across 5 casters) all have
+// unitSpeech=false and oneAtATime=true, so they load directly from sound/scr/announcers/ and
+// bypass the single-voice unit speech mutex while driving full 4K console portrait lip-sync and
+// green minimap pings for their exact WAV duration.
+//
+// Remapping ReadySound (0x661FC0) alongside What/Pissed/Yes sounds (0x65FFB0..0x663C10) for 5
+// distinct combat unit types lets all 5 production facilities (Starport, Barracks, Gateway,
+// Stargate, Hatchery Larva) overlap all 5 paid announcers live across the 8 numbered-sound slots
+// even when unit click responses are disabled, while also speaking on clicks/orders when enabled.
+
+const READY_SND  = 0x661FC0;  // ReadySound       (2B x 106)
+const WHAT_START = 0x65FFB0;  // WhatSoundStart   (2B x 228)
+const WHAT_END   = 0x662BF0;  // WhatSoundEnd     (2B x 228)
+const PISS_START = 0x663B38;  // PissedSoundStart (2B x 106)
+const PISS_END   = 0x661EE8;  // PissedSoundEnd   (2B x 106)
+const YES_START  = 0x663C10;  // YesSoundStart    (2B x 106)
+const YES_END    = 0x661440;  // YesSoundEnd      (2B x 106)
+
+const UID_MARINE        = 0;
+const UID_BATTLECRUISER = 12;
+const UID_ULTRALISK     = 39;
+const UID_SCOURGE       = 47;  // Off-screen prewarm relay unit only
+const UID_ZEALOT        = 65;
+const UID_CARRIER       = 72;
+
+// Verified sfx.json paid announcer indices (1145..1645, all unitSpeech=false, 0 KB map WAV)
+// UmJeonKim 3-cast -> Battlecruiser
+const SFX_UJK_START     = 1412; // UmJeonKim/GameStart_1.wav (3.79s)
+const SFX_UJK_FIGHT     = 1484; // UmJeonKim/tadUpd01_ALT.wav (7.09s)
+const SFX_UJK_GG1       = 1415; // UmJeonKim/GG_1.wav (4.38s)
+const SFX_UJK_GG2       = 1416; // UmJeonKim/GG_2.wav (3.77s)
+
+// Yongjun -> Marine
+const SFX_YJ_START      = 1238; // Yongjun/GameStart.wav (3.635s)
+const SFX_YJ_FIGHT      = 1293; // Yongjun/tadUpd01_ALT.wav (5.12s)
+const SFX_YJ_NUKE       = 1299; // Yongjun/tadUPD04_ALT.wav (4.45s)
+const SFX_YJ_GG         = 1241; // Yongjun/GG.wav (1.28s)
+
+// Jaekyung -> Zealot
+const SFX_JK_FIGHT      = 1159; // Jaekyung/PAdUpd00_ALT.wav (4.57s)
+const SFX_JK_NUKE       = 1167; // Jaekyung/PAdUpd04_ALT.wav (3.42s)
+const SFX_JK_GG         = 1147; // Jaekyung/GG_1.wav (0.98s)
+
+// Jungmin -> Ultralisk (fifth booth voice)
+const SFX_JM_FIGHT      = 1347; // Jungmin/PAdUpd00_ALT.wav (5.09s)
+const SFX_JM_NUKE       = 1355; // Jungmin/PAdUpd04_ALT.wav (5.33s)
+const SFX_JM_GG         = 1329; // Jungmin/GG.wav (2.53s)
+
+// HeyJini Zerg Growl -> Carrier (Stargate 4K Protoss portrait lip-syncs Zerg Growl!)
+const SFX_JINI_FIGHT    = 1638; // Jini/ZAdUpd01_ALT3_Growl.wav (3.77s)
+const SFX_JINI_NUKE     = 1645; // Jini/ZAdUpd04_ALT2_Growl.wav (3.92s)
+const SFX_JINI_HIVE     = 1634; // Jini/ZAdUpd00_ALT3_Growl.wav (4.12s)
+
+const TRACKED_COUNT = 6;
+const TRACKED_UIDS  = [0, 12, 39, 47, 65, 72];
+
+const origReady     = EUDArray(6);
+const origWhatStart = EUDArray(6);
+const origWhatEnd   = EUDArray(6);
+const origPissStart = EUDArray(6);
+const origPissEnd   = EUDArray(6);
+const origYesStart  = EUDArray(6);
+const origYesEnd    = EUDArray(6);
+
+var hasSaved = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function saveOriginal() {
+    if (hasSaved != 0) return 1;
+    for (var i = 0; i < TRACKED_COUNT; i++) {
+        var uid = TRACKED_UIDS[i];
+        var off = uid * 2;
+        origReady[i]     = wread(READY_SND  + off);
+        origWhatStart[i] = wread(WHAT_START + off);
+        origWhatEnd[i]   = wread(WHAT_END   + off);
+        origPissStart[i] = wread(PISS_START + off);
+        origPissEnd[i]   = wread(PISS_END   + off);
+        origYesStart[i]  = wread(YES_START  + off);
+        origYesEnd[i]    = wread(YES_END    + off);
+    }
+    hasSaved = 1;
+    return 1;
+}
+
+function restoreOriginal() {
+    if (hasSaved == 0) return 0;
+    for (var i = 0; i < TRACKED_COUNT; i++) {
+        var uid = TRACKED_UIDS[i];
+        var off = uid * 2;
+        wwrite(READY_SND  + off, origReady[i]);
+        wwrite(WHAT_START + off, origWhatStart[i]);
+        wwrite(WHAT_END   + off, origWhatEnd[i]);
+        wwrite(PISS_START + off, origPissStart[i]);
+        wwrite(PISS_END   + off, origPissEnd[i]);
+        wwrite(YES_START  + off, origYesStart[i]);
+        wwrite(YES_END    + off, origYesEnd[i]);
+    }
+    return 1;
+}
+
+function isRestored() {
+    if (hasSaved == 0) return 0;
+    for (var i = 0; i < TRACKED_COUNT; i++) {
+        var uid = TRACKED_UIDS[i];
+        var off = uid * 2;
+        if (wread(READY_SND  + off) != origReady[i])     return 0;
+        if (wread(WHAT_START + off) != origWhatStart[i]) return 0;
+        if (wread(WHAT_END   + off) != origWhatEnd[i])   return 0;
+        if (wread(PISS_START + off) != origPissStart[i]) return 0;
+        if (wread(PISS_END   + off) != origPissEnd[i])   return 0;
+        if (wread(YES_START  + off) != origYesStart[i])  return 0;
+        if (wread(YES_END    + off) != origYesEnd[i])    return 0;
+    }
+    return 1;
+}
+
+function setUnitSounds(uid, readyId, whatId, pissId, yesId) {
+    if (uid >= 106) return 0;
+    var off = uid * 2;
+    wwrite(READY_SND  + off, readyId);
+    wwrite(WHAT_START + off, whatId);
+    wwrite(WHAT_END   + off, whatId);
+    wwrite(PISS_START + off, pissId);
+    wwrite(PISS_END   + off, pissId);
+    wwrite(YES_START  + off, yesId);
+    wwrite(YES_END    + off, yesId);
+    return 1;
+}
+
+// Primary 5-cast live announcer booth mapping (drives ReadySound + What/Yes together)
+function applyAnnouncerBooth() {
+    saveOriginal();
+    setUnitSounds(UID_BATTLECRUISER, SFX_UJK_START,  SFX_UJK_START,  SFX_UJK_GG1,   SFX_UJK_FIGHT);
+    setUnitSounds(UID_MARINE,        SFX_YJ_START,   SFX_YJ_START,   SFX_YJ_GG,     SFX_YJ_NUKE);
+    setUnitSounds(UID_ZEALOT,        SFX_JK_NUKE,    SFX_JK_NUKE,    SFX_JK_GG,     SFX_JK_FIGHT);
+    setUnitSounds(UID_CARRIER,       SFX_JINI_FIGHT, SFX_JINI_FIGHT, SFX_JINI_HIVE, SFX_JINI_NUKE);
+    setUnitSounds(UID_ULTRALISK,     SFX_JM_FIGHT,   SFX_JM_FIGHT,   SFX_JM_GG,     SFX_JM_NUKE);
+    return 1;
+}
+
+// Grand Finals GG pack: Battlecruiser GG_1 (1415) -> GG_2 (1416) + HeyJini Nuke Panic (1645)
+function applyFinaleGGPack() {
+    saveOriginal();
+    setUnitSounds(UID_BATTLECRUISER, SFX_UJK_GG1,    SFX_UJK_GG1,    SFX_UJK_GG1,   SFX_UJK_GG2);
+    setUnitSounds(UID_MARINE,        SFX_YJ_NUKE,    SFX_YJ_GG,      SFX_YJ_GG,     SFX_YJ_NUKE);
+    setUnitSounds(UID_ZEALOT,        SFX_JK_NUKE,    SFX_JK_GG,      SFX_JK_GG,     SFX_JK_NUKE);
+    setUnitSounds(UID_CARRIER,       SFX_JINI_NUKE,  SFX_JINI_NUKE,  SFX_JINI_HIVE, SFX_JINI_HIVE);
+    setUnitSounds(UID_ULTRALISK,     SFX_JM_NUKE,    SFX_JM_GG,      SFX_JM_GG,     SFX_JM_NUKE);
+    return 1;
+}
+
+// Switch Battlecruiser ReadySound to second GG shout (1416) so back-to-back BCs double-roar
+function setBattlecruiserGG2() {
+    wwrite(READY_SND + UID_BATTLECRUISER * 2, SFX_UJK_GG2);
+    return 1;
+}
+
+// Single-shot cold-load prewarm via Order 106 (Archon Summon finish) on off-screen Scourge
+function triggerReadyPrewarm(relayUnit, sfxId) {
+    if (isAlive(relayUnit) == 0) return 0;
+    wwrite(READY_SND + UID_SCOURGE * 2, sfxId);
+    bwrite(relayUnit + 0x4D, 106);
+    bwrite(relayUnit + 0x4E, 1);
+    bwrite(relayUnit + 0x4F, bread(relayUnit + 0x4F) | 0x04);
+    return 1;
+}
+
+function restorePrewarmSlot() {
+    if (hasSaved == 0) return 0;
+    wwrite(READY_SND + UID_SCOURGE * 2, origReady[3]);
+    return 1;
+}
+
+function getReadySound(uid) {
+    if (uid >= 106) return 0;
+    return wread(READY_SND + uid * 2);
+}
+
+function getWhatSound(uid) {
+    if (uid >= 228) return 0;
+    return wread(WHAT_START + uid * 2);
+}
+
+function getYesSound(uid) {
+    if (uid >= 106) return 0;
+    return wread(YES_START + uid * 2);
+}

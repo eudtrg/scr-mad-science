@@ -1,0 +1,17 @@
+// Wire-guided live missile: Order 155 steers the hidden target beacon without breaking bullet lock,
+// and MoveUnit cuts the lock on command so the missile airbursts over the target zone.
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.stepStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);   // Run triggers every frame
+}

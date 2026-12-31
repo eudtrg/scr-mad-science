@@ -1,0 +1,312 @@
+// A warp-in rebuild paints the top layer. Self casts insert the rest below it.
+// The original scripts still own the attack animations and the entire hangar.
+const IMG_SCRIPT = 0x66EC48;
+const IMG_DRAW   = 0x669E28;
+const CAST_AIM   = 0x664B00;
+const CAST_ANIM  = 0x664D40;
+const CAST_TECH  = 0x664E00;
+const FOLLOW = 275;
+const BLINK = 291;
+const REBORN = 174;
+const CAST = 119;
+const WHITE = 17;
+const FIRST = 2;
+const ROW = 6;
+const SLOTS = 20;
+const KINDS = 6;
+const UID        = [65, 66, 83, 70, 71, 72];
+const KIND_BODY  = [151, 122, 144, 140, 130, 112];
+const KIND_LAYER = [154, 125, 146, 143, 133, 115];
+const KIND = [0,0,0,0,0,0, 1,1,1,1,1,1, 2,2, 3,3,3, 4, 5,5];
+
+// Shade, trim, then layers from top to bottom. Keep shaded hull art above
+// every flat fill. White pairs blink in antiphase. Slot 7 belongs to P8.
+const COAT = [
+     1, 3,   1,  0,  0,  0,     //  0 unpainted
+    10, 0,   1,  0,  0,  0,     //  1 crimson
+    10, 0,   6,  6, 17, 17,     //  2 coral red
+    10, 2,   1,  0,  0,  0,     //  3 amber
+    10, 3,   1,  0,  0,  0,     //  4 amber gold
+    10, 3,   6,  6, 17, 17,     //  5 cream
+    10, 3,   6,  6, 13,  0,     //  6 lime glow
+    10, 4,   6,  6, 13,  0,     //  7 spring green
+    10, 4,   6, 13,  0,  0,     //  8 emerald
+    10, 4,   6, 10, 13,  0,     //  9 shaded pine
+    10, 5,   6,  6, 13,  0,     // 10 teal mint
+    10, 5,   6, 16,  0,  0,     // 11 azure ice
+    10, 5,   6,  6, 16,  0,     // 12 cyan steel
+    10, 5,  16,  0,  0,  0,     // 13 sapphire
+    10, 9,   6, 10, 16,  0,     // 14 deep navy
+    10, 8,   6, 16,  0,  0,     // 15 frost
+    10, 1,   6,  6, 16,  0,     // 16 orchid
+    10, 1,   6,  6, 17, 17,     // 17 rose quartz
+    10, 1,   6, 10,  1,  0,     // 18 plum
+    10, 8,   6, 17, 17,  0,     // 19 pearl white
+    10, 8,   6,  6, 17, 17,     // 20 silver
+    10, 2,   6, 10,  1,  0,     // 21 bronze
+    10, 9,   6, 10,  1,  0,     // 22 smoked steel
+    10, 3,   6, 13,  0,  0,     // 23 chartreuse
+    10, 5,   6, 13,  0,  0,     // 24 sea green
+    10, 1,   6, 16,  0,  0      // 25 royal violet
+];
+const unit = EUDArray(SLOTS);
+const coat = EUDArray(SLOTS);
+const want = EUDArray(SLOTS);
+const step = EUDArray(SLOTS);
+const sent = EUDArray(SLOTS);
+const tries = EUDArray(SLOTS);
+const whiteAt = EUDArray(SLOTS);
+const kept = EUDArray(SLOTS);
+const keepOrder = EUDArray(SLOTS);
+const keepSignal = EUDArray(SLOTS);
+const keepSpot = EUDArray(SLOTS);
+const keepFoe = EUDArray(SLOTS);
+const keepGeneration = EUDArray(SLOTS);
+const keepDrawBody = EUDArray(KINDS);
+const keepDrawLayer = EUDArray(KINDS);
+const keepScript = EUDArray(KINDS);
+const chosen = EUDArray(KINDS);
+var keepAim, keepAnim, keepTech;
+var clock = 1;
+var pending = 0;
+var borrowed = 0;
+var changes = 0;
+var retries = 0;
+var errors = 0;
+
+function rememberTables() {
+    for (var k = 0; k < KINDS; k++) {
+        keepDrawBody[k] = bread(IMG_DRAW + KIND_BODY[k]);
+        keepDrawLayer[k] = bread(IMG_DRAW + KIND_LAYER[k]);
+        keepScript[k] = dwread(IMG_SCRIPT + KIND_LAYER[k] * 4);
+    }
+    keepAim = bread(CAST_AIM + CAST);
+    keepAnim = bread(CAST_ANIM + CAST);
+    keepTech = bread(CAST_TECH + CAST);
+}
+
+function giveBack() {
+    if (borrowed == 0) return;
+    for (var k = 0; k < KINDS; k++) {
+        bwrite(IMG_DRAW + KIND_BODY[k], keepDrawBody[k]);
+        bwrite(IMG_DRAW + KIND_LAYER[k], keepDrawLayer[k]);
+        dwwrite(IMG_SCRIPT + KIND_LAYER[k] * 4, keepScript[k]);
+    }
+    bwrite(CAST_AIM + CAST, keepAim);
+    bwrite(CAST_ANIM + CAST, keepAnim);
+    bwrite(CAST_TECH + CAST, keepTech);
+    borrowed = 0;
+}
+
+// Six independent image pairs. On a uniform beat all six take the same mode.
+function borrow(k, body, mode) {
+    if (borrowed == 0) {
+        bwrite(CAST_AIM + CAST, 0);
+        bwrite(CAST_ANIM + CAST, 21);
+        bwrite(CAST_TECH + CAST, 44);
+        borrowed = 1;
+    }
+    bwrite(IMG_DRAW + KIND_BODY[k], body);
+    bwrite(IMG_DRAW + KIND_LAYER[k], mode);
+    if (mode == WHITE) dwwrite(IMG_SCRIPT + KIND_LAYER[k] * 4, BLINK);
+    else dwwrite(IMG_SCRIPT + KIND_LAYER[k] * 4, FOLLOW);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0 || bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+function valid(i) {
+    var u = unit[i];
+    if (alive(u) == 0) return 0;
+    if (bread(u + 0x4C) != 6 || wread(u + 0x64) != UID[KIND[i]]) return 0;
+    return 1;
+}
+
+function trim(i, c) {
+    bwrite(dwread(unit[i] + 0x0C) + 0x0A, COAT[c * ROW + 1]);
+}
+
+function store(i) {
+    var u = unit[i];
+    kept[i] = 1;
+    keepOrder[i] = bread(u + 0x4D);
+    keepSignal[i] = bread(u + 0x4F);
+    keepSpot[i] = dwread(u + 0x58);
+    var foe = dwread(u + 0x5C);
+    keepFoe[i] = foe;
+    if (foe != 0) keepGeneration[i] = bread(foe + 0xA5);
+}
+
+function resume(i) {
+    var u = unit[i];
+    var o = keepOrder[i];
+    var foe = keepFoe[i];
+    if (foe != 0) {
+        if (alive(foe) == 0 || bread(foe + 0xA5) != keepGeneration[i] ||
+            bread(foe + 0x4C) != 7) foe = 0;
+    }
+    // Re-enter native target acquisition, never resume an intermediate fight state
+    // after its target was recycled. Leave the child lists and cooldowns intact.
+    if (KIND[i] == 2) {
+        if (foe == 0) o = 58; else o = 59;
+    } else if (KIND[i] == 5) {
+        if (foe == 0) o = 50; else o = 53;
+    } else if (o == 10 && foe == 0) o = 14;
+    bwrite(u + 0x20, bread(u + 0x20) & 0xF5);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, keepSignal[i]);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    dwwrite(u + 0x58, keepSpot[i]);
+    dwwrite(u + 0x5C, foe);
+    bwrite(u + 0x4D, o);
+    kept[i] = 0;
+}
+
+function sameLayers(a, b) {
+    if (a == 0) return 0;
+    for (var j = FIRST; j < ROW; j++) {
+        if (COAT[a * ROW + j] != COAT[b * ROW + j]) return 0;
+    }
+    return 1;
+}
+
+function wear(i, c, uniform) {
+    if (valid(i) == 0) { errors += 1; return; }
+    if (step[i] != 0) {
+        if (uniform == 0) return;
+        if (kept[i] == 1) resume(i);
+        pending -= 1;
+    } else if (uniform == 0) {
+        if (coat[i] == c) return;
+        // Rotate highlights during long attack windups without cancelling a shot.
+        if (sameLayers(coat[i], c) == 1) {
+            trim(i, c);
+            coat[i] = c;
+            changes += 1;
+            return;
+        }
+    }
+    want[i] = c;
+    step[i] = FIRST;
+    sent[i] = 0;
+    tries[i] = 0;
+    whiteAt[i] = 0;
+    pending += 1;
+}
+
+function give(i) {
+    var u = unit[i];
+    if (kept[i] == 0) store(i);
+    var here = dwread(u + 0x28);
+    dwwrite(u + 0x10, here);
+    dwwrite(u + 0x18, here);
+    dwwrite(u + 0x1C, here);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xF5);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    if (step[i] == FIRST) {
+        trim(i, want[i]);
+        bwrite(u + 0x4F, bread(u + 0x4F) | 1);
+        bwrite(u + 0x4D, REBORN);
+    } else {
+        dwwrite(u + 0x58, here);
+        dwwrite(u + 0x5C, 0);
+        bwrite(u + 0x57, 0);
+        bwrite(u + 0x4D, CAST);
+    }
+    sent[i] = 1;
+}
+
+function finish(i, ok) {
+    if (ok == 1) {
+        trim(i, want[i]);
+        coat[i] = want[i];
+        changes += 1;
+    } else {
+        coat[i] = 0;
+        errors += 1;
+    }
+    step[i] = 0;
+    pending -= 1;
+    if (kept[i] == 1) resume(i);
+}
+
+// A failed layer gets at most three retries. Never count a timeout as a color.
+function check(i) {
+    var u = unit[i];
+    sent[i] = 0;
+    var done = 0;
+    if (step[i] == FIRST) {
+        if (bread(u + 0x4D) == REBORN && bread(u + 0x4E) == 1) done = 1;
+    } else if ((bread(u + 0x20) & 8) != 0) done = 1;
+    if (done == 0) {
+        if (tries[i] >= 3) finish(i, 0);
+        else { tries[i] = tries[i] + 1; retries += 1; }
+        return;
+    }
+    tries[i] = 0;
+    var at = want[i] * ROW + step[i];
+    if (COAT[at] == WHITE && whiteAt[i] == 0) whiteAt[i] = clock - 1;
+    step[i] = step[i] + 1;
+    if (step[i] == ROW) finish(i, 1);
+    else if (COAT[at + 1] == 0) finish(i, 1);
+}
+
+// Finish last tick's work before the director judges a beat or queues another.
+function collect() {
+    clock += 1;
+    if (pending == 0) return;
+    for (var i = 0; i < SLOTS; i++) {
+        if (step[i] != 0) {
+            if (valid(i) == 0) {
+                kept[i] = 0;
+                sent[i] = 0;
+                finish(i, 0);
+            } else if (sent[i] == 1) check(i);
+        }
+    }
+    if (pending == 0) giveBack();
+}
+
+// Serve partial coats first. Each kind can attach a different layer on this tick.
+// Scouts share matching warp-ins to fit the six-tick pulse. Keep casts grouped by recipe.
+function dispatch() {
+    if (pending == 0) return;
+    for (var k = 0; k < KINDS; k++) chosen[k] = 0;
+    for (var phase = 0; phase < 2; phase++) {
+        for (var i = 0; i < SLOTS; i++) {
+            if (step[i] == 0 || sent[i] != 0) continue;
+            if (phase == 0 && kept[i] == 0) continue;
+            var k = KIND[i];
+            var c = want[i];
+            var mode = COAT[c * ROW + step[i]];
+            if (mode == WHITE && whiteAt[i] != 0 && ((clock - whiteAt[i]) & 1) == 0) continue;
+            if (chosen[k] == 0) {
+                chosen[k] = i + 1;
+                borrow(k, COAT[c * ROW], mode);
+            } else {
+                var lead = chosen[k] - 1;
+                if (step[lead] != step[i]) continue;
+                if (step[i] == FIRST && UID[k] == 70) {
+                    if (COAT[want[lead] * ROW] != COAT[c * ROW] ||
+                        COAT[want[lead] * ROW + FIRST] != mode) continue;
+                } else if (want[lead] != c && sameLayers(want[lead], c) == 0) continue;
+            }
+            give(i);
+        }
+    }
+    // A retry can split a group. Park the other members between layers so
+    // neither Warp In nor a cast can advance unsupervised on an idle tick.
+    for (var j = 0; j < SLOTS; j++) {
+        if (kept[j] == 1 && sent[j] == 0) {
+            var u = unit[j];
+            bwrite(u + 0x4D, 2);
+            bwrite(u + 0x4E, 0);
+        }
+    }
+}

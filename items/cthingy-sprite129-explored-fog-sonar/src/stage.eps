@@ -1,0 +1,722 @@
+// Left/Right symmetric comparison for independent-effect sprite-ID fog boundary (130 vs 129):
+//   Left  Lane (ID 130, Active Vision) : 5 Red High Templars marching in continuous figure-8 -> 0% hidden in gray fog
+//   Right Lane (ID 129, Explored Fog)  : 5 identical Red High Templars marching in lockstep  -> 100% live sonar over gray fog
+//   Plot Twist Reveal (~9.6s)          : 2 Blue P1 Wraiths swoop over both lanes, lifting the fog to expose the twin Left squad
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+// Camera and safe playfield coordinates (world_y in [904, 1040] -> video_y in [108, 312]).
+const CAM_X    = 1024;
+const CAM_Y    = 1024;
+
+const LEFT_CX  = 856;  // CAM_X - 168 (march span x in [756..956])
+const RIGHT_CX = 1192; // CAM_X + 168 (march span x in [1092..1292])
+
+// 5-unit chevron formation (min center-to-center spacing = 36.9px > 24px box -> zero bumping).
+const FORM_DX = [  0, -28,  28, -56,  56];
+const FORM_DY = [-24,   0,   0,  24,  24];
+
+// Continuous smooth 90-degree rectangular loop (overshoot targets > 53px halt_distance so HTs never brake/stop).
+// All durations are exact multiples of 3; squad center stays in dx=[-40,+40], y=[924,1012] -> HTs in y=[900,1036].
+const START_DX = -38;
+const START_Y  = 924;
+const LEG_DX   = [  95,   38,  -95,  -38];
+const LEG_Y    = [ 924, 1088, 1012,  848];
+const LEG_DUR  = [  24,   27,   24,   27];
+
+// Off-screen Sight-0 vision probes (80px above viewport top y=832; Sight=12 -> adds 0 vision).
+const PROBE_LEFT_X  = 760;
+const PROBE_RIGHT_X = 1288;
+const PROBE_Y       = 752;
+
+// Reveal Wraith spawn & hover coordinates.
+const WRAITH_SPAWN_LX = 660;
+const WRAITH_SPAWN_RX = 1388;
+const WRAITH_SPAWN_Y  = 790;
+const WRAITH_HOVER_Y  = 968;
+
+// Unit IDs & effect image ID
+const UID_HT       = 67;  // Protoss High Templar (emits sprite 320 every 3 frames while walking)
+const UID_WRAITH   = 8;   // Terran Wraith (friendly P1 Blue reveal scout, Sight 7)
+const UID_PROBE    = 78;  // Fenix Dragoon (off-screen Sight-0 probe only; proven 0-tile blind at Sight 12)
+const UID_SWEEP    = 33;  // Scanner Sweep (opening exploration pass only)
+const UID_DEPOT    = 109; // Off-screen invincible player anchor
+const WPN_PROBE    = 67;  // Fenix Phase Disruptor (probe sensor range)
+const SONAR_IMG_ID = 546; // Scanner Sweep circular radar ping (48x48, 17f, Init -> end)
+
+// Orders & flags
+const ORD_HOLD       = 107;
+const ORD_SCAN       = 139;
+const INVINCIBLE     = 0x04000000;
+
+// Logical addresses
+const NEXT_UNIT      = 0x628438;
+const FOG_TIMER      = 0x51CE98;
+const SHARED_VIS     = 0x57F1EC;
+const ALLIES         = 0x58D634;
+const KEYS           = 0x596A18;
+const PLAYER_TYPE    = 0x57EEE8;
+const GND_WPN_TABLE  = 0x6636B8; // units.dat Ground Weapon (1B x 228)
+const AIR_WPN_TABLE  = 0x6616E0; // units.dat Air Weapon (1B x 228)
+const SEEK_TABLE     = 0x662DB8; // units.dat Target Acquisition Range (1B x 228)
+const SIGHT_TABLE    = 0x663238; // units.dat Sight Range (1B x 228)
+const WPN_MAX_RANGE  = 0x657470; // weapons.dat Max Range (4B x 130)
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT      = 0;
+const PHASE_SWEEP     = 1; // Brief opening Scanner Sweep explores both lanes -> gray fog
+const PHASE_MARCH_FOG = 2; // Twin squads march in gray fog: Left (130) hidden, Right (129) live sonar
+const PHASE_REVEAL    = 3; // 2 Blue P1 Wraiths fly in and expose the hidden Left twin squad
+const PHASE_DONE      = 4; // Continuous symmetric march after showcase window
+
+const SWEEP_HOLD_F    = 24;  // ~1.0s visible opening sweep
+const SWEEP_FOG_F     = 26;  // 2 frames after sweep removal, snap fog timer to 1
+const SWEEP_SETTLE_F  = 32;  // ~1.3s enter gray fog march
+const FOG_MARCH_F     = 192; // 8.0s gray-fog sonar showcase
+const REVEAL_HOLD_F   = 144; // 6.0s Wraith reveal & escorted twin march
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Permanent off-screen anchors & vision probes
+var p1DepotA   = 0;
+var p1DepotB   = 0;
+var leftProbe  = 0;
+var rightProbe = 0;
+
+// Arena handles
+const leftSquad  = EUDArray(5);
+const rightSquad = EUDArray(5);
+var leftWraith   = 0;
+var rightWraith  = 0;
+
+// State & choreography
+var tick         = 0;
+var phase        = 0;
+var phaseAge     = 0;
+var autoRun      = 1;
+var ready        = 0;
+var request      = 0;
+var pendingSetup = 0;
+var runCount     = 0;
+var resetCount   = 0;
+
+var sweepsCleared = 0;
+var squadsSpawned = 0;
+var marchAge      = 0;
+
+var lLeg          = 0;
+var lLegAge       = 0;
+var lStarted      = 0;
+var rLeg          = 0;
+var rLegAge       = 0;
+var rStarted      = 0;
+
+var phaseLocked   = 0;
+var leftMod       = 0;
+var rightMod      = 1;
+var idleMod       = 2;
+
+var lastLeftIdEpd  = 0;
+var lastRightIdEpd = 0;
+var leftInitX      = 0;
+var leftInitY      = 0;
+var rightInitX     = 0;
+var rightInitY     = 0;
+
+// Quantitative telemetry exported to P8 Deaths (200..227)
+var leftTaggedFog           = 0;
+var rightTaggedFog          = 0;
+var idleDriftCount          = 0;
+var verified130Slots        = 0;
+var verified129Slots        = 0;
+var fogCheckDone            = 0;
+var leftLaneVisInFog        = 0;
+var rightLaneVisInFog       = 0;
+var revealCheckDone         = 0;
+var leftLaneVisAfterReveal  = 0;
+var rightLaneVisAfterReveal = 0;
+var leftTaggedReveal        = 0;
+var rightTaggedReveal       = 0;
+var leftUnitsAlive          = 0;
+var rightUnitsAlive         = 0;
+var leftMaxDist             = 0;
+var rightMaxDist            = 0;
+var p2SharedVis             = 0;
+var errors                  = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function launchScan(depot, x, y) {
+    if (!alive(depot)) return;
+    wwrite(depot + 0xA2, 200 * 256);
+    wwrite(depot + 0x58, x);
+    wwrite(depot + 0x5A, y);
+    dwwrite(depot + 0x5C, 0);
+    bwrite(depot + 0x4E, 0);
+    bwrite(depot + 0x54, 0);
+    bwrite(depot + 0x85, 0);
+    bwrite(depot + 0x4D, ORD_SCAN);
+}
+
+function holdFire(u) {
+    if (!alive(u)) return;
+    bwrite(u + 0x55, 15);
+    bwrite(u + 0x56, 15);
+}
+
+function clearProbeTarget(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+    bwrite(u + 0x54, 0);
+}
+
+function probeHasTarget(u) {
+    if (!alive(u)) return 0;
+    if (dwread(u + 0x5C) != 0 || dwread(u + 0x7C) != 0) return 1;
+    return 0;
+}
+
+function orderMoveSingle(u, uid, owner, tx, ty) {
+    if (!alive(u)) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    setBox(LOC_SRC, ux, uy, 8);
+    setBox(LOC_DST, tx, ty, 4);
+    Order(uid, owner, LOC_SRC, Move, LOC_DST);
+}
+
+function orderSquadToLeg(isRight, laneCx, legIdx) {
+    var cx = laneCx + LEG_DX[legIdx];
+    var cy = LEG_Y[legIdx];
+    for (var i = 0; i < 5; i++) {
+        var u = (isRight == 0) ? leftSquad[i] : rightSquad[i];
+        orderMoveSingle(u, UID_HT, P2, cx + FORM_DX[i], cy + FORM_DY[i]);
+    }
+}
+
+function clearArena() {
+    RemoveUnit(UID_SWEEP, P1);
+    RemoveUnit(UID_WRAITH, P1);
+    RemoveUnit(UID_HT, P2);
+    leftWraith  = 0;
+    rightWraith = 0;
+    for (var i = 0; i < 5; i++) {
+        leftSquad[i]  = 0;
+        rightSquad[i] = 0;
+    }
+}
+
+function resetMetrics() {
+    ready = 0;
+    phaseAge = 0;
+    sweepsCleared = 0;
+    squadsSpawned = 0;
+    marchAge = 0;
+    lLeg = 0;
+    lLegAge = 0;
+    lStarted = 0;
+    rLeg = 0;
+    rLegAge = 0;
+    rStarted = 0;
+    phaseLocked = 0;
+    leftMod = 0;
+    rightMod = 1;
+    idleMod = 2;
+    lastLeftIdEpd = 0;
+    lastRightIdEpd = 0;
+    leftInitX = 0;
+    leftInitY = 0;
+    rightInitX = 0;
+    rightInitY = 0;
+
+    leftTaggedFog = 0;
+    rightTaggedFog = 0;
+    idleDriftCount = 0;
+    verified130Slots = 0;
+    verified129Slots = 0;
+    fogCheckDone = 0;
+    leftLaneVisInFog = 0;
+    rightLaneVisInFog = 0;
+    revealCheckDone = 0;
+    leftLaneVisAfterReveal = 0;
+    rightLaneVisAfterReveal = 0;
+    leftTaggedReveal = 0;
+    rightTaggedReveal = 0;
+    leftUnitsAlive = 0;
+    rightUnitsAlive = 0;
+    leftMaxDist = 0;
+    rightMaxDist = 0;
+    p2SharedVis = 0;
+}
+
+function startScene(runAuto) {
+    autoRun = runAuto;
+    if (runAuto) runCount += 1;
+    else resetCount += 1;
+    clearArena();
+    resetMetrics();
+    clearProbeTarget(leftProbe);
+    clearProbeTarget(rightProbe);
+    phase = PHASE_SWEEP;
+    pendingSetup = 3;
+    aimCamera();
+}
+
+function buildSweep() {
+    pendingSetup = 0;
+    // Configure crisp 17-frame Scanner Sweep circular ping ring for High Templar afterimages.
+    T.setSourceEffectImage(T.SRC_AFTERIMAGE_ID, SONAR_IMG_ID);
+
+    // Explore both lanes simultaneously -> clean empty Ashworld stage -> gray fog.
+    launchScan(p1DepotA, LEFT_CX, 972);
+    launchScan(p1DepotB, RIGHT_CX, 972);
+    ready = 1;
+    phaseAge = 0;
+}
+
+function spawnTwinSquads() {
+    var lcx = LEFT_CX + START_DX;
+    var rcx = RIGHT_CX + START_DX;
+    for (var i = 0; i < 5; i++) {
+        var lu = spawn(UID_HT, P2, lcx + FORM_DX[i], START_Y + FORM_DY[i]);
+        leftSquad[i] = lu;
+        if (alive(lu)) {
+            bwrite(lu + 0x21, 64); // Face east along Leg 0
+        }
+
+        var ru = spawn(UID_HT, P2, rcx + FORM_DX[i], START_Y + FORM_DY[i]);
+        rightSquad[i] = ru;
+        if (alive(ru)) {
+            bwrite(ru + 0x21, 64); // Identical facing
+        }
+    }
+    if (alive(leftSquad[0])) {
+        leftInitX = wread(leftSquad[0] + 0x28);
+        leftInitY = wread(leftSquad[0] + 0x2A);
+    }
+    if (alive(rightSquad[0])) {
+        rightInitX = wread(rightSquad[0] + 0x28);
+        rightInitY = wread(rightSquad[0] + 0x2A);
+    }
+    squadsSpawned = 1;
+}
+
+function spawnRevealWraiths() {
+    leftWraith = spawn(UID_WRAITH, P1, WRAITH_SPAWN_LX, WRAITH_SPAWN_Y);
+    if (alive(leftWraith)) {
+        dwwrite(leftWraith + 0xDC, dwread(leftWraith + 0xDC) | INVINCIBLE);
+        holdFire(leftWraith);
+        orderMoveSingle(leftWraith, UID_WRAITH, P1, LEFT_CX, WRAITH_HOVER_Y);
+    }
+    rightWraith = spawn(UID_WRAITH, P1, WRAITH_SPAWN_RX, WRAITH_SPAWN_Y);
+    if (alive(rightWraith)) {
+        dwwrite(rightWraith + 0xDC, dwread(rightWraith + 0xDC) | INVINCIBLE);
+        holdFire(rightWraith);
+        orderMoveSingle(rightWraith, UID_WRAITH, P1, RIGHT_CX, WRAITH_HOVER_Y);
+    }
+}
+
+function stepTwinMarchAndTag() {
+    marchAge += 1;
+
+    // 1-frame stagger: Left starts on marchAge == 2, Right starts on marchAge == 3.
+    // Every waypoint leg duration is an exact multiple of 3 so neither squad stops or drifts.
+    if (marchAge == 2) {
+        lLeg = 0;
+        lLegAge = 0;
+        lStarted = 1;
+        orderSquadToLeg(0, LEFT_CX, lLeg);
+    } else if (lStarted != 0) {
+        lLegAge += 1;
+        if (lLegAge >= LEG_DUR[lLeg]) {
+            lLeg = (lLeg + 1) & 3;
+            lLegAge = 0;
+            orderSquadToLeg(0, LEFT_CX, lLeg);
+        }
+    }
+
+    if (marchAge == 3) {
+        rLeg = 0;
+        rLegAge = 0;
+        rStarted = 1;
+        orderSquadToLeg(1, RIGHT_CX, rLeg);
+    } else if (rStarted != 0) {
+        rLegAge += 1;
+        if (rLegAge >= LEG_DUR[rLeg]) {
+            rLeg = (rLeg + 1) & 3;
+            rLegAge = 0;
+            orderSquadToLeg(1, RIGHT_CX, rLeg);
+        }
+    }
+
+    // Core technique: tag Left's new 320 effects -> 130 (active vision), Right's -> 129 (explored fog).
+    // Wait until marchAge >= 5 so Left's first walking pulse locks the exact mod-3 phase cleanly.
+    var m = tick % 3;
+    if (phaseLocked == 0) {
+        if (marchAge >= 5) {
+            var n0 = T.retagNewToActiveVision();
+            if (n0 > 0) {
+                phaseLocked = 1;
+                leftMod  = m;
+                rightMod = (m + 1) % 3;
+                idleMod  = (m + 2) % 3;
+                lastLeftIdEpd = T.lastTaggedIdEpd;
+                if (phase == PHASE_MARCH_FOG) leftTaggedFog += n0;
+                else leftTaggedReveal += n0;
+            }
+        }
+    } else {
+        if (m == leftMod) {
+            var nL = T.retagNewToActiveVision();
+            if (nL > 0) {
+                lastLeftIdEpd = T.lastTaggedIdEpd;
+                if (phase == PHASE_MARCH_FOG) leftTaggedFog += nL;
+                else if (phase == PHASE_REVEAL) leftTaggedReveal += nL;
+            }
+        } else if (m == rightMod) {
+            // 1 frame after Left was tagged, read back native CSprite+0x08 & width/height.
+            if (lastLeftIdEpd != 0) {
+                if (T.verifyTaggedSlot(lastLeftIdEpd, T.ID_ACTIVE_VISION) != 0) {
+                    verified130Slots += 1;
+                }
+            }
+            var nR = T.retagNewToExploredFog();
+            if (nR > 0) {
+                lastRightIdEpd = T.lastTaggedIdEpd;
+                if (phase == PHASE_MARCH_FOG) rightTaggedFog += nR;
+                else if (phase == PHASE_REVEAL) rightTaggedReveal += nR;
+            }
+        } else {
+            // 1 frame after Right was tagged, read back native CSprite+0x08 & width/height.
+            if (lastRightIdEpd != 0) {
+                if (T.verifyTaggedSlot(lastRightIdEpd, T.ID_EXPLORED_FOG) != 0) {
+                    verified129Slots += 1;
+                }
+            }
+            var drift = T.countSourceEffects();
+            if (drift > 0) idleDriftCount += drift;
+        }
+    }
+
+    // Track unit health and marching displacement.
+    var la = 0;
+    var ra = 0;
+    for (var i = 0; i < 5; i++) {
+        if (alive(leftSquad[i]))  la += 1;
+        if (alive(rightSquad[i])) ra += 1;
+    }
+    leftUnitsAlive  = la;
+    rightUnitsAlive = ra;
+
+    if (alive(leftSquad[0])) {
+        var dl = absDiff(wread(leftSquad[0] + 0x28), leftInitX) + absDiff(wread(leftSquad[0] + 0x2A), leftInitY);
+        if (dl > leftMaxDist) leftMaxDist = dl;
+    }
+    if (alive(rightSquad[0])) {
+        var dr = absDiff(wread(rightSquad[0] + 0x28), rightInitX) + absDiff(wread(rightSquad[0] + 0x2A), rightInitY);
+        if (dr > rightMaxDist) rightMaxDist = dr;
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    // Always keep off-screen probes and reveal Wraiths passive (never fire).
+    holdFire(leftProbe);
+    holdFire(rightProbe);
+    holdFire(leftWraith);
+    holdFire(rightWraith);
+
+    if (tick == 6 && phase == PHASE_BOOT) {
+        startScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1);
+        else startScene(0);
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) buildSweep();
+        return;
+    }
+
+    phaseAge += 1;
+
+    if (phase == PHASE_SWEEP) {
+        if (sweepsCleared == 0 && phaseAge >= SWEEP_HOLD_F) {
+            RemoveUnit(UID_SWEEP, P1);
+            sweepsCleared = 1;
+        }
+        if (phaseAge == SWEEP_FOG_F) {
+            // Snap fog once after removing setup sweeps so gray explored fog drops cleanly at ~1.2s.
+            dwwrite(FOG_TIMER, 1);
+            // Flush any lingering 320 slots from a previous interrupted cycle before starting fresh.
+            T.retagNewToActiveVision();
+        }
+        if (phaseAge >= SWEEP_SETTLE_F) {
+            phase = PHASE_MARCH_FOG;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_MARCH_FOG) {
+        if (squadsSpawned == 0) {
+            spawnTwinSquads();
+            clearProbeTarget(leftProbe);
+            clearProbeTarget(rightProbe);
+        }
+        if (autoRun != 0) {
+            stepTwinMarchAndTag();
+        }
+
+        // Native P1 active-vision check during gray fog (both lanes MUST be 0% unseen by P1).
+        if (phaseAge == 24) {
+            clearProbeTarget(leftProbe);
+            clearProbeTarget(rightProbe);
+            p2SharedVis = dwread(SHARED_VIS + 4);
+        } else if (phaseAge >= 25 && phaseAge <= 120) {
+            if (probeHasTarget(leftProbe) != 0)  leftLaneVisInFog  = 1;
+            if (probeHasTarget(rightProbe) != 0) rightLaneVisInFog = 1;
+        } else if (phaseAge == 124) {
+            fogCheckDone = 1;
+        }
+
+        if (autoRun != 0 && phaseAge >= FOG_MARCH_F) {
+            phase = PHASE_REVEAL;
+            phaseAge = 0;
+            spawnRevealWraiths();
+            clearProbeTarget(leftProbe);
+            clearProbeTarget(rightProbe);
+        }
+        return;
+    }
+
+    if (phase == PHASE_REVEAL) {
+        stepTwinMarchAndTag();
+
+        // After Wraiths fly over both lanes (~40f arrival), verify P1 natively sees BOTH lanes!
+        if (phaseAge == 44) {
+            clearProbeTarget(leftProbe);
+            clearProbeTarget(rightProbe);
+        } else if (phaseAge >= 45 && phaseAge <= 115) {
+            if (probeHasTarget(leftProbe) != 0)  leftLaneVisAfterReveal  = 1;
+            if (probeHasTarget(rightProbe) != 0) rightLaneVisAfterReveal = 1;
+        } else if (phaseAge == 118) {
+            revealCheckDone = 1;
+        }
+
+        if (phaseAge >= REVEAL_HOLD_F) {
+            phase = PHASE_DONE;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_DONE) {
+        stepTwinMarchAndTag();
+        return;
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    // Switch P2..P6 to Human (2) so Computer Guard AI never overrides High Templar orders.
+    for (var pt = 1; pt < 6; pt++) {
+        bwrite(PLAYER_TYPE + pt * 36, 2);
+    }
+
+    // Strictly isolate P1 vision: P1 sees ONLY P1 (Enemy to P2, zero shared vision).
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    RunAIScript("Turn OFF Shared Vision for Player 2");
+    RunAIScript("Turn OFF Shared Vision for Player 3");
+    RunAIScript("Turn OFF Shared Vision for Player 4");
+    RunAIScript("Turn OFF Shared Vision for Player 5");
+    RunAIScript("Turn OFF Shared Vision for Player 6");
+
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    RunAIScript("Turn OFF Shared Vision for Player 1");
+    setcurpl(cp);
+
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    wwrite(ALLIES + 6, 0);
+
+    // Disarm P1 Wraiths so they behave as peaceful recon scouts hovering cleanly over the squads.
+    bwrite(GND_WPN_TABLE + UID_WRAITH, 130);
+    bwrite(AIR_WPN_TABLE + UID_WRAITH, 130);
+
+    // Configure off-screen Sight-0 vision probes (Fenix Dragoon uid 78, Sight 12 = 0 tiles, range 320px).
+    bwrite(SIGHT_TABLE + UID_PROBE, 12);
+    bwrite(SEEK_TABLE + UID_PROBE, 10);
+    dwwrite(WPN_MAX_RANGE + WPN_PROBE * 4, 320);
+
+    leftProbe = make(UID_PROBE, P1, PROBE_LEFT_X, PROBE_Y);
+    if (alive(leftProbe)) {
+        dwwrite(leftProbe + 0xDC, dwread(leftProbe + 0xDC) | INVINCIBLE);
+        bwrite(leftProbe + 0x4D, ORD_HOLD);
+        holdFire(leftProbe);
+    }
+    rightProbe = make(UID_PROBE, P1, PROBE_RIGHT_X, PROBE_Y);
+    if (alive(rightProbe)) {
+        dwwrite(rightProbe + 0xDC, dwread(rightProbe + 0xDC) | INVINCIBLE);
+        bwrite(rightProbe + 0x4D, ORD_HOLD);
+        holdFire(rightProbe);
+    }
+
+    // Off-screen invincible Depots keep P1 & P2 alive and let P1 launch simultaneous Scanner Sweeps.
+    p1DepotA = make(UID_DEPOT, P1, 160, 160);
+    if (p1DepotA != 0) dwwrite(p1DepotA + 0xDC, dwread(p1DepotA + 0xDC) | INVINCIBLE);
+    p1DepotB = make(UID_DEPOT, P1, 288, 160);
+    if (p1DepotB != 0) dwwrite(p1DepotB + 0xDC, dwread(p1DepotB + 0xDC) | INVINCIBLE);
+
+    var p2Anchor = make(UID_DEPOT, P2, 416, 160);
+    if (p2Anchor != 0) dwwrite(p2Anchor + 0xDC, dwread(p2Anchor + 0xDC) | INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                    200);
+    SetDeaths(P8, SetTo, phase,                   201);
+    SetDeaths(P8, SetTo, ready,                   202);
+    SetDeaths(P8, SetTo, runCount,                203);
+    SetDeaths(P8, SetTo, resetCount,              204);
+    SetDeaths(P8, SetTo, phaseLocked,             205);
+    SetDeaths(P8, SetTo, leftTaggedFog,           206);
+    SetDeaths(P8, SetTo, rightTaggedFog,          207);
+    SetDeaths(P8, SetTo, idleDriftCount,          208);
+    SetDeaths(P8, SetTo, verified130Slots,        209);
+    SetDeaths(P8, SetTo, verified129Slots,        210);
+    SetDeaths(P8, SetTo, fogCheckDone,            211);
+    SetDeaths(P8, SetTo, leftLaneVisInFog,        212);
+    SetDeaths(P8, SetTo, rightLaneVisInFog,       213);
+    SetDeaths(P8, SetTo, revealCheckDone,         214);
+    SetDeaths(P8, SetTo, leftLaneVisAfterReveal,  215);
+    SetDeaths(P8, SetTo, rightLaneVisAfterReveal, 216);
+    SetDeaths(P8, SetTo, leftTaggedReveal,        217);
+    SetDeaths(P8, SetTo, rightTaggedReveal,       218);
+    SetDeaths(P8, SetTo, leftUnitsAlive,          219);
+    SetDeaths(P8, SetTo, rightUnitsAlive,         220);
+    SetDeaths(P8, SetTo, leftMaxDist,             221);
+    SetDeaths(P8, SetTo, rightMaxDist,            222);
+    SetDeaths(P8, SetTo, dwread(SHARED_VIS),      223);
+    SetDeaths(P8, SetTo, errors,                  224);
+    SetDeaths(P8, SetTo, p2SharedVis,             225);
+    SetDeaths(P8, SetTo, dwread(FOG_TIMER),       226);
+    SetDeaths(P8, SetTo, phaseAge,                227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_SWEEP) {
+        hud.printAt(9, "\x03Scanner Sweep: \x04Exploring Arena -> Gray Fog Setup (Left ID \x07130\x04 vs Right ID \x07129\x04)");
+    } else if (phase == PHASE_MARCH_FOG) {
+        hud.printAt(9, "\x03Explored Fog Sonar: \x04Left ID \x07130\x04 Hidden in Fog | Right ID \x07129\x04 Live Over Gray Fog");
+    } else {
+        hud.printAt(9, "\x03Wraith Reveal: \x04Both Lanes Uncovered -> \x07Twin Left Squad & Trails Exposed!");
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Replay   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Replay   \x07[L] Reset");
+    setcurpl(cp);
+}

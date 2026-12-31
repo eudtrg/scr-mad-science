@@ -1,0 +1,735 @@
+// 원본은 그대로 보관하고, 그림을 만드는 동안에만 기준 자세를 바꾼다.
+const LOC = $L("Location 1");
+const TILE = 0x57F1DC;
+const IMAGE = 0x666160 + 2 * 191;
+const TURN = 0x66E860;
+const FULL = 0x66D4D8;
+const SCRIPT = 0x66EC48;
+const SIZE = 0x6617C8 + 8 * 66;
+const TRAITS = 0x664080 + 4 * 66;
+var sz1,sz2,traits;
+const NEXT = 0x628438;
+const STILL = 203;
+var artErrors, tile, orig, created;
+const shared = [122,123,124,29,30,32];
+const savedTurns = EUDArray(6);
+const savedFull = EUDArray(6);
+const savedScript = EUDArray(6);
+
+const HIDE = 0x667718;
+const FACING = 0x6605F0;
+const CAST = 119;
+const MOTION = 0x664D40 + CAST;
+const WALK_END = 12;
+var savedCast, returnsIdle, idleErrors, askedIdle;
+const hideImages = [122,123,29,30];
+const savedDraw = EUDArray(4);
+var startFace;
+
+function setupArt() {
+    sz1 = dwread(SIZE); sz2 = dwread(SIZE+4); traits = dwread(TRAITS);
+    startFace = bread(FACING + 66);
+    savedCast = bread(MOTION);
+    for (var j = 0; j < 4; j++) {
+        savedDraw[j] = bread(HIDE + hideImages[j]);
+        bwrite(HIDE + hideImages[j], 0);
+    }
+    for (var i = 0; i < 6; i++) {
+        savedTurns[i] = bread(TURN + shared[i]);
+        savedFull[i] = bread(FULL + shared[i]);
+        savedScript[i] = dwread(SCRIPT + 4 * shared[i]);
+    }
+    tile = wread(TILE);
+    orig = wread(IMAGE);
+}
+function restoreArt() {
+    wwrite(TILE, tile);
+    for (var j = 0; j < 4; j++) {
+        bwrite(HIDE + hideImages[j], savedDraw[j]);
+        if (bread(HIDE + hideImages[j]) != savedDraw[j]) artErrors++;
+    }
+    if (bread(FACING + 66) != startFace || bread(MOTION) != savedCast) artErrors++;
+    for (var i = 0; i < 6; i++) {
+        if (bread(TURN + shared[i]) != savedTurns[i] || bread(FULL + shared[i]) != savedFull[i] ||
+            dwread(SCRIPT + 4 * shared[i]) != savedScript[i]) artErrors++;
+    }
+    if (wread(TILE) != tile || wread(IMAGE) != orig) artErrors++;
+}
+function turn(u, d) {
+    bwrite(u + 0x21, d);
+    bwrite(u + 0x4B, d);
+    bwrite(u + 0x97, 5);
+    bwrite(u + 0x20, 4);
+}
+function freeze(u) {
+    maskwrite_epd(EPD(u) + 55, 0x04200000, 0x04303000);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x85, 0);
+    maskwrite_epd(EPD(u) + 19, 23 << 8, 0xFFFFFF00);
+}
+function make(img, base, d, p, x, y) {
+    const a = bread(TURN + img);
+    const b = bread(FULL + img);
+    const c = dwread(SCRIPT + img * 4);
+    const u = dwread(NEXT);
+    if (u == 0) { artErrors++; return 0; }
+    setloc(LOC, x, y, x + 1, y + 1);
+    wwrite(IMAGE, img);
+    bwrite(TURN + img, 1);
+    bwrite(FULL + img, 0);
+    dwwrite(SCRIPT + img * 4, STILL);
+    wwrite(TILE, base);
+    bwrite(FACING + 66, ((d + 4) / 8) & 31);
+    dwwrite(SIZE, 0); dwwrite(SIZE + 4, 0);
+    dwwrite(TRAITS, traits | 4);
+    CreateUnit(1, 66, LOC, p);
+    dwwrite(TRAITS, traits);
+    dwwrite(SIZE, sz1); dwwrite(SIZE + 4, sz2);
+    bwrite(FACING + 66, startFace);
+    if (dwread(NEXT) != u) turn(u, d);
+    wwrite(TILE, tile);
+    wwrite(IMAGE, orig);
+    bwrite(TURN + img, a);
+    bwrite(FULL + img, b);
+    dwwrite(SCRIPT + img * 4, c);
+    if (dwread(TRAITS) != traits || dwread(SIZE) != sz1 || dwread(SIZE+4) != sz2 ||
+        dwread(NEXT) == u || bread(FACING + 66) != startFace || wread(TILE) != tile || wread(IMAGE) != orig ||
+        bread(TURN + img) != a || bread(FULL + img) != b || dwread(SCRIPT + img * 4) != c) {
+        artErrors++;
+        return 0;
+    }
+    freeze(u);
+    maskwrite_epd(EPD(u)+55, 0x100, 0x300);
+    dwwrite(u+0xE4,0);
+    bwrite(u+0x91,200);
+    created++;
+    return u;
+}
+
+// 두 길의 생존 기록을 보관한다. 아래 길은 본체와 잔해를 분리한다.
+const MAX_UNIT = 56;
+const SPAN = 300;
+const START = 17;
+const CELLS = SPAN * MAX_UNIT;
+const ORDER_DIE = 0;
+const ORDER_PLACE = 155;
+const ORDER_WARP = 174;
+const DRAGOON = 66;
+const LIVE_SPRITE = 191;
+const DECAY = 50;
+const BLUE_TIME = 14;
+const RED_TIME = 16;
+const FLAG_COLLIDE  = 1 << 20;
+const FLAG_PASS     = 1 << 21;        // 지상 이동 경로에서 제외
+const FLAG_INVINC   = 0x04000000;
+const FLAG_LOCKED   = 0x00003000;     // 켜져 있으면 명령이 줄에서 기다리기만 한다
+
+// 건물 크기 1x1: 자리 검사는 32로 나눠 버리니 0칸이라 겹쳐도 통과하고, 보이는지는 올려서 1칸을 본다.
+// 너비가 없으면 그 종류가 화면에서 사라진다
+const TINY_BOX   = 0x00010001;
+const PLACE_BOX  = 0x662860;          // units.dat 건물 크기 (u16 가로, u16 세로)
+const IDLE_HUMAN = 0x662268;          // units.dat 사람 대기 오더 (u8)
+const IDLE_COMP  = 0x662EA0;          // units.dat 컴퓨터 대기 오더 (u8)
+const PLAYER_KIND = 0x57EEE8;         // 플레이어 종류 (1 컴퓨터, 2 사람), 36바이트 간격
+const CARD_NOW   = 0x68C14C;          // 빈 값으로 바꾸면 버튼 카드를 다시 그린다
+const SIGHT_CLOCK = 0x51CE98;         // 1을 쓰면 다음 틱에 모든 시야를 다시 칠한다
+const MOVE_WALK  = 11;                // 이동 상태: 지금 자리에서 다시 걸을 준비
+const MOVE_TURN  = 5;                 // 이동 상태: 걷지 않고 보는 방향만 그림에 옮긴다
+const MOVE_FROZEN = 6;                // 이동 상태: 아무것도 하지 않는다
+
+const ST_GONE = 0;                    // 빈 칸이거나 정말 죽음
+const ST_LIVE = 1;
+const ST_HELD = 2;                    // 쓰러진 자리에 원본을 숨긴 상태
+
+const uP    = EUDArray(MAX_UNIT);
+const uE    = EUDArray(MAX_UNIT);
+const uId   = EUDArray(MAX_UNIT);
+const uBox  = EUDArray(MAX_UNIT);     // 그 종류의 원래 건물 크기
+const uOwn  = EUDArray(MAX_UNIT);
+const uKeep = EUDArray(MAX_UNIT);
+const state = EUDArray(MAX_UNIT);
+const sprite = EUDArray(MAX_UNIT);
+const fallPos = EUDArray(MAX_UNIT);
+const restoreAt = EUDArray(MAX_UNIT);  // 사망을 관측한 전투 틱
+const startAt = EUDArray(MAX_UNIT);
+const joinedAt = EUDArray(MAX_UNIT);
+const lastPose = EUDArray(MAX_UNIT);
+
+const body = EUDArray(MAX_UNIT);
+const pool = EUDArray(MAX_UNIT);
+const firstMove = EUDArray(MAX_UNIT);
+const stride = EUDArray(MAX_UNIT);
+const returned = EUDArray(MAX_UNIT);
+const oldEnergy = EUDArray(MAX_UNIT);
+const backDx = EUDArray(MAX_UNIT);
+const homeAt = EUDArray(MAX_UNIT);
+const mirrorX = EUDArray(MAX_UNIT);
+const recWalk = EUDArray(CELLS);
+const hideState = EUDArray(MAX_UNIT);
+const oldSecond = EUDArray(MAX_UNIT);
+const oldTimer = EUDArray(MAX_UNIT);
+const oldMask = EUDArray(MAX_UNIT);
+const lastBase = EUDArray(MAX_UNIT);
+const lastDir = EUDArray(MAX_UNIT);
+var entries, holds, shown, hiddenErrors, hiddenTicks, targets;
+var drawn, retired, posesD, posesH, changesD, changesH, gaitErrors;
+var topWalks, topDistance, shadeCount, shadeChecks, returnChecks, idleFrames;
+var sampleD, sampleH, baseD, baseH;
+var eastErrors, retreats, mirrorErrors, combatChecks, lastHome;
+var wrongSteps, lateJoin, homeTicks, switched, blueAway, blueY, blueHold;
+const footfall = [4,6,8,8,2,2,6,6];
+const fallTape = EUDArray(CELLS);
+var footChecks, stepErrors, tapeChecks, tapeErrors, homeIdle, homeErrors;
+var braceCount, marchCycles, walkTransitions;
+const FIRST_BLUE = MAX_UNIT / 2;
+const FIRST_RED = MAX_UNIT - 8;
+const goal = EUDArray(MAX_UNIT);
+const liveId = EUDArray(MAX_UNIT);
+
+const recPos    = EUDArray(CELLS);    // 0이면 그때 쓰러져 있었다
+const recHp     = EUDArray(CELLS);
+const recShield = EUDArray(CELLS);
+const recFace   = EUDArray(CELLS);
+
+var count = 0;
+var clock, left, cursor, rewinding, ready, elapsed;
+var falls, redFalls, returns, pools, rises, faults, poolTicks, heldNow, warps;
+var sameSpot, poseChecks, restored, active, blueSteps, redSteps;
+var firstDeath, lastDeath, previousDeath, inOrder, simultaneous, peak;
+var paired, syncErrors, survivors, moving, sent, firstSteps;
+var walkedBack, joinMoves;
+const moved = EUDArray(MAX_UNIT);
+var poolChanges, timingErrors, homeChecks, firstBlue, lastBlue;
+
+function setup() {
+    setupArt();
+    active = 1;
+}
+
+// 지켜볼 유닛을 넣는다. keep 0이면 죽음을 가로채지 않는다. 칸 번호 + 1을 돌려준다
+function track(u, keep) {
+    if (u == 0 || count >= MAX_UNIT) return 0;
+    var i = count;
+    count += 1;
+    uP[i] = u;
+    uE[i] = EPD(u);
+    uId[i] = wread(u + 0x64);
+    uBox[i] = dwread(PLACE_BOX + uId[i] * 4);
+    uOwn[i] = bread(u + 0x4C);
+    uKeep[i] = keep;
+    state[i] = ST_LIVE;
+    sprite[i] = dwread(u + 0x0C);
+    liveId[i] = wread(sprite[i] + 8);
+    return i + 1;
+}
+
+// 다음 틱에 pos로 정확히 옮긴다. 건물 크기가 1x1인 동안에는 겹쳐도 통과한다
+function place(i, pos) {
+    const e = uE[i];
+    dwwrite_epd(e + 0x58 / 4, pos);
+    maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+    maskwrite_epd(e + 0x4C / 4, ORDER_PLACE << 8, 0xFFFFFF00);
+}
+
+function face(e, dir) {
+    maskwrite_epd(e + 0x20 / 4, dir * 0x10001, 0xFF00FF00);
+    maskwrite_epd(e + 0x48 / 4, dir * 0x10100, 0xFFFF0000);
+}
+
+function setBoxes(tiny) {
+    for (var i = 0; i < count; i++) {
+        if (tiny != 0) dwwrite(PLACE_BOX + uId[i] * 4, TINY_BOX);
+        else           dwwrite(PLACE_BOX + uId[i] * 4, uBox[i]);
+    }
+}
+
+// 원본과 같은 자리에서 그 틱에 필요한 그림만 쓴다.
+function prepare() {
+    setBoxes(1);
+}
+function discard(u) {
+    if (u == 0) return;
+    bwrite(u + 0x93, bread(u + 0x93) | 4);
+    bwrite(u + 0x4D, ORDER_DIE);
+    retired++;
+}
+// 그림과 시체의 원점은 항상 전사 직전의 좌표다.
+function remnant(i, ground, frame) {
+    var img = 29; var owner = P2;
+    if (uId[i] == DRAGOON) { img = 122; owner = P4; }
+    if (ground != 0) {
+        img = 32;
+        if (owner == P4) img = 124;
+    }
+    const pos = fallPos[i];
+    return make(img, frame, 0, owner, pos & 65535, pos >> 16);
+}
+
+// 잠복 상태를 유지한 채 보조 명령이 먼저 끝나도록 한다.
+function hide(i) {
+    const u = uP[i];
+    oldSecond[i] = bread(u + 0xA6);
+    oldTimer[i] = bread(u + 0x91);
+    oldMask[i] = dwread(u + 0xE4);
+    maskwrite_epd(uE[i] + 55, 16, 16);
+    bwrite(u + 0xA6, 109);
+    dwwrite(u + 0xE4, 0);
+    bwrite(u + 0x91, 10);
+    hideState[i] = 1;
+}
+function hidden(i) {
+    const u = uP[i];
+    if (hideState[i] == 1) {
+        if (bread(u + 0x96) != 2) hiddenErrors++;
+        else if (state[i] == ST_HELD) entries++;
+        hideState[i] = 2;
+    } else if (bread(u + 0x96) != 1) hiddenErrors++;
+    else holds++;
+    dwwrite(u + 0xE4, 0);
+    bwrite(u + 0x91, 10);
+    if (state[i] == ST_HELD) {
+        hiddenTicks++;
+        if (dwread(u + 40) != fallPos[i] || (dwread(u + 0xDC) & 0x04300110) != 0x04200110 ||
+            dwread(u + 0xE4) != 0 || bread(u + 0xA6) != 109) hiddenErrors++;
+        freeze(u);
+        bwrite(u + 0x97, MOVE_FROZEN);
+        bwrite(u + 0x20, 0);
+        dwwrite(u + 0x10, fallPos[i]);
+        dwwrite(u + 0x18, fallPos[i]);
+        dwwrite(u + 0x1C, fallPos[i]);
+        bwrite(u + 0xA6,109);
+    }
+}
+function show(i) {
+    bwrite(uP[i] + 0xA6, 110);
+    hideState[i] = 3;
+}
+function visible(i) {
+    const u = uP[i];
+    if (bread(u + 0x96) != 0 || (dwread(u + 0xDC) & 0x100) != 0) hiddenErrors++;
+    else if (joinedAt[i] != 0 && returned[i] == 0) {
+        returned[i] = 1;
+        shown++;
+    }
+    maskwrite_epd(uE[i] + 55, 0, 16);
+    bwrite(u + 0xA6, oldSecond[i]);
+    bwrite(u + 0x91, oldTimer[i]);
+    dwwrite(u + 0xE4, oldMask[i]);
+    hideState[i] = 0;
+}
+
+function dist(a,b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+// 동쪽 한 보폭에서 발이 닿는 순서대로 저장한다. 가만히 있을 때는 늘 대기 자세다.
+function remember(i,k) {
+    if (clock <= START) return;
+    const a = recPos[k];
+    const b = recPos[k - MAX_UNIT];
+    var d = dist(a & 65535,b & 65535);
+    const y = dist(a >> 16,b >> 16);
+    if (d < y) d = y;
+    if (uId[i] == DRAGOON) {
+        if ((a & 65535) < (b & 65535)) retreats++;
+        if (y != 0) blueY++;
+        if (d == 0) { stride[i] = 0; return; }
+        if (stride[i] == 0) {
+            // 첫 이동 직전 앞발을 떼는 자세도 한 틱 남긴다.
+            recWalk[k - MAX_UNIT] = 136;
+            firstMove[i] = clock;
+        }
+        const phase = (clock - firstMove[i] + 1) % 8;
+        recWalk[k] = 136 + phase * 17;
+        if (d == footfall[phase]) footChecks++;
+        else stepErrors++;
+        stride[i]++;
+    } else {
+        stride[i] += d;
+        recWalk[k] = 85 + (stride[i] / 3 % 7) * 17;
+    }
+}
+function duration(i) {
+    if (uId[i] == DRAGOON) return BLUE_TIME;
+    return RED_TIME;
+}
+
+function poolFrame(i, age) {
+    var k = (age - duration(i)) / DECAY;
+    var last = 3;
+    if (uId[i] == DRAGOON) last = 4;
+    if (k > last) k = last;
+    return k;
+}
+
+// 앞뒤 모두 같은 시간표다. 몸통이 가려지는 충격 두 장 대신 드러난 다리로 이어 준다.
+function collapse(i,age) {
+    if (uId[i] == DRAGOON) {
+        if (age < 3) return 410;
+        if (age < 6) return 411;
+        if (age < 9) return 412;
+        if (age < 11) return 413;
+        return 414;
+    }
+    return 204 + age / 2;
+}
+
+// 회수 명령은 마지막 표시 틱에 보낸다. 다음 틱에 두 장이 동시에 보이는 일을 막는다.
+function material(i,age) {
+    const end = duration(i);
+    var next = age+1;
+    if (rewinding != 0) next = age-1;
+    if (age < end) {
+        const f = collapse(i,age);
+        if (pool[i] != 0) timingErrors++;
+        if (body[i] == 0) body[i] = remnant(i,0,f);
+        else if (lastPose[i] != f) timingErrors++;
+        lastPose[i] = f;
+        const u = body[i];
+        if (u == 0) { faults++; return; }
+        if (dwread(u + 40) != fallPos[i] || bread(u+0x21) != 0) faults++;
+        else if (rewinding != 0) poseChecks++;
+        freeze(u);
+        if (next >= end || collapse(i,next) != f) { discard(u); body[i] = 0; }
+    } else {
+        const f = poolFrame(i,age);
+        if (body[i] != 0) timingErrors++;
+        if (pool[i] == 0) {
+            pool[i] = remnant(i,1,f);
+            if (rewinding == 0 && f > 0) poolChanges++;
+        } else if (lastPose[i] != f) timingErrors++;
+        lastPose[i] = f;
+        const u = pool[i];
+        if (u == 0) { faults++; return; }
+        if (dwread(u + 40) != fallPos[i] || bread(u+0x21) != 0) faults++;
+        freeze(u);
+        if (next < end || poolFrame(i,next) != f) { discard(u); pool[i] = 0; }
+    }
+    // 같은 개체의 같은 나이에 앞에서 고른 그림과 뒤에서 고른 그림이 같아야 한다.
+    const p = age * MAX_UNIT + i;
+    if (rewinding == 0) fallTape[p] = lastPose[i] + 1;
+    else if (elapsed != 0) {
+        if (fallTape[p] != lastPose[i] + 1) tapeErrors++;
+        else tapeChecks++;
+    }
+}
+function holdFallen(i) {
+    const u = uP[i];
+    const pos = dwread(u + 40);
+    fallPos[i] = pos;
+    dwwrite(u + 8, 256);
+    freeze(u);
+    bwrite(u + 0x97, MOVE_FROZEN);
+    bwrite(u + 0x20, 0);
+    hide(i);
+    dwwrite(u + 0x10,pos); dwwrite(u + 0x18,pos); dwwrite(u + 0x1C,pos);
+    state[i] = ST_HELD;
+    if (firstDeath == 0) firstDeath = clock;
+    lastDeath = clock;
+    if (uId[i] == DRAGOON) {
+        const origin = recPos[(START-1) * MAX_UNIT + i];
+        const dx = (pos & 65535) - (origin & 65535);
+        const tail = recPos[(clock-2) * MAX_UNIT + i];
+        if (pos == tail + footfall[0]) footChecks++;
+        else stepErrors++;
+        if (dx >= 60 && dx <= 110 && (pos >> 16) == (origin >> 16)) blueAway++;
+        SetDeaths(P8,SetTo,(origin & 65535)*1000000 + (pos & 65535)*100 + (pos >> 16) - 895,i - 28);
+        falls++;
+        if (firstBlue == 0) firstBlue = clock;
+        lastBlue = clock;
+    } else redFalls++;
+}
+
+// 발을 내리기 전 쓰러져도 보행 고리가 돌지 않도록 숨은 원본에 정지 동작을 한 번 보낸다.
+function rest(i) {
+    const u = uP[i];
+    const pos = fallPos[i];
+    oldEnergy[i] = wread(u+0xA2);
+    bwrite(u+0x57,0);
+    wwrite(u+0xA2,100*256);
+    dwwrite(u+0x58,pos);
+    bwrite(u+0x85,0);
+    maskwrite_epd(uE[i]+19,CAST<<8,0xFFFFFF00);
+    bwrite(MOTION,WALK_END);
+    askedIdle++;
+}
+function forward(i) {
+    const age = clock - restoreAt[i];
+    const end = duration(i);
+    if (uId[i] == DRAGOON && age == 3) {
+        if (wread(uP[i]+0x4D)==CAST+512) returnsIdle++;
+        else idleErrors++;
+        wwrite(uP[i]+0xA2,oldEnergy[i]);
+    }
+    hidden(i);
+    if (uId[i] == DRAGOON && age == 2) rest(i);
+    // 숨김도 실제 사망 명령도 다음 갱신에 보이기 시작한다.
+    material(i,age-1);
+    if (age > end) {
+        if (age == end + 1) { pools++; heldNow++; ready++; }
+        if (dwread(uP[i] + 40) == fallPos[i]) poolTicks++;
+        else faults++;
+        const other = i - MAX_UNIT / 2;
+        if (restoreAt[other] != restoreAt[i] || lastPose[i] != poolFrame(other,clock-1-restoreAt[other])) syncErrors++;
+        else paired++;
+    }
+}
+
+function watch() {
+    var k = (clock - 1) * MAX_UNIT;
+    for (var i = 0; i < count; i++) {
+        if (state[i] == ST_HELD) forward(i);
+        else if (state[i] == ST_LIVE && bread(uP[i] + 0x4D) == ORDER_DIE) {
+            if (active != 0) restoreAt[i] = clock;
+            if (active != 0 && uKeep[i] != 0 && dwread(uP[i] + 8) == 0) holdFallen(i);
+            else state[i] = ST_GONE;
+        }
+        if (active != 0 && state[i] == ST_LIVE && uId[i] == DRAGOON) {
+            const p = dwread(uP[i] + 40);
+            if (uKeep[i] == 0) mirrorX[i] = p;
+            else if (mirrorX[i - FIRST_BLUE] + 128*65536 != p) mirrorErrors++;
+            else combatChecks++;
+        }
+        if (active != 0 && uKeep[i] != 0 && state[i] == ST_LIVE) {
+            const e = uE[i];
+            recPos[k] = dwread_epd(e + 10);
+            recHp[k] = dwread_epd(e + 2);
+            recShield[k] = dwread_epd(e + 24);
+            recFace[k] = maskread_epd(e + 8, 0xFF00);
+            remember(i,k);
+        }
+        k++;
+    }
+}
+
+function startRewind() {
+    if (active == 0 || falls != 12 || redFalls < 6 || ready != falls + redFalls || clock >= SPAN) return 0;
+    for (var i = 0; i < count; i++) {
+        if (state[i] == ST_GONE || uKeep[i] == 0) continue;
+        if (state[i] == ST_LIVE) survivors++;
+        freeze(uP[i]);
+        bwrite(uP[i] + 0x97, MOVE_FROZEN);
+        bwrite(uP[i] + 0x20, 0);
+    }
+    cursor = clock;
+    left = clock + 1 - START;
+    previousDeath = clock + 1;
+    inOrder = 1;
+    rewinding = 1;
+    return 1;
+}
+
+// 조립과 보행 사이에 원본을 한 틱 보였다가 다시 가리지 않는다.
+function reverseFall(i, time, k) {
+    const u = uP[i];
+    const death = restoreAt[i];
+    const span = duration(i);
+    if (time >= death) {
+        hidden(i);
+        const age = time - death;
+        if (age < span) {
+            if (startAt[i] == 0) {
+                startAt[i] = clock;
+                if (age + 1 != span || lastPose[i] != 0) timingErrors++;
+            }
+            if (uId[i] == DRAGOON) blueSteps++;
+            else redSteps++;
+        } else if (elapsed != 0 && poolFrame(i,age) > lastPose[i]) timingErrors++;
+        material(i,age);
+        return;
+    }
+    const spent = clock - startAt[i];
+    if (time + 1 != death || recPos[k] == 0 || spent != span) timingErrors++;
+    if (death > previousDeath) inOrder = 0;
+    previousDeath = death;
+    simultaneous++;
+    joinedAt[i] = clock;
+    if (body[i] != 0 || pool[i] != 0) timingErrors++;
+    if (dwread(u + 40) == fallPos[i]) sameSpot++;
+    else faults++;
+    state[i] = ST_LIVE;
+    heldNow--; returns++;
+    if (uId[i] == DRAGOON) rises++;
+}
+
+// 직전 틱에 보낸 자리와 실제로 도착한 원본 위에 한 틱만 그린다.
+function picture(i,base,dir,pos) {
+    var img = 29; var owner = P2;
+    if (uId[i] == DRAGOON) { img = 122; owner = P4; }
+    const sh = make(img+1,base,dir,owner,pos&65535,pos>>16);
+    const x = make(img,base,dir,owner,pos&65535,pos>>16);
+    if (sh == 0 || x == 0) { gaitErrors++; discard(sh); discard(x); return; }
+    if (dwread(x+40) != pos || bread(x+0x21) != dir) gaitErrors++;
+    if (dwread(sh+40) != pos || bread(sh+0x21) != dir) gaitErrors++;
+    else shadeChecks++;
+    shadeCount++; drawn++;
+    discard(sh); discard(x);
+    if (joinedAt[i] == clock) { braceCount++; return; }
+    if (i == FIRST_BLUE && sampleD < 8 && lastDir[i] == 64 && lastBase[i] != baseD) {
+        baseD = lastBase[i];
+        SetDeaths(P8, SetTo, baseD * 1000000 + lastDir[i] / 8 * 10000 + wread(x + 40), 50 + sampleD);
+        sampleD++;
+    }
+    if (i == FIRST_RED && sampleH < 7 && lastDir[i] == 192 && lastBase[i] != baseH) {
+        baseH = lastBase[i];
+        SetDeaths(P8, SetTo, baseH * 1000000 + lastDir[i] / 8 * 10000 + wread(x + 40), 60 + sampleH);
+        sampleH++;
+    }
+    if (uId[i] == DRAGOON) {
+        if (dir != 64 || base < 136 || base > 255 || base % 17 != 0) eastErrors++;
+        posesD++;
+    } else posesH++;
+}
+function walk(i,k,pos) {
+    if (hideState[i] == 3) visible(i);
+    else if (hideState[i] != 0) hidden(i);
+    const u = uP[i];
+    var blue = 0;
+    if (uId[i] == DRAGOON) blue = 1;
+    var dir = recFace[k] / 256;
+    const base = recWalk[k];
+    const at = dwread(u+40);
+    if (joinedAt[i] == clock) {
+        if (blue) picture(i,68,64,at);
+        else picture(i,85,dir,at);
+    } else if (hideState[i] != 0) {
+        if (at != goal[i]) gaitErrors++;
+        picture(i,lastBase[i],lastDir[i],at);
+    }
+    if (blue) {
+        dir = 64;
+        if (homeAt[i] != 0) {
+            if (hideState[i] != 0 || at != pos || bread(u+0x21) != 64 ||
+                base != 0 || dwread(u+12) != sprite[i]) homeErrors++;
+            else homeIdle++;
+        }
+        if (base != 0 && lastBase[i] != 0) {
+            if (lastBase[i] == base+17 || (base == 255 && lastBase[i] == 136)) walkTransitions++;
+            else stepErrors++;
+        }
+        if (base == 136 && lastBase[i] == 153) marchCycles++;
+        if ((at & 65535) > (pos & 65535)) {
+            backDx[i] += (at & 65535) - (pos & 65535);
+            if (moved[i] == 0) {
+                walkedBack++; moved[i] = 1;
+                if (clock <= joinedAt[i] + 2) joinMoves++;
+                else lateJoin++;
+            }
+        } else if (at != pos) wrongSteps++;
+        if (pos == recPos[(START-1)*MAX_UNIT+i] && base == 0 && homeAt[i] == 0) {
+            homeAt[i] = clock;
+            lastHome = clock;
+            if (backDx[i] == (fallPos[i] & 65535) - (pos & 65535)) returnChecks++;
+        }
+    }
+    if (left == 0 || base == 0) {
+        if (hideState[i] != 0) { show(i); switched++; }
+        if (blue && base == 0) idleFrames++;
+    } else {
+        if (hideState[i] == 0) hide(i);
+        if (lastBase[i] != base) {
+            if (blue) changesD++;
+            else changesH++;
+        }
+    }
+    lastBase[i] = base;
+    lastDir[i] = dir;
+}
+
+// 한 시계로 생존자와 사망자를 함께 읽는다. 출발까지 한 틱도 건너뛰지 않는다.
+function stepBack() {
+    left--;
+    cursor--;
+    const time = cursor + 1;
+    if ((left & 7) == 0) dwwrite(SIGHT_CLOCK, 1);
+    var k = cursor * MAX_UNIT;
+    simultaneous = 0;
+    for (var i = 0; i < count; i++) {
+        if (uKeep[i] != 0) {
+            const u = uP[i];
+            if (bread(u + 0x4D) == ORDER_WARP || dwread(u + 12) != sprite[i] ||
+                wread(sprite[i] + 8) != liveId[i]) warps++;
+            if (state[i] == ST_HELD) reverseFall(i, time, k);
+            if (state[i] == ST_LIVE) {
+                const e = uE[i];
+                const pos = recPos[k];
+                if (pos == 0) { faults++; return; }
+                if (elapsed == 0) {
+                    sent++;
+                    if (dwread(u + 40) + 3 == pos) moving++;
+                }
+                if (elapsed == 1 && dwread(u + 40) == goal[i]) firstSteps++;
+                dwwrite_epd(e + 2, recHp[k]);
+                dwwrite_epd(e + 24, recShield[k]);
+                if (uId[i] == DRAGOON) face(e, 64 * 256);
+                else face(e, recFace[k]);
+                walk(i,k,pos);
+                goal[i] = pos;
+                maskwrite_epd(e + 37, MOVE_TURN << 24, 0xFF000000);
+                place(i, pos);
+            }
+        }
+        k++;
+    }
+    if (simultaneous > peak) peak = simultaneous;
+    elapsed++;
+}
+
+function releaseArt() {
+    active = 0;
+    setBoxes(0);
+    for (var i = 0; i < count; i++) {
+        if (uKeep[i] == 0) continue;
+        discard(body[i]); discard(pool[i]);
+        body[i] = 0; pool[i] = 0;
+        if (hideState[i] == 3) visible(i);
+        if (state[i] == ST_HELD) {
+            bwrite(uP[i] + 0x93, bread(uP[i] + 0x93) | 4);
+            bwrite(uP[i] + 0x4D, ORDER_DIE);
+            state[i] = ST_GONE;
+            if (heldNow > 0) heldNow--;
+        }
+    }
+    if (braceCount != returns || tapeErrors != 0 || idleErrors != 0) artErrors++;
+    if (retired != created || drawn != posesD + posesH + returns || drawn != shadeChecks ||
+        dwread(SIZE) != sz1 || dwread(SIZE + 4) != sz2 || dwread(TRAITS) != traits) artErrors++;
+    restoreArt();
+    if (artErrors == 0 && wread(TILE) == tile) restored = 1;
+}
+
+// 마지막 자리에 닿은 다음 틱에 싸울 수 있는 상태로 돌려놓는다
+function finish() {
+    homeTicks = clock - lastHome;
+    releaseArt();
+    for (var i = 0; i < count; i++) {
+        if (state[i] != ST_LIVE || uKeep[i] == 0) continue;
+        const e = uE[i];
+        const k = cursor * MAX_UNIT + i;
+        face(e, recFace[k]);
+        if (uId[i] == DRAGOON && hideState[i] == 0 && homeAt[i] != 0) blueHold++;
+        if (cursor == START - 1 && dwread_epd(e + 10) == recPos[k] && dwread_epd(e + 2) == recHp[k] &&
+            dwread_epd(e + 24) == recShield[k]) homeChecks++;
+        var idle = bread(IDLE_HUMAN + uId[i]);
+        if (bread(PLAYER_KIND + uOwn[i] * 36) == 1) idle = bread(IDLE_COMP + uId[i]);
+        maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+        maskwrite_epd(e + 0x4C / 4, idle << 8, 0xFFFFFF00);
+        // 이동 목표를 지금 자리로 맞춰 두어야 되감기 전의 길을 이어 걷지 않는다
+        const pos = dwread_epd(e + 0x28 / 4);
+        dwwrite_epd(e + 0x10 / 4, pos);
+        dwwrite_epd(e + 0x18 / 4, pos);
+        maskwrite_epd(e + 0x20 / 4, 0, 0xFF);
+        maskwrite_epd(e + 0x94 / 4, uId[i] | (MOVE_WALK << 24), 0xFF00FFFF);
+        // 옮기는 오더가 켜 둔 '끊을 수 없음'까지 꺼야 되감은 뒤의 명령을 받는다
+        maskwrite_epd(e + 0xDC / 4, FLAG_COLLIDE, FLAG_INVINC | FLAG_PASS | FLAG_COLLIDE | FLAG_LOCKED);
+    }
+    SetMemoryX(CARD_NOW, SetTo, 0xFFFF, 0xFFFF);
+    rewinding = 0;
+}
+
+function step() {
+    clock++;
+    if (active != 0 && bread(MOTION) != savedCast) bwrite(MOTION,savedCast);
+    if (rewinding == 0) watch();
+    else if (left == 0) finish();
+    else stepBack();
+}

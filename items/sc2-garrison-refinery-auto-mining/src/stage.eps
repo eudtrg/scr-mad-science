@@ -1,0 +1,290 @@
+import tech as T;
+const work = $L("Work");
+const center = $L("Camera");
+const loc1 = $L("LocGas1");
+const loc2 = $L("LocGas2");
+const shelter = $L("Shelter");
+const ground = 0x58D2B0 + 46 + 13; // P2 Protoss ground weapons
+const march = 334;
+const alarm = 344;
+var north,mid,south,upgrade,attack,impact,alarmGas,secured;
+var northStop,midStop,southStop;
+var second,third,fourth;
+const hud = StringBuffer(512);
+var shown1,shown2,r1,r2,a,b,c,d,e,ticks,errors,seen,last,k1,k2,rem1,rem2,paid,gas,ratio,geys,
+    stopGas,hit,fallen,escape,stopped,stage2,stage0,old1,old2,firstOre,deposited,full1,full2;
+
+function spawn(uid,p,x,y) {
+    setloc(work,x-2,y-2,x+2,y+2);
+    var u = dwread(0x628438);
+    if (!u) { errors+=uid; return 0; }
+    CreateUnit(1,uid,work,p);
+    if (dwread(0x628438) == u) { errors+=uid; return 0; }
+    return u;
+}
+
+function refinery(x) {
+    var r = spawn(110,P1,x,928);
+    if (r) { wwrite(r+0xD0,2500); bwrite(r+0xD3,1); }
+    return r;
+}
+
+function initStage() {
+    T.install();
+    setloc(shelter,730,1004,942,1078);
+    SetResources(P1,SetTo,0,OreAndGas);
+    spawn(109,P1,160,144);
+    spawn(156,P2,288,160);
+    spawn(101,P1,840,816);
+    spawn(101,P1,1192,816);
+
+    r1 = refinery(1024);
+    r2 = refinery(1184);
+    rem1=2500;
+    rem2=2500;
+    spawn(7,P1,792,944);
+    a = spawn(7,P1,936,1060);
+    b = spawn(7,P1,980,1032);
+    c = spawn(7,P1,1032,1060);
+    d = spawn(7,P1,1084,1016);
+    e = spawn(7,P1,1184,1048);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(center);
+    setcurpl(cp);
+}
+
+function travel(u,x,y) {
+    if (!T.alive(u)) { errors++; return; }
+    dwwrite(u+0x5C,0);
+    wwrite(u+0x58,x);
+    wwrite(u+0x5A,y);
+    bwrite(u+0x4E,0);
+    bwrite(u+0x54,0);
+    bwrite(u+0x85,0);
+    bwrite(u+0x4D,6);
+}
+
+function approach(y) {
+    // The viewport ends at 1024 + 320. March past the edge before firing.
+    var u = spawn(66,P2,1384,y);
+    if (!u) return 0;
+    if (wread(u+0x28)<1374) errors++;
+    travel(u,1296,y);
+    return u;
+}
+
+function halt(u) {
+    if (!T.alive(u)) { errors++; return; }
+    dwwrite(u+0x58,dwread(u+0x28));
+    dwwrite(u+0x5C,0);
+    bwrite(u+0x4E,0);
+    bwrite(u+0x54,0);
+    bwrite(u+0x4D,107);
+}
+
+function holding(u,pos) {
+    if (bread(u+0x4D)==107 && dwread(u+0x28)==pos) return 1;
+    return 0;
+}
+
+function retreat(w) {
+    // Keep the order along the exit ramp even if boarding order changes.
+    var x = wread(w+0x28);
+    var lane = 0;
+    if (wread(a+0x28)<x) lane++;
+    if (wread(b+0x28)<x) lane++;
+    if (wread(c+0x28)<x) lane++;
+    if (wread(d+0x28)<x) lane++;
+    if (lane==0) travel(w,752,1024);
+    else if (lane==1) { second=w; travel(w,953,1040); }
+    else if (lane==2) { third=w; travel(w,998,1064); }
+    else { fourth=w; travel(w,1044,1072); }
+}
+
+function raid() {
+    if (ticks==march) {
+        north=approach(880);
+        mid=approach(944);
+        south=approach(1008);
+        if (north && mid && south) {
+            SetDeaths(P8,SetTo,wread(north+0x28),181);
+            SetDeaths(P8,SetTo,wread(mid+0x28),182);
+            SetDeaths(P8,SetTo,wread(south+0x28),183);
+        }
+    }
+    if (ticks==alarm) {
+        alarmGas=dwread(0x57F120);
+        T.evacuate(r2);
+        retreat(a); retreat(b); retreat(c); retreat(d);
+    }
+    if (second && wread(second+0x2A)>=1013) { travel(second,794,1038); second=0; }
+    if (third && wread(third+0x2A)>=1034) { travel(third,836,1052); third=0; }
+    if (fourth && wread(fourth+0x2A)>=1056) { travel(fourth,878,1066); fourth=0; }
+    if (ticks>=alarm && !escape && T.available(e)) {
+        escape=ticks;
+        travel(e,918,1024);
+    }
+    if (!north || !mid || !south) return;
+    if (!attack && wread(north+0x28)<=1314 && wread(mid+0x28)<=1314 && wread(south+0x28)<=1314) {
+        attack=ticks;
+        SetDeaths(P8,SetTo,dwread(r2+8)/256,184);
+        // Only P2 gets the temporary upgrade. All damage comes from projectiles.
+        upgrade=bread(ground);
+        bwrite(ground,62);
+        T.fireAt(north,r2); T.fireAt(mid,r2); T.fireAt(south,r2);
+    }
+    if (!hit && dwread(r2+8)<750*256) {
+        if (!attack || !escape) errors++;
+        hit=1;
+        impact=ticks;
+    }
+    if (hit && ticks==impact+12) SetDeaths(P8,SetTo,dwread(r2+8)/256,185);
+    if (ticks==415 && attack) {
+        bwrite(ground,upgrade);
+        errors++;
+    }
+}
+
+function stepStage() {
+    static var lead = 0;
+    if (lead<8) { lead++; return; }
+    ticks++;
+    if (!T.ready(r1)) { errors++; return; }
+    var w,err = T.arrivals(r1);
+    errors+=err;
+    if (w) { seen++; last=w; }
+    k1 = T.countCrew(loc1);
+    var n = T.inside(a,r1)+T.inside(b,r1)+T.inside(c,r1)+T.inside(d,r1);
+    if (last && seen==4 && n==3 && T.available(last) && bread(last+0x4D)==3) stopped=1;
+    var live = T.ready(r2);
+    if (live) {
+        var v,fault = T.arrivals(r2);
+        errors+=fault;
+        k2 = T.countCrew(loc2);
+        if (ticks>=march) raid();
+    } else {
+        k2=0;
+        if (!fallen) {
+            fallen=ticks;
+            stopGas=dwread(0x57F120);
+            if (attack) bwrite(ground,upgrade);
+            halt(north); halt(mid); halt(south);
+            if (attack) {
+                northStop=dwread(north+0x28);
+                midStop=dwread(mid+0x28);
+                southStop=dwread(south+0x28);
+            }
+        }
+        if (attack && ticks>fallen) {
+            var held=holding(north,northStop)+holding(mid,midStop)+holding(south,southStop);
+            if (held!=3 || bread(ground)!=upgrade) errors++;
+            SetDeaths(P8,SetTo,held,186);
+        }
+        geys=0;
+        if (Bring(AllPlayers,Exactly,1,188,loc2)) geys=1;
+    }
+    if (k1>3 || k2>3) errors++;
+    // Each tank represents one working SCV. Only the refinery pays gas.
+    if (shown1!=k1 || shown2!=k2) {
+        RemoveUnit(15,P1);
+        if (k1>=1) spawn(15,P1,980,1044);
+        if (k1>=2) spawn(15,P1,1024,1044);
+        if (k1>=3) spawn(15,P1,1068,1044);
+        if (k2>=1) spawn(15,P1,1184,1044);
+        shown1=k1;
+        shown2=k2;
+    }
+    if (ticks%12==0) {
+        paid+=T.collect(r1,k1);
+        if (live && ticks<alarm) paid+=T.collect(r2,k2);
+    }
+    rem1=wread(r1+0xD0);
+    if (live) rem2=wread(r2+0xD0);
+    gas=dwread(0x57F120);
+    if (ticks>=alarm && gas!=alarmGas) errors++;
+    if (gas!=paid || gas!=5000-rem1-rem2 || (fallen && gas!=stopGas)) errors++;
+    // Compare six full cycles, then three cycles at each lower crew count.
+    if (ticks==144) { old1=rem1; old2=rem2; }
+    if (ticks==216) {
+        full1=old1-rem1;
+        full2=old2-rem2;
+        if (full1==144 && full2==48 && 2500-rem1>2*(2500-rem2)) ratio=1;
+    }
+    if (ticks==240 || ticks==300) { old1=rem1; old2=rem2; }
+    if (ticks==276 && old1-rem1==48 && old2-rem2==24) stage2=1;
+    if (ticks==336 && old1==rem1 && old2-rem2==24) stage0=1;
+    var ore = dwread(0x57F0F0);
+    if (ore && !firstOre) { firstOre=ore; deposited=ticks; }
+    var quiet=0;
+    if (fallen && gas==stopGas && geys) quiet=ticks-fallen;
+    var selected=0;
+    if (dwread(0x6284B8)==r1) selected=1;
+    if (live && dwread(0x6284B8)==r2) selected=2;
+    SetDeaths(P8,SetTo,selected,194);
+    SetDeaths(P8,SetTo,deposited,195);
+    SetDeaths(P8,SetTo,quiet,196);
+    SetDeaths(P8,SetTo,full1,197);
+    SetDeaths(P8,SetTo,full2,198);
+    SetDeaths(P8,SetTo,5000-rem1-rem2,199);
+
+    SetDeaths(P8,SetTo,ticks,200);
+    SetDeaths(P8,SetTo,errors,201);
+    SetDeaths(P8,SetTo,seen,202);
+    SetDeaths(P8,SetTo,n,203);
+    SetDeaths(P8,SetTo,k1,204);
+    SetDeaths(P8,SetTo,ore,205);
+    SetDeaths(P8,SetTo,gas,206);
+    SetDeaths(P8,SetTo,rem1,207);
+    SetDeaths(P8,SetTo,rem2,208);
+    SetDeaths(P8,SetTo,k2,209);
+    SetDeaths(P8,SetTo,T.inside(e,r2),210);
+    SetDeaths(P8,SetTo,stopped,211);
+    SetDeaths(P8,SetTo,ratio,212);
+    SetDeaths(P8,SetTo,paid,213);
+    SetDeaths(P8,SetTo,T.available(a)+T.available(b)+T.available(c)+T.available(d),214);
+    SetDeaths(P8,SetTo,geys,215);
+    SetDeaths(P8,SetTo,escape,216);
+    SetDeaths(P8,SetTo,fallen,217);
+    SetDeaths(P8,SetTo,hit,218);
+    SetDeaths(P8,SetTo,stopGas,219);
+    SetDeaths(P8,SetTo,T.available(e),220);
+    SetDeaths(P8,SetTo,stage2,221);
+    SetDeaths(P8,SetTo,stage0,222);
+    SetDeaths(P8,SetTo,wread(0x68C14C),223);
+    SetDeaths(P8,SetTo,firstOre,224);
+    SetDeaths(P8,SetTo,bread(0x662098+7),225);
+    SetDeaths(P8,SetTo,wread(r2+0x64),226);
+    var safe=0;
+    if (escape && Bring(P1,Exactly,5,7,shelter)) {
+        if (!secured) secured=ticks;
+        if (fallen) safe=1;
+    }
+    SetDeaths(P8,SetTo,safe,227);
+    if (safe) {
+        SetDeaths(P8,SetTo,dwread(a+0x28),170);
+        SetDeaths(P8,SetTo,dwread(b+0x28),171);
+        SetDeaths(P8,SetTo,dwread(c+0x28),172);
+        SetDeaths(P8,SetTo,dwread(d+0x28),173);
+        SetDeaths(P8,SetTo,dwread(e+0x28),174);
+    }
+    SetDeaths(P8,SetTo,alarmGas,189);
+    SetDeaths(P8,SetTo,attack,190);
+    SetDeaths(P8,SetTo,impact,191);
+    SetDeaths(P8,SetTo,secured,192);
+    SetDeaths(P8,SetTo,bread(ground),193);
+}
+
+function drawHud() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9,"\x03Auto-Refinery   \x07#1  {}/3  {}x  Gas {}   \x04|   \x03#2  {}/3  {}x  Gas {}",k1,k1,rem1,k2,k2,rem2);
+    if (fallen) hud.printAt(10,"\x04#2 offline    \x07Crew evacuated    \x04Gas flow stopped");
+    else if (escape) hud.printAt(10,"\x03Hostiles spotted!  \x04Evacuating crew");
+    else if (ticks<80) hud.printAt(10,"\x04Right-click a refinery to board    \x07Up to 3 SCVs");
+    else if (ticks<198) hud.printAt(10,"\x04Each SCV delivers \x078 gas \x04per cycle");
+    else if (k1==3) hud.printAt(10,"\x07Click a portrait \x04to unload one SCV");
+    else if (k1) hud.printAt(10,"\x07Click Unload All \x04to release the remaining crew");
+    else hud.printAt(10,"\x04#1 idle    \x07#2 still mining");
+    setcurpl(cp);
+}

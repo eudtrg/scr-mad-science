@@ -1,0 +1,593 @@
+// Space Platform 3-mode showcase stage for Carrier <-> Reaver Stop Swap:
+//   [H] Standard Duo    : 1 Carrier (8 Interceptors mid-air firework self-destruct on Stop)
+//                         + 1 Reaver (2x 180-deg Scarab boomerang recovery -> 3rd shot kill!)
+//   [J] Hero Duo        : Gantrithor (8 hero Interceptors self-destruct)
+//                         + Warbringer (hero Scarab boomerang recovery -> kill!)
+//   [K] 24-Drone Finale : 3 Carriers (24 Interceptors simultaneous sky fireworks on 1 Stop!)
+//                         + 3 Reavers (triple Scarab boomerang chorus back into all 3 hangars!)
+//   [L] Reset           : Restarts the current scene cleanly.
+import tech as T;
+
+const WORK      = $L("Location 1");
+const LOC_ARENA = $L("Location 2");
+
+// Camera centered at (1024, 964):
+//   screen_x = world_x - 704  (safe x: 40..600 -> world_x 744..1304)
+//   screen_y = world_y - 772  (safe y: 28..252 -> world_y 800..1024)
+const CAM_X = 1024;
+const CAM_Y = 964;
+
+const MODE_STD    = 1; // [H] Carrier + Reaver
+const MODE_HERO   = 2; // [J] Gantrithor + Warbringer
+const MODE_FINALE = 3; // [K] 3 Carriers (24) + 3 Reavers (3)
+const CMD_RESET   = 4; // [L] Reset current mode
+const CMD_TOGGLE  = 5; // [O] Toggle swap/restore (verification hook)
+
+const FIRST_UNIT = 0x628430;
+const NEXT_UNIT  = 0x628438;
+const ALLIES     = 0x58D634;
+const UPG_LEVEL  = 0x58D2B0;
+const KEYS       = 0x596A18;
+
+const UPG_SCARAB_DMG  = 35;
+const UPG_REAVER_CAP  = 36;
+const UPG_CARRIER_CAP = 43;
+
+const KEY_H = 0x48;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_O = 0x4F;
+
+// --- Scene [H] & [J] coordinates ---
+// Carrier / Gantrithor at screen (136, 92) vs Bunker / Barracks at screen (368, 92) (dist 232px)
+const DUO_CAR_X  = 840;
+const DUO_CAR_Y  = 864;
+const DUO_BLDG_X = 1072;
+const DUO_BLDG_Y = 864;
+
+// Reaver / Warbringer at screen (120, 192) vs Siege Tank at screen (400, 192) (center 280px, edge 248px <= 256px)
+const DUO_RVR_X  = 824;
+const DUO_RVR_Y  = 964;
+const DUO_TANK_X = 1104;
+const DUO_TANK_Y = 964;
+
+// --- Scene [K] 3 Carriers (24 Interceptors) + 3 Reavers coordinates ---
+// 3 Carriers in clean horizontal armada at screen (80/150/220, 84) (70px spacing > 64px width)
+// vs Command Center at screen (384, 60) (max edge dist 240px <= 256px)
+const FIN_CAR_X  = [784, 854, 924];
+const FIN_CAR_Y  = [856, 856, 856];
+const FIN_CC_X   = 1088;
+const FIN_CC_Y   = 832;
+
+// 3 Reavers at screen (112, 164 / 200 / 236) vs 3 Tanks at screen (392, 164 / 200 / 236) (center 280px, edge 248px <= 256px)
+const FIN_RVR_X  = [816, 816, 816];
+const FIN_RVR_Y  = [936, 972, 1008];
+const FIN_TANK_X = [1096, 1096, 1096];
+const FIN_TANK_Y = [936, 972, 1008];
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(5); // 0:[H], 1:[J], 2:[K], 3:[L], 4:[O]
+const hud     = StringBuffer(1024);
+
+// Active actor pools
+const carriers = EUDArray(3);
+const reavers  = EUDArray(3);
+const tanks    = EUDArray(3);
+var carCount   = 0;
+var rvrCount   = 0;
+var tankCount  = 0;
+var targetBldg = 0;
+
+// Stage control
+var tick         = 0;
+var mode         = MODE_STD;
+var ready        = 0;
+var roundNum     = 0;
+var request      = 0;
+var pendingSetup = 0;
+var loadDelay    = 0;
+
+// Per-round telemetry & cumulative verification counters (P8 Deaths 200..227)
+var carrierInHangar      = 0;
+var carrierOutHangar     = 0;
+var carrierPeakOut       = 0;
+var prevCarrierIn        = 0;
+var prevCarrierOut       = 0;
+var carStopArmed         = 0;
+var carrierOrd58Seen     = 0;
+var carrierSelfDestructs = 0;
+
+var reaverInHangar       = 0;
+var reaverOutHangar      = 0;
+var prevReaverIn         = 0;
+var prevReaverOut        = 0;
+var scarabOrd65Seen      = 0;
+var scarabOrd69Seen      = 0;
+var boomerangArmed       = 0;
+var scarabBoomerangs     = 0;
+var tankKills            = 0;
+
+// Cumulative cross-scene proof counters
+var hCarrierBoom   = 0;
+var hScarabReturns = 0;
+var jHeroBoom      = 0;
+var jHeroReturns   = 0;
+var kArmadaBoom    = 0;
+var kTripleReturns = 0;
+
+var btnCarActLo     = 0;
+var btnRvrActLo     = 0;
+var ord7ReqVal      = 0;
+var ord52ReqVal     = 0;
+var intShieldVal    = 0;
+var stockRestoredOk = 0;
+var selectedCount   = 0;
+var errors          = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y, rad) {
+    setBox(WORK, x, y, rad);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y, rad) {
+    var u = spawnRaw(uid, owner, x, y, rad);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Synchronized key bridge via unused P7/P8/P9 alliance bits (values 1..5).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7 && p != 8) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    if ((n & 1) != 0) links |= (1 << 12);
+    if ((n & 2) != 0) links |= (1 << 14);
+    if ((n & 4) != 0) links |= (1 << 16);
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function pollKey(slot, vk, cmd) {
+    if (bread(KEYS + vk) != 0) {
+        if (!keyDown[slot]) sendRequest(cmd);
+        keyDown[slot] = 1;
+    } else {
+        keyDown[slot] = 0;
+    }
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        pollKey(0, KEY_H, MODE_STD);
+        pollKey(1, KEY_J, MODE_HERO);
+        pollKey(2, KEY_K, MODE_FINALE);
+        pollKey(3, KEY_L, CMD_RESET);
+        pollKey(4, KEY_O, CMD_TOGGLE);
+    }
+    var n = (bread(ALLIES + 6) & 1)
+          + ((bread(ALLIES + 7) & 1) * 2)
+          + ((bread(ALLIES + 8) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        bwrite(ALLIES + 8, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 640, 704, 1440, 1184);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    for (var i = 0; i < 3; i++) {
+        carriers[i] = 0;
+        reavers[i]  = 0;
+        tanks[i]    = 0;
+    }
+    carCount   = 0;
+    rvrCount   = 0;
+    tankCount  = 0;
+    targetBldg = 0;
+}
+
+function resetRoundMetrics() {
+    ready                = 0;
+    loadDelay            = 0;
+    carrierInHangar      = 0;
+    carrierOutHangar     = 0;
+    carrierPeakOut       = 0;
+    prevCarrierIn        = 0;
+    prevCarrierOut       = 0;
+    carStopArmed         = 0;
+    carrierOrd58Seen     = 0;
+    carrierSelfDestructs = 0;
+
+    reaverInHangar       = 0;
+    reaverOutHangar      = 0;
+    prevReaverIn         = 0;
+    prevReaverOut        = 0;
+    scarabOrd65Seen      = 0;
+    scarabOrd69Seen      = 0;
+    boomerangArmed       = 0;
+    scarabBoomerangs     = 0;
+    tankKills            = 0;
+}
+
+function beginRound(nextMode) {
+    mode = nextMode;
+    roundNum += 1;
+    clearArena();
+    resetRoundMetrics();
+    T.applySwap();
+    pendingSetup = 3;
+    aimCamera();
+}
+
+function finishSetup() {
+    if (mode == MODE_STD) {
+        carriers[0] = spawnChecked(T.UID_CARRIER, P1, DUO_CAR_X,  DUO_CAR_Y,  8);
+        reavers[0]  = spawnChecked(T.UID_REAVER,  P1, DUO_RVR_X,  DUO_RVR_Y,  8);
+        targetBldg  = spawnChecked(T.UID_BUNKER,  P2, DUO_BLDG_X, DUO_BLDG_Y, 16);
+        tanks[0]    = spawnChecked(T.UID_TANK,    P2, DUO_TANK_X, DUO_TANK_Y, 8);
+        carCount    = 1;
+        rvrCount    = 1;
+        tankCount   = 1;
+    } else if (mode == MODE_HERO) {
+        carriers[0] = spawnChecked(T.UID_GANTRITHOR, P1, DUO_CAR_X,  DUO_CAR_Y,  8);
+        reavers[0]  = spawnChecked(T.UID_WARBRINGER, P1, DUO_RVR_X,  DUO_RVR_Y,  8);
+        targetBldg  = spawnChecked(T.UID_BARRACKS,   P2, DUO_BLDG_X, DUO_BLDG_Y, 16);
+        tanks[0]    = spawnChecked(T.UID_TANK,       P2, DUO_TANK_X, DUO_TANK_Y, 8);
+        carCount    = 1;
+        rvrCount    = 1;
+        tankCount   = 1;
+    } else {
+        for (var i = 0; i < 3; i++) {
+            carriers[i] = spawnChecked(T.UID_CARRIER, P1, FIN_CAR_X[i],  FIN_CAR_Y[i],  8);
+            reavers[i]  = spawnChecked(T.UID_REAVER,  P1, FIN_RVR_X[i],  FIN_RVR_Y[i],  8);
+            tanks[i]    = spawnChecked(T.UID_TANK,    P2, FIN_TANK_X[i], FIN_TANK_Y[i], 8);
+        }
+        targetBldg = spawnChecked(T.UID_CC, P2, FIN_CC_X, FIN_CC_Y, 16);
+        carCount   = 3;
+        rvrCount   = 3;
+        tankCount  = 3;
+    }
+
+    // Hold enemy tanks in place and tune HP so 1 direct Scarab impact destroys them cleanly.
+    for (var t = 0; t < tankCount; t++) {
+        var tk = tanks[t];
+        if (tk != 0) {
+            bwrite(tk + 0x4E, 0);
+            bwrite(tk + 0x4D, T.ORD_HOLD);
+            dwwrite(tk + 0x08, 110 * 256);
+        }
+    }
+
+    // Short initial Reaver fire delay so click-selection settles cleanly before shot 1.
+    if (mode != MODE_FINALE && reavers[0] != 0) {
+        bwrite(reavers[0] + 0x54, 16);
+    } else if (mode == MODE_FINALE) {
+        for (var fi = 0; fi < 3; fi++) {
+            if (reavers[fi] != 0) bwrite(reavers[fi] + 0x54, 28);
+        }
+    }
+
+    loadDelay = 2;
+    aimCamera();
+}
+
+function loadHangars() {
+    setloc(LOC_ARENA, 640, 704, 1440, 1184);
+    if (mode == MODE_STD) {
+        ModifyUnitHangarCount(8, All, T.UID_CARRIER, P1, LOC_ARENA);
+        ModifyUnitHangarCount(5, All, T.UID_REAVER,  P1, LOC_ARENA);
+        prevCarrierIn = 8;
+        prevReaverIn  = 5;
+    } else if (mode == MODE_HERO) {
+        ModifyUnitHangarCount(8, All, T.UID_GANTRITHOR, P1, LOC_ARENA);
+        ModifyUnitHangarCount(5, All, T.UID_WARBRINGER, P1, LOC_ARENA);
+        prevCarrierIn = 8;
+        prevReaverIn  = 5;
+    } else {
+        ModifyUnitHangarCount(8, All, T.UID_CARRIER, P1, LOC_ARENA);
+        ModifyUnitHangarCount(5, All, T.UID_REAVER,  P1, LOC_ARENA);
+        prevCarrierIn = 24;
+        prevReaverIn  = 15;
+    }
+    prevCarrierOut = 0;
+    prevReaverOut  = 0;
+    ready          = 1;
+}
+
+function scanScarabs() {
+    var saw65 = 0;
+    var saw69 = 0;
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == T.UID_SCARAB && bread(u + 0x4C) == 0) {
+            var ord = bread(u + 0x4D);
+            if (ord == T.ORD_SCARAB) {
+                saw65 += 1;
+            } else if (ord == T.ORD_RETURN) {
+                saw69 += 1;
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    if (saw65 > 0) {
+        scarabOrd65Seen += 1;
+    }
+    if (saw69 > 0) {
+        scarabOrd69Seen += 1;
+        if (scarabOrd65Seen > 0) boomerangArmed = 1;
+    }
+}
+
+function refreshMetrics() {
+    btnCarActLo  = T.getCarrierActLo();
+    btnRvrActLo  = T.getReaverActLo();
+    ord7ReqVal   = T.getOrd7Req();
+    ord52ReqVal  = T.getOrd52Req();
+    intShieldVal = T.getIntMaxShield();
+    if (T.isStockRestored() != 0) stockRestoredOk = 1;
+
+    var sCnt = 0;
+    for (var si = 0; si < 12; si++) {
+        if (dwread(0x6284B8 + si * 4) != 0) sCnt += 1;
+    }
+    selectedCount = sCnt;
+
+    if (ready == 0) return;
+
+    // Keep upper target structure alive while Interceptors finish full 8/24-drone launch.
+    if (T.isAlive(targetBldg) != 0) {
+        var bHp = T.getHp(targetBldg);
+        if (bHp < 180) {
+            dwwrite(targetBldg + 0x08, 350 * 256);
+        }
+    }
+
+    // Carrier hangar & Stop self-destruct tracking
+    var cIn  = 0;
+    var cOut = 0;
+    for (var i = 0; i < carCount; i++) {
+        var c = carriers[i];
+        if (T.isAlive(c) != 0) {
+            cIn  += T.getInHangar(c);
+            cOut += T.getOutHangar(c);
+            var cord = T.getOrder(c);
+            if (cord == T.ORD_REAVER_STOP || cord == T.ORD_REAVER_IDLE) {
+                carStopArmed = 1;
+                carrierOrd58Seen += 1;
+            }
+        }
+    }
+    carrierInHangar  = cIn;
+    carrierOutHangar = cOut;
+    if (cOut > carrierPeakOut) carrierPeakOut = cOut;
+
+    if (carStopArmed != 0 && cOut < prevCarrierOut && cIn <= prevCarrierIn) {
+        var dropped = prevCarrierOut - cOut;
+        carrierSelfDestructs += dropped;
+        if (mode == MODE_STD && carrierSelfDestructs > hCarrierBoom) {
+            hCarrierBoom = carrierSelfDestructs;
+        } else if (mode == MODE_HERO && carrierSelfDestructs > jHeroBoom) {
+            jHeroBoom = carrierSelfDestructs;
+        } else if (mode == MODE_FINALE && carrierSelfDestructs > kArmadaBoom) {
+            kArmadaBoom = carrierSelfDestructs;
+        }
+    }
+    prevCarrierIn  = cIn;
+    prevCarrierOut = cOut;
+
+    // In Finale mode, hold the 3 Reavers' launch cooldown & order phase until the 24-Interceptor fireworks
+    // burst completes, so all 3 Reavers fire a synchronized 3-lane parallel Scarab volley on the same tick.
+    if (mode == MODE_FINALE && carrierSelfDestructs < 24) {
+        for (var fr = 0; fr < rvrCount; fr++) {
+            var frv = reavers[fr];
+            if (T.isAlive(frv) != 0) {
+                bwrite(frv + 0x54, 28);
+                bwrite(frv + 0x85, 0);
+            }
+        }
+    }
+
+    // Reaver hangar & Scarab boomerang recovery tracking
+    scanScarabs();
+
+    var rIn  = 0;
+    var rOut = 0;
+    for (var r = 0; r < rvrCount; r++) {
+        var rv = reavers[r];
+        if (T.isAlive(rv) != 0) {
+            rIn  += T.getInHangar(rv);
+            rOut += T.getOutHangar(rv);
+        }
+    }
+    reaverInHangar  = rIn;
+    reaverOutHangar = rOut;
+
+    if (rIn > prevReaverIn && boomerangArmed != 0) {
+        var recovered = rIn - prevReaverIn;
+        scarabBoomerangs += recovered;
+        if (mode == MODE_STD && scarabBoomerangs > hScarabReturns) {
+            hScarabReturns = scarabBoomerangs;
+        } else if (mode == MODE_HERO && scarabBoomerangs > jHeroReturns) {
+            jHeroReturns = scarabBoomerangs;
+        } else if (mode == MODE_FINALE && scarabBoomerangs > kTripleReturns) {
+            kTripleReturns = scarabBoomerangs;
+        }
+    }
+    prevReaverIn  = rIn;
+    prevReaverOut = rOut;
+
+    // Enemy Siege Tank kill counter
+    var aliveT = 0;
+    for (var t = 0; t < tankCount; t++) {
+        if (T.isAlive(tanks[t]) != 0) aliveT += 1;
+    }
+    if (tankCount >= aliveT) tankKills = tankCount - aliveT;
+    else                     tankKills = 0;
+}
+
+function initStage() {
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // Enable Carrier Capacity (8 Interceptors), Reaver Capacity (10 Scarabs), Scarab Damage
+    bwrite(UPG_LEVEL + UPG_CARRIER_CAP, 1);
+    bwrite(UPG_LEVEL + UPG_REAVER_CAP,  1);
+    bwrite(UPG_LEVEL + UPG_SCARAB_DMG,  1);
+
+    // Off-screen invincible keep-alive + supply anchors (P1 Depots & P2 Pylon)
+    spawnRaw(T.UID_DEPOT, P1, 128, 160, 16);
+    spawnRaw(T.UID_DEPOT, P1, 224, 160, 16);
+    spawnRaw(T.UID_DEPOT, P1, 320, 160, 16);
+    spawnRaw(T.UID_DEPOT, P1, 416, 160, 16);
+    spawnRaw(T.UID_DEPOT, P1, 512, 160, 16);
+    setloc(WORK, 64, 96, 576, 224);
+    SetInvincibility(Enable, "(any unit)", P1, WORK);
+
+    spawnRaw(T.UID_PYLON, P2, 640, 160, 16);
+    setBox(WORK, 640, 160, 64);
+    SetInvincibility(Enable, T.UID_PYLON, P2, WORK);
+
+    // Off-stage Map Revealers above the camera viewport
+    for (var vp = 0; vp < 2; vp++) {
+        setBox(WORK,  800, 720, 16); CreateUnit(1, T.UID_REVEALER, WORK, vp);
+        setBox(WORK, 1024, 720, 16); CreateUnit(1, T.UID_REVEALER, WORK, vp);
+        setBox(WORK, 1248, 720, 16); CreateUnit(1, T.UID_REVEALER, WORK, vp);
+    }
+
+    T.applySwap();
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 4) {
+        beginRound(MODE_STD);
+        return;
+    }
+
+    if (request != 0) {
+        var cmd = request;
+        request = 0;
+        if (cmd == MODE_STD) {
+            beginRound(MODE_STD);
+            return;
+        } else if (cmd == MODE_HERO) {
+            beginRound(MODE_HERO);
+            return;
+        } else if (cmd == MODE_FINALE) {
+            beginRound(MODE_FINALE);
+            return;
+        } else if (cmd == CMD_RESET) {
+            beginRound(mode);
+            return;
+        } else if (cmd == CMD_TOGGLE) {
+            if (T.isSwapActive() != 0) T.restoreSwap();
+            else                       T.applySwap();
+        }
+    }
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) {
+            finishSetup();
+        }
+        return;
+    }
+
+    if (loadDelay > 0) {
+        loadDelay -= 1;
+        if (loadDelay == 0) {
+            loadHangars();
+        }
+        return;
+    }
+
+    refreshMetrics();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, mode,                 201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, selectedCount,        203);
+    SetDeaths(P8, SetTo, T.isSwapActive(),     204);
+    SetDeaths(P8, SetTo, carrierInHangar,      205);
+    SetDeaths(P8, SetTo, carrierOutHangar,     206);
+    SetDeaths(P8, SetTo, carrierPeakOut,       207);
+    SetDeaths(P8, SetTo, reaverOutHangar,      208);
+    SetDeaths(P8, SetTo, reaverInHangar,       209);
+    SetDeaths(P8, SetTo, carrierSelfDestructs, 210);
+    SetDeaths(P8, SetTo, scarabBoomerangs,     211);
+    SetDeaths(P8, SetTo, scarabOrd69Seen,      212);
+    SetDeaths(P8, SetTo, carrierOrd58Seen,     213);
+    SetDeaths(P8, SetTo, tankKills,            214);
+    SetDeaths(P8, SetTo, hCarrierBoom,         215);
+    SetDeaths(P8, SetTo, hScarabReturns,       216);
+    SetDeaths(P8, SetTo, jHeroBoom,            217);
+    SetDeaths(P8, SetTo, jHeroReturns,         218);
+    SetDeaths(P8, SetTo, kArmadaBoom,          219);
+    SetDeaths(P8, SetTo, kTripleReturns,       220);
+    SetDeaths(P8, SetTo, btnCarActLo,          221);
+    SetDeaths(P8, SetTo, btnRvrActLo,          222);
+    SetDeaths(P8, SetTo, ord7ReqVal,           223);
+    SetDeaths(P8, SetTo, ord52ReqVal,          224);
+    SetDeaths(P8, SetTo, intShieldVal,         225);
+    SetDeaths(P8, SetTo, stockRestoredOk,      226);
+    SetDeaths(P8, SetTo, errors,               227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 4) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode == MODE_STD) {
+        hud.printfAt(9, "\x03Stop Swap: \x07Carrier Fireworks {}/8\x04 | \x07Scarab Boomerang x{}\x04 (Bay: {})",
+            carrierSelfDestructs, scarabBoomerangs, reaverInHangar);
+        hud.printAt(10, "\x07[H] Standard Duo   \x04[J] Gantrithor & Warbringer   \x04[K] 24-Drone Finale   \x04[L] Reset");
+    } else if (mode == MODE_HERO) {
+        hud.printfAt(9, "\x03Hero Stop Swap: \x07Gantrithor {}/8\x04 | \x07Warbringer Boomerang x{}\x04 (Bay: {})",
+            carrierSelfDestructs, scarabBoomerangs, reaverInHangar);
+        hud.printAt(10, "\x04[H] Standard Duo   \x07[J] Gantrithor & Warbringer   \x04[K] 24-Drone Finale   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Armada Finale: \x0724-Interceptor Burst {}/24\x04 | \x07Triple Scarab Recall {}/3",
+            carrierSelfDestructs, scarabBoomerangs);
+        hud.printAt(10, "\x04[H] Standard Duo   \x04[J] Gantrithor & Warbringer   \x07[K] 24-Drone Finale   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

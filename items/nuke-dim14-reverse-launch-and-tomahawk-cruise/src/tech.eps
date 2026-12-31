@@ -1,0 +1,177 @@
+// Nuclear Missile dimension-box & flight-speed steering library.
+//
+// The nuclear attack order reads Nuclear Missile's unit dimension box (unit 14,
+// 0x661838: left, top, right, bottom) at two exact transitions:
+//   1) Launch (state 0): orders the warhead to fly from (siloX, siloY) to (siloX, dim14.top).
+//      Setting dim14.top > siloY sends the warhead plunging straight downward out of the silo
+//      into the ground; holding movement for that single state-0 frame and restoring stock
+//      (7, 14) on state 1 lets it smoothly plunge downward without boundary clamping.
+//   2) Descent spawn (state 4 -> 5): places the warhead at
+//      (max(targetX, dim14.left), max(targetY - 320, dim14.top)) and moves it straight to
+//      (targetX, targetY). Restoring stock (7, 14) on the next frame (state 5, before
+//      movement clamping runs) lets the missile cruise freely across the entire map along
+//      horizontal, diagonal, or anti-gravity upward trajectories.
+
+const UID_NUKE       = 14;
+const DIM14_LEFT     = 0x661838; // units.dat[38][14] + 0 (i16, stock 7)
+const DIM14_TOP      = 0x66183A; // units.dat[38][14] + 2 (i16, stock 14)
+const DIM14_RIGHT    = 0x66183C; // units.dat[38][14] + 4 (i16, stock 7)
+const DIM14_BOTTOM   = 0x66183E; // units.dat[38][14] + 6 (i16, stock 14)
+const NUKE_TOP_SPEED = 0x6CA0AC; // flingy.dat[1][109] (u32, stock 8533)
+const NUKE_ACCEL     = 0x6C9D52; // flingy.dat[2][109] (u16, stock 33)
+
+const STOCK_LEFT   = 7;
+const STOCK_TOP    = 14;
+const STOCK_RIGHT  = 7;
+const STOCK_BOTTOM = 14;
+const STOCK_SPEED  = 8533;
+const STOCK_ACCEL  = 33;
+
+const FLAG_NO_BREAK      = 0x00002000;
+const MASK_CLR_NO_BREAK  = 0xFFFFDFFF;
+
+var savedInit   = 0;
+var savedLeft   = STOCK_LEFT;
+var savedTop    = STOCK_TOP;
+var savedRight  = STOCK_RIGHT;
+var savedBottom = STOCK_BOTTOM;
+var savedSpeed  = STOCK_SPEED;
+var savedAccel  = STOCK_ACCEL;
+
+function saveStock() {
+    if (savedInit != 0) return;
+    savedLeft   = wread(DIM14_LEFT);
+    savedTop    = wread(DIM14_TOP);
+    savedRight  = wread(DIM14_RIGHT);
+    savedBottom = wread(DIM14_BOTTOM);
+    savedSpeed  = dwread(NUKE_TOP_SPEED);
+    savedAccel  = wread(NUKE_ACCEL);
+    savedInit   = 1;
+}
+
+function setDim14(leftVal, topVal) {
+    saveStock();
+    wwrite(DIM14_LEFT,   leftVal);
+    wwrite(DIM14_TOP,    topVal);
+    wwrite(DIM14_RIGHT,  savedRight);
+    wwrite(DIM14_BOTTOM, savedBottom);
+}
+
+function restoreDim14() {
+    saveStock();
+    wwrite(DIM14_LEFT,   savedLeft);
+    wwrite(DIM14_TOP,    savedTop);
+    wwrite(DIM14_RIGHT,  savedRight);
+    wwrite(DIM14_BOTTOM, savedBottom);
+}
+
+function setCruiseSpeed(spd) {
+    saveStock();
+    dwwrite(NUKE_TOP_SPEED, spd);
+}
+
+function setFlightProfile(spd, accel) {
+    saveStock();
+    dwwrite(NUKE_TOP_SPEED, spd);
+    wwrite(NUKE_ACCEL, accel);
+}
+
+function restoreSpeed() {
+    saveStock();
+    dwwrite(NUKE_TOP_SPEED, savedSpeed);
+    wwrite(NUKE_ACCEL, savedAccel);
+}
+
+function restoreAll() {
+    restoreDim14();
+    restoreSpeed();
+}
+
+function getDim14Left() {
+    return wread(DIM14_LEFT);
+}
+
+function getDim14Top() {
+    return wread(DIM14_TOP);
+}
+
+function getCruiseSpeed() {
+    return dwread(NUKE_TOP_SPEED);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Arm 1-frame downward reverse launch on state 0: pause movement clamp for this tick so
+// state 0 sets moveTargetY = launchTop from the exact silo position without teleporting.
+function armReverseLaunch(u, launchTop) {
+    setDim14(savedLeft, launchTop);
+    if (isAlive(u) == 0) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_NO_BREAK);
+    return 1;
+}
+
+// Release downward reverse launch on state 1: restore stock dim14 (7, 14) & resume movement.
+function releaseReverseLaunch(u) {
+    restoreDim14();
+    if (isAlive(u) == 0) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & MASK_CLR_NO_BREAK);
+    bwrite(u + 0x97, 0);
+    return 1;
+}
+
+// Restore stock dim14 (7, 14) on state 5, sync cruise speed, and unclamp moveTarget (+0x10/+0x12)
+// back to the warhead's authentic orderTarget (+0x58/+0x5A) so it cruises freely west/north/diagonally.
+function releaseCruiseTarget(u) {
+    restoreDim14();
+    if (isAlive(u) == 0) return 0;
+    dwwrite(u + 0x34, dwread(NUKE_TOP_SPEED));
+    wwrite(u + 0x48, wread(NUKE_ACCEL));
+    var tx = wread(u + 0x58);
+    var ty = wread(u + 0x5A);
+    wwrite(u + 0x10, tx);
+    wwrite(u + 0x12, ty);
+    dwwrite(u + 0x14, 0);
+    wwrite(u + 0x18, tx);
+    wwrite(u + 0x1A, ty);
+    wwrite(u + 0x1C, tx);
+    wwrite(u + 0x1E, ty);
+    bwrite(u + 0x20, (bread(u + 0x20) & 0xDB) | 0x01);
+    bwrite(u + 0x97, 0);
+    return 1;
+}
+
+function getOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function getOrderState(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x4E);
+}
+
+function getX(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+function getHeading(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x21);
+}
+
+function isHidden(u) {
+    if (isAlive(u) == 0) return 0;
+    return ((dwread(u + 0xDC) & 0x20) != 0) ? 1 : 0;
+}

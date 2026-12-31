@@ -1,0 +1,369 @@
+// "The statue moves when you look away": one stage, two mirrored panels in dim fog.
+//
+// Each panel has a red Ultralisk (the statue), a Marine that sees two tiles, and an Observer that
+// sweeps the sand like a flashlight. Both statues follow one rule: stand still while the eye says
+// VISIBLE, walk toward the Marine while it says FOG. The panels differ in one thing only:
+//   left  : the eye starts at the travel stage, never gets to look, and always says FOG
+//   right : the eye starts at the look stage and tells the truth every frame
+//
+//   [K] Drop a scan on both statues   [L] Restart
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_FROM = $L("Location 2");
+const LOC_TO   = $L("Location 3");
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const PLAYER_T   = 0x57EEE8;
+const SIGHT      = 0x663238;   // sight range, 1 byte per type (1 lights two tiles around the unit)
+const EDITOR_USE = 0x661518;   // 2 bytes per type; bit 1 lets a trigger create the type
+const FOG_CLOCK  = 0x51CE98;   // frames until the engine rebuilds all sight; normally runs from 100
+
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const UID_MARINE   = 0;
+const UID_SCAN     = 33;
+const UID_ULTRA    = 39;
+const UID_OBSERVER = 84;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+const ORD_NOTHING = 23;
+
+const CAM_X  = 1040;
+const CAM_Y  = 303;
+const MIRROR = 2080;           // right x = MIRROR - left x
+
+// Left-panel coordinates; the right panel mirrors them.
+const STATUE_X = 796;
+const STATUE_Y = 180;
+const MARINE_X = 976;
+const MARINE_Y = 324;
+
+const FOG_REFRESH = 12;        // sight is rebuilt this often, so the dark closes in soon after the light leaves
+const T_GO        = 10;        // statues get their walking order
+const T_SCAN      = 186;
+const SCAN_LIFE   = 48;
+const STEADY      = 6;         // the test log counts a stop or a dark spell once it has lasted this long
+const T_DONE      = 350;
+
+// Observer patrol: tick, x, y. The light always leaves toward the outer edge while the statue walks
+// toward the middle, so the two never meet again before the light comes back.
+const WAY_COUNT = 5;
+const WAY_T = [ 38,  78, 134, 204, 284];
+const WAY_X = [624, 888, 664, 664, 904];
+const WAY_Y = [248, 248, 104, 172, 264];
+const LIGHT_X = 840;
+const LIGHT_Y = 232;
+
+const hud = StringBuffer(1024);
+
+var tick, sTick, camLeft, errors, restarts, prevK, prevL, askScan;
+var eyeL, eyeR, eyeW;          // eyeW only counts for the test log; it never steers a statue
+var statL, statR, marL, marR, obsL, obsR;
+var seenL, seenR, wasR, litL;
+var stops, darks, seenRun, fogRun, stopY1, stopY2, stopY3;
+var lastLX, lastLY, lastRX, lastRY;
+var walkLitL, walkSeenR, walkFogR;
+var killTick, scanTick, scanEnd, scanLag, scanMove, scanNear, scans, releasedOk, done, wrongL;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function absDiff(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function getX(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+// ---------------------------------------------------------------------------
+// Statue: two states, chosen only by the answer of its eye.
+// ---------------------------------------------------------------------------
+function standStill(u) {
+    dwwrite(u + 0x10, dwread(u + 0x28));     // walk target = where it stands
+    dwwrite(u + 0x5C, 0);
+    if (bread(u + 0x4D) != ORD_NOTHING) {
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, ORD_NOTHING);
+    }
+}
+
+function walkTo(u, x, y) {
+    boxLoc(LOC_FROM, wread(u + 0x28), wread(u + 0x2A), 8);
+    boxLoc(LOC_TO, x, y, 8);
+    Order(UID_ULTRA, P2, LOC_FROM, Attack, LOC_TO);
+}
+
+function steer(u, seen, x, y) {
+    if (T.isAlive(u) == 0) return;
+    bwrite(u + 0x116, 2);                    // slow timer: heavy half-speed steps
+    if (sTick < T_GO) { standStill(u); return; }
+    if (seen == T.VISIBLE) { standStill(u); return; }
+    if (bread(u + 0x4D) == ORD_NOTHING) walkTo(u, x, y);
+}
+
+// ---------------------------------------------------------------------------
+// Light
+// ---------------------------------------------------------------------------
+function flyTo(u, x, y) {
+    if (T.isAlive(u) == 0) return;
+    boxLoc(LOC_FROM, wread(u + 0x28), wread(u + 0x2A), 8);
+    boxLoc(LOC_TO, x, y, 4);
+    Order(UID_OBSERVER, P1, LOC_FROM, Move, LOC_TO);
+}
+
+function spawnLight(x, y) {
+    var u = spawnU(UID_OBSERVER, P1, x, y);
+    if (u != 0) {
+        dwwrite(u + 0x34, 2048);
+        wwrite(u + 0x48, 320);
+    }
+    return u;
+}
+
+function patrol() {
+    for (var i = 0; i < WAY_COUNT; i++) {
+        if (sTick != WAY_T[i]) continue;
+        flyTo(obsL, WAY_X[i], WAY_Y[i]);
+        flyTo(obsR, MIRROR - WAY_X[i], WAY_Y[i]);
+    }
+}
+
+function nearTo(u, x, y) {
+    if (T.isAlive(u) == 0) return 9999;
+    var dx = absDiff(getX(u), x);
+    var dy = absDiff(getY(u), y);
+    if (dy > dx) return dy;
+    return dx;
+}
+
+function dropScan() {
+    RemoveUnit(UID_SCAN, P1);
+    if (T.isAlive(statL)) spawnU(UID_SCAN, P1, getX(statL), getY(statL));
+    if (T.isAlive(statR)) {
+        var x = getX(statR);
+        var y = getY(statR);
+        // Distance to the nearest friendly unit: far outside its sight, so only the scan can show the statue.
+        scanNear = nearTo(obsR, x, y);
+        var m = nearTo(marR, x, y);
+        if (m < scanNear) scanNear = m;
+        spawnU(UID_SCAN, P1, x, y);
+    }
+    scans += 1;
+    scanTick = sTick;
+    scanEnd = sTick + SCAN_LIFE;
+    scanLag = 0;
+    scanMove = 0;
+}
+
+// ---------------------------------------------------------------------------
+function startStage() {
+    RemoveUnit(UID_ULTRA, P2);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_OBSERVER, P1);
+    RemoveUnit(UID_SCAN, P1);
+    T.release(eyeL);
+    T.release(eyeR);
+    T.release(eyeW);
+    if (T.isReleased(eyeL) && T.isReleased(eyeR) && T.isReleased(eyeW)) releasedOk += 1;
+
+    sTick = 0; seenL = 0; seenR = 0; wasR = 0; litL = 0;
+    stops = 0; darks = 0; seenRun = 0; fogRun = 0; stopY1 = 0; stopY2 = 0; stopY3 = 0;
+    walkLitL = 0; walkSeenR = 0; walkFogR = 0; killTick = 0;
+    scanTick = 0; scanEnd = 0; scanLag = 0; scanMove = 0; scanNear = 0; scans = 0; done = 0; wrongL = 0;
+
+    obsL  = spawnLight(LIGHT_X, LIGHT_Y);
+    obsR  = spawnLight(MIRROR - LIGHT_X, LIGHT_Y);
+    marL  = spawnU(UID_MARINE, P1, MARINE_X, MARINE_Y);
+    marR  = spawnU(UID_MARINE, P1, MIRROR - MARINE_X, MARINE_Y);
+    statL = spawnU(UID_ULTRA, P2, STATUE_X, STATUE_Y);
+    statR = spawnU(UID_ULTRA, P2, MIRROR - STATUE_X, STATUE_Y);
+    lastLX = getX(statL); lastLY = getY(statL);
+    lastRX = getX(statR); lastRY = getY(statR);
+    dwwrite(FOG_CLOCK, 1);
+    camLeft = 4;
+    aimCamera();
+}
+
+function initStage() {
+    bwrite(PLAYER_T + 36, 2);
+    bwrite(SIGHT + UID_REVEALER, 1);
+    bwrite(SIGHT + UID_MARINE, 1);
+    bwrite(SIGHT + UID_OBSERVER, 3);
+    bwrite(SIGHT + UID_SCAN, 2);
+    wwrite(EDITOR_USE + UID_SCAN * 2, wread(EDITOR_USE + UID_SCAN * 2) | 2);
+
+    eyeL = spawnU(UID_REVEALER, P1,  80, 1900);
+    eyeR = spawnU(UID_REVEALER, P1, 144, 1900);
+    eyeW = spawnU(UID_REVEALER, P1, 208, 1900);
+    spawnU(UID_DEPOT, P1, 256, 1700);
+    spawnU(UID_DEPOT, P2, 448, 1700);
+    startStage();
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var k = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (k != 0 && prevK == 0) askScan = 1;
+    else if (l != 0 && prevL == 0) { restarts += 1; startStage(); }
+    prevK = k; prevL = l;
+}
+
+// The Marines only watch. The left one is there to be reached.
+function calm(u) {
+    if (T.isAlive(u) == 0) return;
+    if (bread(u + 0x4D) == ORD_NOTHING) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+function measure() {
+    var lx = getX(statL);
+    var ly = getY(statL);
+    var rx = getX(statR);
+    var ry = getY(statR);
+    var dl = absDiff(lx, lastLX) + absDiff(ly, lastLY);
+    var dr = absDiff(rx, lastRX) + absDiff(ry, lastRY);
+    lastLX = lx; lastLY = ly; lastRX = rx; lastRY = ry;
+
+    if (litL == T.VISIBLE) walkLitL += dl;
+    if (seenL == T.VISIBLE) wrongL += 1;
+    // The first VISIBLE frame still contains the step taken in the dark just before it.
+    if (seenR == T.VISIBLE && wasR == T.VISIBLE) walkSeenR += dr;
+    else walkFogR += dr;
+
+    if (sTick > 2) {
+        if (seenR == T.VISIBLE) { seenRun += 1; fogRun = 0; }
+        else                    { fogRun += 1; seenRun = 0; }
+        if (fogRun == STEADY) darks += 1;
+        if (seenRun == STEADY && darks != 0) {
+            stops += 1;
+            if (stops == 1) stopY1 = ry;
+            if (stops == 2) stopY2 = ry;
+            if (stops == 3) stopY3 = ry;
+        }
+        if (scanTick != 0 && scanLag == 0 && seenRun == 1) scanLag = sTick - scanTick;
+    }
+    if (scanTick != 0 && sTick > scanTick + 1 && sTick < scanEnd) scanMove += dr;
+    wasR = seenR;
+    if (killTick == 0 && T.isAlive(marL) == 0) killTick = sTick;
+    if (sTick == T_DONE) done = 1;
+}
+
+function stepStage() {
+    tick += 1;
+    readKeys();
+    sTick += 1;
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick % FOG_REFRESH == 0) dwwrite(FOG_CLOCK, 1);
+
+    // 1) answers to the questions asked one frame ago
+    if (sTick > 1) {
+        seenL = T.read(eyeL);
+        seenR = T.read(eyeR);
+        litL  = T.read(eyeW);
+    }
+    measure();
+
+    // 2) statues obey their eyes, nothing else
+    steer(statL, seenL, MARINE_X, MARINE_Y);
+    steer(statR, seenR, MIRROR - MARINE_X, MARINE_Y);
+    calm(marL);
+    calm(marR);
+
+    // 3) the light
+    patrol();
+    if (sTick == T_SCAN || askScan != 0) { askScan = 0; dropScan(); }
+    if (scanEnd != 0) {
+        if (sTick == scanEnd) RemoveUnit(UID_SCAN, P1);
+        if (sTick == scanEnd + 3) dwwrite(FOG_CLOCK, 1);     // the scan needs a moment to go away
+    }
+
+    // 4) next question: is the ground under the statue visible to player 1 right now?
+    if (T.isAlive(statL)) {
+        T.lookWithoutKey(eyeL, getX(statL), getY(statL));
+        T.look(eyeW, getX(statL), getY(statL));
+    }
+    if (T.isAlive(statR)) T.look(eyeR, getX(statR), getY(statR));
+}
+
+function observe() {
+    var gap = absDiff(getX(statR), getX(marR));
+    var gapY = absDiff(getY(statR), getY(marR));
+    if (gapY > gap) gap = gapY;
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, sTick,              201);
+    SetDeaths(P8, SetTo, seenR,              202);
+    SetDeaths(P8, SetTo, litL,               203);
+    SetDeaths(P8, SetTo, wrongL,             204);
+    SetDeaths(P8, SetTo, stops,              205);
+    SetDeaths(P8, SetTo, darks,              206);
+    SetDeaths(P8, SetTo, walkLitL,           207);
+    SetDeaths(P8, SetTo, walkSeenR,          208);
+    SetDeaths(P8, SetTo, walkFogR,           209);
+    SetDeaths(P8, SetTo, killTick,           210);
+    SetDeaths(P8, SetTo, T.isAlive(marR),    211);
+    SetDeaths(P8, SetTo, scanTick,           212);
+    SetDeaths(P8, SetTo, scanLag,            213);
+    SetDeaths(P8, SetTo, scanMove,           214);
+    SetDeaths(P8, SetTo, scanNear,           215);
+    SetDeaths(P8, SetTo, stopY1,             216);
+    SetDeaths(P8, SetTo, stopY2,             217);
+    SetDeaths(P8, SetTo, stopY3,             218);
+    SetDeaths(P8, SetTo, gap,                219);
+    SetDeaths(P8, SetTo, getX(statL),        220);
+    SetDeaths(P8, SetTo, getX(statR),        221);
+    SetDeaths(P8, SetTo, getY(statR),        222);
+    SetDeaths(P8, SetTo, restarts,           223);
+    SetDeaths(P8, SetTo, releasedOk,         224);
+    SetDeaths(P8, SetTo, done,               225);
+    SetDeaths(P8, SetTo, scans,              226);
+    SetDeaths(P8, SetTo, errors,             227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (seenR == T.VISIBLE)
+        hud.printAt(9, "\x03Unseen Statue \x04| Left: Stage-0 Reset (Always FOG) | \x07Right: VISIBLE (Frozen)");
+    else
+        hud.printAt(9, "\x03Unseen Statue \x04| Left: Stage-0 Reset (Always FOG) | \x07Right: FOG (Walking)");
+    if (scanEnd != 0 && sTick < scanEnd) hud.printAt(10, "\x07[K] Scan   \x04[L] Restart");
+    else                                 hud.printAt(10, "\x04[K] Scan   \x04[L] Restart");
+    setcurpl(cp);
+}

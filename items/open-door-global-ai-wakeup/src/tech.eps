@@ -1,0 +1,109 @@
+// Pure read-only observer for vanilla Installation Door global AI wakeup.
+//
+// Zero bytes of game rules, AI state, or unit memory are modified.
+// All mechanics run purely under stock engine behavior and standard triggers:
+//   1) An isolated off-screen computer unit attempts to reach the hero across an
+//      impassable chasm and stamps the unreachable target flag on the hero.
+//   2) Ground units owned by a computer player skip unreachable targets outside
+//      weapon range, while air units bypass the filter and attack normally.
+//   3) Opening an Installation Door via standard Set Doodad State (Disable)
+//      arms the global unreachable-flag reset, waking every ground unit on the
+//      next periodic path-reset tick.
+
+const UID_MARINE      = 0;
+const UID_ZERGLING    = 37;
+const UID_ULTRALISK   = 39;
+const UID_MUTALISK    = 43;
+const UID_ZEALOT      = 65;
+const UID_FENIX       = 77;
+const UID_OBSERVER    = 84;
+const UID_REVEALER    = 101;
+const UID_DEPOT       = 109;
+const UID_BEACON      = 195;
+const UID_DOOR        = 205;
+
+const ORDER_ATTACK_UNIT = 10;
+const ORDER_ATTACK_TILE = 12;
+const ORDER_ATTACK_MOVE = 14;
+
+const FLAG_UNREACHABLE  = 0x80;
+const FLAG_DOODAD_OPEN  = 0x400;
+
+const CUNIT_BASE        = 0x59CCA8;
+const CUNIT_STRIDE      = 336;
+const CUNIT_SLOTS       = 1700;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isUnitSlotPresent(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getOrderRaw(u) {
+    return bread(u + 0x4D);
+}
+
+function getOrderTargetRaw(u) {
+    return dwread(u + 0x5C);
+}
+
+function getAutoTargetRaw(u) {
+    return dwread(u + 0x7C);
+}
+
+function getStatusFlagsRaw(u) {
+    return dwread(u + 0xDC);
+}
+
+function hasUnreachableFlag(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_UNREACHABLE) != 0) return 1;
+    return 0;
+}
+
+function isDoorOpened(u) {
+    if (!isUnitSlotPresent(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_DOODAD_OPEN) != 0) return 1;
+    return 0;
+}
+
+function getHpShield(u) {
+    if (!isAliveUnit(u)) return 0;
+    var hp = (dwread(u + 0x08) + 255) / 256;
+    var sh = (dwread(u + 0x60) + 255) / 256;
+    return hp + sh;
+}
+
+function getX(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function isAttackOrder(ord) {
+    if (ord == ORDER_ATTACK_UNIT || ord == ORDER_ATTACK_TILE || ord == ORDER_ATTACK_MOVE) return 1;
+    return 0;
+}
+
+function findUnitByType(uid) {
+    var ptr = CUNIT_BASE;
+    for (var i = 0; i < CUNIT_SLOTS; i++) {
+        if (dwread(ptr + 0x0C) != 0 && wread(ptr + 0x64) == uid) {
+            return ptr;
+        }
+        ptr += CUNIT_STRIDE;
+    }
+    return 0;
+}

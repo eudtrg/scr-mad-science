@@ -1,0 +1,684 @@
+// Two-scene showcase on dark Installation metal floor (P1 Blue vs P2 Red):
+//   Scene 1 ([J] Split Contrast):
+//     - Left  (Stock) : 2 Blue Stock Archons blast Red Zealots/Marines with tiny 1-layer spark dots.
+//     - Right (Beta)  : 2 Blue Dark Archons cast Maelstrom & lethal Feedback into a packed Red squad,
+//                       erupting the restored 1997 5-layer electric lightning cage around the army.
+//   Scene 2 ([K] Triple Storm):
+//     - Center Arena  : 3 Blue Dark Archons unleash synchronized Maelstrom & lethal Feedback barrages
+//                       across 3 Red squads simultaneously, filling the dark floor with a triple storm.
+//   Stock Reset ([L]) : Restores original Maelstrom & Feedback sprites and rebuilds Scene 1 cleanly.
+import tech as T;
+
+const WORK = $L("Location 1");
+
+// Camera framing: screen_x = world_x - 704, screen_y = world_y - 816.
+// Safe arena (above 2-line HUD, below top bar): screen_y in [28..253] -> world_y in [844..1069].
+const CAM_X = 1024;
+const CAM_Y = 1008;
+
+// Unit IDs
+const UID_MARINE      = 0;
+const UID_MEDIC       = 34;
+const UID_DARK_ARCHON = 63;
+const UID_ZEALOT      = 65;
+const UID_HT          = 67;
+const UID_ARCHON      = 68;
+const UID_REVEALER    = 101;
+const UID_TBEACON     = 195;
+const UID_PBEACON     = 196;
+
+// Orders & flags
+const ORD_NOTHING = 23;
+const ORD_HOLD    = 107;
+const INVINCIBLE  = 0x04000000;
+
+// Logical memory addresses
+const NEXT_UNIT     = 0x628438;
+const SEL_P1        = 0x6284E8;
+const ALLIES        = 0x58D634;
+const KEYS          = 0x596A18;
+const PLAYER_TYPE   = 0x57EEE8;
+const TECH_BW_AVAIL = 0x58F050; // 12 x 20B (techs 24..43)
+const TECH_BW_DONE  = 0x58F140; // 12 x 20B (techs 24..43)
+
+const TECH_FEEDBACK_IDX  = 5; // Tech 29 - 24
+const TECH_MAELSTROM_IDX = 7; // Tech 31 - 24
+
+const FULL_DA_ENERGY = 200 * 256;
+const HT_ENERGY      = 150 * 256;
+
+// Scenes
+const SCENE_BOOT   = 0;
+const SCENE_SPLIT  = 1;
+const SCENE_FINALE = 2;
+const SCENE_STOCK  = 3;
+
+// Scene 1: Left Stock Archons (screen (108,116) & (108,164))
+const L_ARCHON_CNT = 2;
+const L_ARCHON_X   = [812, 812];
+const L_ARCHON_Y   = [932, 980];
+
+// Scene 1: Left Front auto-respawning Red Zealots (screen (174,116) & (174,164), dx=66px in Archon range)
+const L_FRONT_CNT = 2;
+const L_FRONT_X   = [878, 878];
+const L_FRONT_Y   = [932, 980];
+
+// Scene 1: Left Back Red squad backdrop (outside Archon 30px splash)
+const L_BACK_CNT = 4;
+const L_BACK_UID = [0, 0, 0, 34];
+const L_BACK_X   = [916, 918, 916, 944];
+const L_BACK_Y   = [916, 956, 996, 956];
+
+// Scene 1: Right Blue Dark Archons (screen (360,116) & (360,164))
+const S1_DA_CNT = 2;
+const S1_DA_X   = [1064, 1064];
+const S1_DA_Y   = [932, 980];
+
+// Scene 1: Right Red Organic Squad centered around (1184, 962) -> screen (480, 146)
+//   Indices 0..1 are High Templars at screen (480,120) and (480,172) with 30+ px clear click space.
+const S1_R_CNT = 9;
+const S1_R_UID = [67, 67, 0, 0, 65, 34, 65, 0, 0];
+const S1_R_X   = [1184, 1184, 1148, 1148, 1216, 1216, 1216, 1150, 1150];
+const S1_R_Y   = [936, 988, 946, 978, 934, 962, 990, 922, 998];
+
+// Scene 2: 3 Blue Dark Archons along safe lower arc (screen (192,216), (320,220), (448,216))
+const S2_DA_CNT = 3;
+const S2_DA_X   = [896, 1024, 1152];
+const S2_DA_Y   = [1032, 1036, 1032];
+
+// Scene 2: 3 Red Squad centers -> screen (160,138), (320,122), (480,138)
+const S2_GRP_CNT = 3;
+const S2_GRP_X   = [864, 1024, 1184];
+const S2_GRP_Y   = [954, 938, 954];
+
+// Ring of 6 units around each centered High Templar (stored as +40 bias to keep unsigned constants)
+const RING_CNT = 6;
+const RING_UID = [0, 0, 65, 65, 34, 0];
+const RING_DX  = [6, 74, 4, 76, 40, 40];   // minus 40 -> -34, +34, -36, +36, 0, 0
+const RING_DY  = [22, 22, 52, 52, 6, 74];  // minus 40 -> -18, -18, +12, +12, -34, +34
+
+const MAX_DA   = 3;
+const MAX_HT   = 3;
+const MAX_R_EN = 24;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Tracked actors
+const lArchons     = EUDArray(L_ARCHON_CNT);
+const lArchonPrev  = EUDArray(L_ARCHON_CNT);
+const lFront       = EUDArray(L_FRONT_CNT);
+const lFrontLive   = EUDArray(L_FRONT_CNT);
+const lFrontCd     = EUDArray(L_FRONT_CNT);
+const lBack        = EUDArray(L_BACK_CNT);
+
+const daUnits      = EUDArray(MAX_DA);
+const daPrevEnergy = EUDArray(MAX_DA);
+var daCount        = 0;
+
+const htUnits      = EUDArray(MAX_HT);
+const htLive       = EUDArray(MAX_HT);
+var htCount        = 0;
+
+const rEnemies     = EUDArray(MAX_R_EN);
+const rStunMarked  = EUDArray(MAX_R_EN);
+var rEnemyCount    = 0;
+
+// State machine
+var tick         = 0;
+var scene        = SCENE_BOOT;
+var sceneAge     = 0;
+var ready        = 0;
+var request      = 0;
+var pendingScene = 0;
+
+// Telemetry exported via P8 Deaths 200..227
+var leftArchonShots  = 0;
+var leftKills        = 0;
+var maelstromCasts   = 0;
+var feedbackCasts    = 0;
+var feedbackKills    = 0;
+var maelstromStunned = 0;
+var currentlyStunned = 0;
+var energySpent      = 0;
+var daAlive          = 0;
+var leftArchonAlive  = 0;
+var selectedDa       = 0;
+var totalCages       = 0;
+var cumCages         = 0;
+var runCount         = 0;
+var finaleCount      = 0;
+var resetCount       = 0;
+var errors           = 0;
+var techReady        = 0;
+
+function setBox(x, y, r) {
+    setloc(WORK, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function makeUnit(uid, owner, x, y) {
+    setBox(x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function unlockDarkArchonTech() {
+    bwrite(TECH_BW_AVAIL + TECH_FEEDBACK_IDX,  1);
+    bwrite(TECH_BW_DONE  + TECH_FEEDBACK_IDX,  1);
+    bwrite(TECH_BW_AVAIL + TECH_MAELSTROM_IDX, 1);
+    bwrite(TECH_BW_DONE  + TECH_MAELSTROM_IDX, 1);
+    if (bread(TECH_BW_DONE + TECH_FEEDBACK_IDX) != 0 &&
+        bread(TECH_BW_DONE + TECH_MAELSTROM_IDX) != 0) {
+        techReady = 1;
+    } else {
+        techReady = 0;
+    }
+}
+
+function holdCaster(u, dir256) {
+    if (!isAlive(u)) return;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function configurePassiveEnemy(u, dir256, hpPts, shieldPts, energyRaw) {
+    if (!isAlive(u)) return;
+    if (hpPts > 0) dwwrite(u + 0x08, hpPts * 256);
+    if (shieldPts >= 0) dwwrite(u + 0x60, shieldPts * 256);
+    wwrite(u + 0xA2, energyRaw);
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    bwrite(u + 0x55, 60);
+    bwrite(u + 0x56, 60);
+    bwrite(u + 0x105, bread(u + 0x105) | 0x02);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+function keepEnemyPassive(u, isMedic) {
+    if (!isAlive(u)) return;
+    bwrite(u + 0x55, 60);
+    bwrite(u + 0x56, 60);
+    bwrite(u + 0x105, bread(u + 0x105) | 0x02);
+    if (isMedic != 0) wwrite(u + 0xA2, 0);
+    // Preserve native Maelstrom stun state untouched while stunned
+    if (bread(u + 0x124) == 0 && bread(u + 0x4D) != ORD_NOTHING) {
+        dwwrite(u + 0x5C, 0);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, ORD_NOTHING);
+    }
+}
+
+// Synchronized key relay via unused P7/P8 alliance bits ([J]=1, [K]=2, [L]=3).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + 0x4A + k) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArenaUnits() {
+    RemoveUnit(UID_ARCHON,      P1);
+    RemoveUnit(UID_DARK_ARCHON, P1);
+    RemoveUnit(UID_MARINE,      P2);
+    RemoveUnit(UID_MEDIC,       P2);
+    RemoveUnit(UID_ZEALOT,      P2);
+    RemoveUnit(UID_HT,          P2);
+
+    for (var a = 0; a < L_ARCHON_CNT; a++) {
+        lArchons[a]    = 0;
+        lArchonPrev[a] = 0;
+    }
+    for (var f = 0; f < L_FRONT_CNT; f++) {
+        lFront[f]     = 0;
+        lFrontLive[f] = 0;
+        lFrontCd[f]   = 0;
+    }
+    for (var b = 0; b < L_BACK_CNT; b++) lBack[b] = 0;
+    for (var d = 0; d < MAX_DA; d++) {
+        daUnits[d]      = 0;
+        daPrevEnergy[d] = 0;
+    }
+    daCount = 0;
+
+    for (var h = 0; h < MAX_HT; h++) {
+        htUnits[h] = 0;
+        htLive[h]  = 0;
+    }
+    htCount = 0;
+
+    for (var r = 0; r < MAX_R_EN; r++) {
+        rEnemies[r]    = 0;
+        rStunMarked[r] = 0;
+    }
+    rEnemyCount = 0;
+}
+
+function resetSceneMetrics() {
+    ready            = 0;
+    sceneAge         = 0;
+    leftArchonShots  = 0;
+    leftKills        = 0;
+    maelstromCasts   = 0;
+    feedbackCasts    = 0;
+    feedbackKills    = 0;
+    maelstromStunned = 0;
+    currentlyStunned = 0;
+    energySpent      = 0;
+    daAlive          = 0;
+    leftArchonAlive  = 0;
+    selectedDa       = 0;
+    totalCages       = 0;
+}
+
+function spawnLeftFront(slot) {
+    var u = makeUnit(UID_ZEALOT, P2, L_FRONT_X[slot], L_FRONT_Y[slot]);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    configurePassiveEnemy(u, 192, 60, 30, 0);
+    lFront[slot]     = u;
+    lFrontLive[slot] = 1;
+    lFrontCd[slot]   = 0;
+    return u;
+}
+
+function addRightEnemy(uid, x, y, dir256) {
+    var u = makeUnit(uid, P2, x, y);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    if (uid == UID_HT) {
+        configurePassiveEnemy(u, dir256, 40, 40, HT_ENERGY);
+        if (htCount < MAX_HT) {
+            htUnits[htCount] = u;
+            htLive[htCount]  = 1;
+            htCount += 1;
+        }
+    } else if (uid == UID_MEDIC) {
+        configurePassiveEnemy(u, dir256, 60, 0, 0);
+    } else if (uid == UID_ZEALOT) {
+        configurePassiveEnemy(u, dir256, 100, 60, 0);
+    } else {
+        configurePassiveEnemy(u, dir256, 40, 0, 0);
+    }
+    if (rEnemyCount < MAX_R_EN) {
+        rEnemies[rEnemyCount]    = u;
+        rStunMarked[rEnemyCount] = 0;
+        rEnemyCount += 1;
+    }
+    return u;
+}
+
+function spawnDarkArchon(x, y, dir256) {
+    var u = makeUnit(UID_DARK_ARCHON, P1, x, y);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    wwrite(u + 0xA2, FULL_DA_ENERGY);
+    holdCaster(u, dir256);
+    if (daCount < MAX_DA) {
+        daUnits[daCount]      = u;
+        daPrevEnergy[daCount] = FULL_DA_ENERGY;
+        daCount += 1;
+    }
+    return u;
+}
+
+function spawnSplitStage() {
+    // Left Stock Archons: keep groundWeaponCooldown >= 24 so 20-frame Archon birth anim
+    // completes imgol 135/136 (body + attack script) cleanly before Hold Position opens fire.
+    for (var a = 0; a < L_ARCHON_CNT; a++) {
+        var ar = makeUnit(UID_ARCHON, P1, L_ARCHON_X[a], L_ARCHON_Y[a]);
+        lArchons[a] = ar;
+        if (isAlive(ar)) {
+            var initCd = 24 + a * 10;
+            bwrite(ar + 0x55, initCd);
+            bwrite(ar + 0x56, initCd);
+            lArchonPrev[a] = initCd;
+            holdCaster(ar, 64);
+        } else {
+            errors += 1;
+        }
+    }
+
+    // Left Front Zealots + Back Squad backdrop
+    for (var f = 0; f < L_FRONT_CNT; f++) spawnLeftFront(f);
+    for (var b = 0; b < L_BACK_CNT; b++) {
+        var bu = makeUnit(L_BACK_UID[b], P2, L_BACK_X[b], L_BACK_Y[b]);
+        lBack[b] = bu;
+        if (isAlive(bu)) {
+            if (L_BACK_UID[b] == UID_MEDIC) configurePassiveEnemy(bu, 192, 60, 0, 0);
+            else                            configurePassiveEnemy(bu, 192, 40, 0, 0);
+        } else {
+            errors += 1;
+        }
+    }
+
+    // Right Blue Dark Archons facing East
+    for (var d = 0; d < S1_DA_CNT; d++) {
+        spawnDarkArchon(S1_DA_X[d], S1_DA_Y[d], 64);
+    }
+
+    // Right Red Organic Squad (2 HTs + Marines + Medics + Zealots)
+    for (var r = 0; r < S1_R_CNT; r++) {
+        addRightEnemy(S1_R_UID[r], S1_R_X[r], S1_R_Y[r], 192);
+    }
+}
+
+function spawnFinaleStage() {
+    // 3 Blue Dark Archons facing North toward the 3 Red squads
+    for (var d = 0; d < S2_DA_CNT; d++) {
+        spawnDarkArchon(S2_DA_X[d], S2_DA_Y[d], 0);
+    }
+
+    // 3 panoramic Red organic squads, each with a centered 150-energy High Templar + 6-unit ring
+    for (var g = 0; g < S2_GRP_CNT; g++) {
+        var cx = S2_GRP_X[g];
+        var cy = S2_GRP_Y[g];
+        addRightEnemy(UID_HT, cx, cy, 128);
+        for (var k = 0; k < RING_CNT; k++) {
+            addRightEnemy(RING_UID[k], cx + RING_DX[k] - 40, cy + RING_DY[k] - 40, 128);
+        }
+    }
+}
+
+function beginScene(targetScene) {
+    clearArenaUnits();
+    resetSceneMetrics();
+    unlockDarkArchonTech();
+
+    if (targetScene == SCENE_SPLIT) {
+        runCount += 1;
+        T.enableBetaArchonCage();
+    } else if (targetScene == SCENE_FINALE) {
+        finaleCount += 1;
+        T.enableBetaArchonCage();
+    } else {
+        resetCount += 1;
+        T.restoreBetaArchonCage();
+    }
+
+    scene        = SCENE_BOOT;
+    pendingScene = targetScene;
+    aimCamera();
+}
+
+function finishPendingBuild() {
+    var target = pendingScene;
+    pendingScene = 0;
+
+    if (target == SCENE_FINALE) spawnFinaleStage();
+    else                        spawnSplitStage();
+
+    scene    = target;
+    sceneAge = 0;
+    ready    = 0;
+}
+
+function updateTelemetryAndGuards() {
+    // 1) Left Stock Archons (shot counting & auto-respawn front Zealots)
+    var laAl = 0;
+    for (var a = 0; a < L_ARCHON_CNT; a++) {
+        var ar = lArchons[a];
+        if (isAlive(ar)) {
+            laAl += 1;
+            var cd = bread(ar + 0x55);
+            if (cd > lArchonPrev[a] + 4) leftArchonShots += 1;
+            lArchonPrev[a] = cd;
+        }
+    }
+    leftArchonAlive = laAl;
+
+    if (scene == SCENE_SPLIT || scene == SCENE_STOCK) {
+        for (var f = 0; f < L_FRONT_CNT; f++) {
+            if (lFrontLive[f] == 1) {
+                var lf = lFront[f];
+                if (!isAlive(lf)) {
+                    lFrontLive[f] = 0;
+                    lFrontCd[f]   = 8;
+                    leftKills    += 1;
+                } else {
+                    keepEnemyPassive(lf, 0);
+                }
+            } else if (lFrontCd[f] > 0) {
+                lFrontCd[f] -= 1;
+                if (lFrontCd[f] == 0) spawnLeftFront(f);
+            }
+        }
+        for (var b = 0; b < L_BACK_CNT; b++) {
+            if (isAlive(lBack[b])) {
+                if (L_BACK_UID[b] == UID_MEDIC) keepEnemyPassive(lBack[b], 1);
+                else                            keepEnemyPassive(lBack[b], 0);
+            }
+        }
+    }
+
+    // 2) Dark Archons: track energy spend (Maelstrom=100, Feedback=50) & P1 selection
+    var selPtr = dwread(SEL_P1);
+    var selIdx = 0;
+    var daAl   = 0;
+    for (var d = 0; d < daCount; d++) {
+        var du = daUnits[d];
+        if (isAlive(du)) {
+            daAl += 1;
+            if (selPtr == du) selIdx = d + 1;
+            var curE  = wread(du + 0xA2);
+            var prevE = daPrevEnergy[d];
+            if (prevE > curE) {
+                var drop = prevE - curE;
+                if (drop >= 20000) {
+                    maelstromCasts += 1;
+                    energySpent    += 100;
+                    totalCages     += 1;
+                    cumCages       += 1;
+                } else if (drop >= 9000) {
+                    feedbackCasts  += 1;
+                    energySpent    += 50;
+                }
+            }
+            daPrevEnergy[d] = curE;
+        }
+    }
+    daAlive    = daAl;
+    selectedDa = selIdx;
+
+    // 3) High Templar Feedback lethal kills
+    for (var h = 0; h < htCount; h++) {
+        if (htLive[h] == 1 && !isAlive(htUnits[h])) {
+            htLive[h]      = 0;
+            feedbackKills += 1;
+            totalCages    += 1;
+            cumCages      += 1;
+        }
+    }
+
+    // 4) Right / Finale Red organic squad: keep passive + count Maelstrom stuns (CUnit+0x124)
+    var curStun = 0;
+    for (var r = 0; r < rEnemyCount; r++) {
+        var re = rEnemies[r];
+        if (isAlive(re)) {
+            if (wread(re + 0x64) == UID_MEDIC) keepEnemyPassive(re, 1);
+            else                               keepEnemyPassive(re, 0);
+            if (bread(re + 0x124) > 0) {
+                curStun += 1;
+                if (rStunMarked[r] == 0) {
+                    rStunMarked[r]    = 1;
+                    maelstromStunned += 1;
+                }
+            }
+        }
+    }
+    currentlyStunned = curStun;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2 && scene == SCENE_BOOT && pendingScene == 0) {
+        beginScene(SCENE_SPLIT);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1)      beginScene(SCENE_SPLIT);
+        else if (r == 2) beginScene(SCENE_FINALE);
+        else if (r == 3) beginScene(SCENE_STOCK);
+        return;
+    }
+
+    if (pendingScene != 0) {
+        finishPendingBuild();
+        return;
+    }
+
+    if (scene == SCENE_BOOT) return;
+
+    sceneAge += 1;
+    // Wait 22 frames so Archon & Dark Archon 20-frame birth animations spawn full bodies cleanly.
+    if (ready == 0 && sceneAge >= 22) ready = 1;
+    updateTelemetryAndGuards();
+}
+
+function initStage() {
+    clearArenaUnits();
+    T.init();
+    unlockDarkArchonTech();
+
+    // Keep P2 passive Human type so target squads stay in clean formation
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Off-stage Map Revealers for crisp arena vision
+    for (var p = 0; p < 2; p++) {
+        setBox(768,  768, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+        setBox(1024, 768, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+        setBox(1280, 768, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+    }
+
+    // Off-screen invincible Beacons keep P1 & P2 alive across scene resets
+    var a1 = makeUnit(UID_TBEACON, P1, 160, 160);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | INVINCIBLE);
+    var a2 = makeUnit(UID_PBEACON, P2, 288, 160);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, scene,                201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, T.getSpr514Img(),     203);
+    SetDeaths(P8, SetTo, T.getSpr500Img(),     204);
+    SetDeaths(P8, SetTo, T.getSpr501Img(),     205);
+    SetDeaths(P8, SetTo, T.getSpr502Img(),     206);
+    SetDeaths(P8, SetTo, T.getSpr366Img(),     207);
+    SetDeaths(P8, SetTo, T.isStockRestored(),  208);
+    SetDeaths(P8, SetTo, leftArchonShots,      209);
+    SetDeaths(P8, SetTo, leftKills,            210);
+    SetDeaths(P8, SetTo, maelstromCasts,       211);
+    SetDeaths(P8, SetTo, feedbackCasts,        212);
+    SetDeaths(P8, SetTo, feedbackKills,        213);
+    SetDeaths(P8, SetTo, maelstromStunned,     214);
+    SetDeaths(P8, SetTo, currentlyStunned,     215);
+    SetDeaths(P8, SetTo, energySpent,          216);
+    SetDeaths(P8, SetTo, daAlive,              217);
+    SetDeaths(P8, SetTo, leftArchonAlive,      218);
+    SetDeaths(P8, SetTo, selectedDa,           219);
+    SetDeaths(P8, SetTo, totalCages,           220);
+    SetDeaths(P8, SetTo, cumCages,             221);
+    SetDeaths(P8, SetTo, runCount,             222);
+    SetDeaths(P8, SetTo, finaleCount,          223);
+    SetDeaths(P8, SetTo, resetCount,           224);
+    SetDeaths(P8, SetTo, errors,               225);
+    SetDeaths(P8, SetTo, sceneAge,             226);
+    SetDeaths(P8, SetTo, techReady,            227);
+}
+
+function drawHud() {
+    observe();
+    if (scene == SCENE_BOOT && ready == 0) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == SCENE_SPLIT) {
+        hud.printfAt(9, "\x03Scene 1: \x04Stock Archon vs \x071997 Beta 5-Layer Cage \x04| Cages: \x07{}", totalCages);
+        hud.printAt(10, "\x07[J] Split Contrast   \x04[K] Triple Storm   \x04[L] Stock Reset");
+    } else if (scene == SCENE_FINALE) {
+        hud.printfAt(9, "\x03Scene 2: \x07Triple 5-Layer Lightning Cage Storm \x04| Cages: \x07{}", totalCages);
+        hud.printAt(10, "\x04[J] Split Contrast   \x07[K] Triple Storm   \x04[L] Stock Reset");
+    } else {
+        hud.printfAt(9, "\x03Stock Reset: \x04Original Maelstrom & Feedback Effects Restored");
+        hud.printAt(10, "\x04[J] Split Contrast   \x04[K] Triple Storm   \x07[L] Stock Reset");
+    }
+
+    setcurpl(cp);
+}

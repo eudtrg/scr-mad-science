@@ -1,0 +1,472 @@
+// Stage choreography, 3-mode hotkey switcher ([H]/[J]/[K]), Reset ([L]),
+// top-left Custom Score leaderboard, on-demand [K] tank runway, and 2-line HUD.
+import tech as T;
+
+const LOC_SRC   = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+const LOC_WORK  = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_H     = 0x48;
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+const UID_TANK     = 5;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+// Camera centered at (1024, 1030):
+//   Top-left Leaderboard (sx 0..175, sy 0..95) is 100% clear empty metal deck.
+//   Left-bottom Control (Red Carrier + Blue Battlecruiser): sy ~ 118..214.
+//   Right 6 Score Fleets (3x2 grid, Col sx=256/400/544): Row 1 sy ~ 28..124, Row 2 sy ~ 111..217.
+//   Bottom Switch Pads (ty=33, wy=1076 -> sy=238, vy=357): strictly inside y <= 384 safe stage.
+const CAM_X = 1024;
+const CAM_Y = 1030;
+
+const RUNWAY_Y     = 1076;
+const TANK_START_X = 900;
+const TANK_END_X   = 1304;
+const PAD_X        = [944, 1008, 1072, 1136, 1200, 1264];
+
+const MODE_WAVE   = 1;
+const MODE_STROBE = 2;
+const MODE_BEACON = 3;
+
+// Extreme 7-color non-standard neon wave cycle (Pink, Cyan, Lime, Yellow, White, Black, Coral)
+const WAVE_RING = [0, 1, 2, 3, 4, 6, 5];
+
+// Extreme high-contrast checkerboard strobe pairs (even vs odd fleets)
+const STROBE_A = [4, 0, 2, 3, 4, 1, 5, 6]; // White, Pink, Lime, Yellow, White, Cyan, Coral, Black
+const STROBE_B = [6, 1, 6, 0, 2, 6, 1, 4]; // Black, Cyan, Black, Pink, Lime, Black, Cyan, White
+
+// Beacon Step signature extreme neon ignition sequence (1..6)
+const BEACON_SLOTS = [0, 1, 2, 3, 4, 5]; // Pink(8), Cyan(128), Lime(117), Yellow(61), White(255), Coral(113)
+
+const hud = StringBuffer(1024);
+
+var tick        = 0;
+var mode        = 0;
+var ready       = 0;
+var modeAge     = 0;
+var wavePhase   = 0;
+var strobePhase = 0;
+var beaconStep  = 0;
+var tankUnit    = 0;
+var tankOrdered = 0;
+
+var keyHPrev    = 0;
+var keyJPrev    = 0;
+var keyKPrev    = 0;
+var keyLPrev    = 0;
+
+// Telemetry counters exported to P8 Deaths 200..227
+var eudWriteCount    = 0;
+var ctrlRedByte      = 0;
+var ctrlBlueByte     = 0;
+var ctrlMutated      = 0;
+var fColor0          = 0;
+var fColor1          = 0;
+var fColor2          = 0;
+var fColor3          = 0;
+var fColor4          = 0;
+var fColor5          = 0;
+var waveChanges      = 0;
+var strobeFlips      = 0;
+var beaconStepsDone  = 0;
+var f1SeenMask       = 0;
+var f1DistinctCount  = 0;
+var allSixLitMask    = 0;
+var allSixBlackSeen  = 0;
+var modeVisitedMask  = 0;
+var p1CustomHi       = 0;
+var p3CustomHi       = 0;
+var thg2ScoreSprites = 0;
+var thg2CtrlSprites  = 0;
+var tankAlive        = 0;
+var resetCount       = 0;
+var errors           = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors |= 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors |= 2;
+        return 0;
+    }
+    return u;
+}
+
+function pollKeyH() {
+    if (bread(VK_ARRAY + KEY_H) != 0) {
+        if (keyHPrev == 0) { keyHPrev = 1; return 1; }
+        return 0;
+    }
+    keyHPrev = 0;
+    return 0;
+}
+
+function pollKeyJ() {
+    if (bread(VK_ARRAY + KEY_J) != 0) {
+        if (keyJPrev == 0) { keyJPrev = 1; return 1; }
+        return 0;
+    }
+    keyJPrev = 0;
+    return 0;
+}
+
+function pollKeyK() {
+    if (bread(VK_ARRAY + KEY_K) != 0) {
+        if (keyKPrev == 0) { keyKPrev = 1; return 1; }
+        return 0;
+    }
+    keyKPrev = 0;
+    return 0;
+}
+
+function pollKeyL() {
+    if (bread(VK_ARRAY + KEY_L) != 0) {
+        if (keyLPrev == 0) { keyLPrev = 1; return 1; }
+        return 0;
+    }
+    keyLPrev = 0;
+    return 0;
+}
+
+function clearTank() {
+    setloc(LOC_ARENA, 832, 1024, 1344, 1120);
+    RemoveUnitAt(All, UID_TANK, LOC_ARENA, P1);
+    tankUnit = 0;
+    tankOrdered = 0;
+}
+
+function spawnTankAtStart() {
+    clearTank();
+    tankUnit = spawnUnit(UID_TANK, P1, TANK_START_X, RUNWAY_Y);
+    if (tankUnit != 0) {
+        boxLoc(LOC_SRC, TANK_START_X, RUNWAY_Y, 24);
+        SetInvincibility(Enable, UID_TANK, P1, LOC_SRC);
+    } else {
+        errors |= 4;
+    }
+    tankOrdered = 0;
+}
+
+function orderTankMarch() {
+    setloc(LOC_SRC, 864, 1040, 1344, 1112);
+    boxLoc(LOC_DST, TANK_END_X, RUNWAY_Y, 12);
+    Order(UID_TANK, P1, LOC_SRC, Move, LOC_DST);
+    tankOrdered = 1;
+}
+
+function applyWaveFrame() {
+    for (var i = 0; i < 6; i++) {
+        var idx = (wavePhase + i) % 7;
+        var slot = WAVE_RING[idx];
+        T.applyFleetColor(i, slot);
+    }
+}
+
+function applyStrobeFrame() {
+    var idx = strobePhase & 7;
+    var sA = STROBE_A[idx];
+    var sB = STROBE_B[idx];
+    T.applyFleetColor(0, sA);
+    T.applyFleetColor(1, sB);
+    T.applyFleetColor(2, sA);
+    T.applyFleetColor(3, sB);
+    T.applyFleetColor(4, sA);
+    T.applyFleetColor(5, sB);
+}
+
+function enterModeWave() {
+    mode = MODE_WAVE;
+    modeAge = 0;
+    modeVisitedMask |= 1;
+    clearTank();
+    applyWaveFrame();
+    waveChanges += 1;
+}
+
+function enterModeStrobe() {
+    mode = MODE_STROBE;
+    modeAge = 0;
+    strobePhase = 0;
+    modeVisitedMask |= 2;
+    clearTank();
+    applyStrobeFrame();
+    strobeFlips += 1;
+}
+
+function enterModeBeacon() {
+    mode = MODE_BEACON;
+    modeAge = 0;
+    beaconStep = 0;
+    beaconStepsDone = 0;
+    modeVisitedMask |= 4;
+    T.setAllFleetsBlack();
+    spawnTankAtStart();
+}
+
+function triggerReset() {
+    resetCount += 1;
+    wavePhase = 0;
+    strobePhase = 0;
+    beaconStep = 0;
+    enterModeWave();
+    aimCamera();
+}
+
+function playBeaconChime() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    PlayWAV("sound\\misc\\pbldgplc.wav");
+    setcurpl(cp);
+}
+
+function sampleTelemetry() {
+    ctrlRedByte  = T.readColorByte(T.OWNER_CTRL_RED);
+    ctrlBlueByte = T.readColorByte(T.OWNER_CTRL_BLUE);
+    if (ctrlRedByte != 111 || ctrlBlueByte != 165) {
+        ctrlMutated = 1;
+    }
+
+    fColor0 = T.readFleetColor(0);
+    fColor1 = T.readFleetColor(1);
+    fColor2 = T.readFleetColor(2);
+    fColor3 = T.readFleetColor(3);
+    fColor4 = T.readFleetColor(4);
+    fColor5 = T.readFleetColor(5);
+
+    p1CustomHi = T.readCustomScoreHi(0);
+    p3CustomHi = T.readCustomScoreHi(2);
+
+    if (fColor0 != 0) allSixLitMask |= 1;
+    if (fColor1 != 0) allSixLitMask |= 2;
+    if (fColor2 != 0) allSixLitMask |= 4;
+    if (fColor3 != 0) allSixLitMask |= 8;
+    if (fColor4 != 0) allSixLitMask |= 16;
+    if (fColor5 != 0) allSixLitMask |= 32;
+
+    if (fColor0 == 0 && fColor1 == 0 && fColor2 == 0
+        && fColor3 == 0 && fColor4 == 0 && fColor5 == 0) {
+        allSixBlackSeen = 1;
+    }
+
+    // Track distinct extreme neon slots observed on Fleet 1
+    for (var s = 0; s < 7; s++) {
+        if (fColor0 == T.slotToPaletteIndex(s)) {
+            var bit = 1 << s;
+            if ((f1SeenMask & bit) == 0) {
+                f1SeenMask |= bit;
+                f1DistinctCount += 1;
+            }
+        }
+    }
+
+    tankAlive = isAliveUnit(tankUnit);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+
+    // P1 vs P2 Enemy (prevents early victory); P3/P5/P7 Allied to P1
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P3, Ally);
+    SetAllianceStatus(P5, Ally);
+    SetAllianceStatus(P7, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P3, Ally);
+    SetAllianceStatus(P5, Ally);
+    SetAllianceStatus(P7, Ally);
+    setcurpl(cp);
+
+    // Off-screen invincible Supply Depots for active leaderboard players (P1, P2, P3, P5, P7)
+    if (spawnUnit(UID_DEPOT, P1, 160, 160) == 0) errors |= 8;
+    if (spawnUnit(UID_DEPOT, P2, 256, 160) == 0) errors |= 8;
+    if (spawnUnit(UID_DEPOT, P3, 352, 160) == 0) errors |= 8;
+    if (spawnUnit(UID_DEPOT, P5, 160, 256) == 0) errors |= 8;
+    if (spawnUnit(UID_DEPOT, P7, 256, 256) == 0) errors |= 8;
+    setloc(LOC_SRC, 64, 64, 448, 352);
+    SetInvincibility(Enable, "(any unit)", P1, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P2, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P3, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P5, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P7, LOC_SRC);
+
+    // Full stage daylight vision via off-stage Map Revealers
+    boxLoc(LOC_SRC,  768,  768, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC, 1024,  768, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC, 1280,  768, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC,  768, 1216, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC, 1024, 1216, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC, 1280, 1216, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+
+    // Enable official Custom Score leaderboard (top-left clear zone)
+    setcurpl(getuserplayerid());
+    LeaderBoardComputerPlayers(Enable);
+    LeaderBoardScore(Custom, "Custom Score");
+    setcurpl(cp);
+
+    // Keep P2 Custom Score strictly 0 (Blue Control)
+    SetScore(P2, SetTo, 0, Custom);
+
+    eudWriteCount = T.getEudWriteCount();
+    thg2ScoreSprites = T.countLiveScoreSprites();
+    thg2CtrlSprites  = T.countLiveCtrlSprites();
+    enterModeWave();
+    ready = 1;
+    aimCamera();
+    sampleTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+    if (ready == 0) return;
+
+    if (pollKeyL() == 1) {
+        triggerReset();
+        sampleTelemetry();
+        return;
+    }
+    if (pollKeyH() == 1) {
+        enterModeWave();
+        sampleTelemetry();
+        return;
+    }
+    if (pollKeyJ() == 1) {
+        enterModeStrobe();
+        sampleTelemetry();
+        return;
+    }
+    if (pollKeyK() == 1) {
+        enterModeBeacon();
+        sampleTelemetry();
+        return;
+    }
+
+    modeAge += 1;
+
+    if (mode == MODE_WAVE) {
+        // Shift extreme 7-color neon wave every 10 frames (~0.42s)
+        if (modeAge > 0 && (modeAge % 10) == 0) {
+            wavePhase = (wavePhase + 1) % 7;
+            applyWaveFrame();
+            waveChanges += 1;
+        }
+    } else if (mode == MODE_STROBE) {
+        // Flip high-contrast checkerboard neon pairs every 12 frames (~0.50s)
+        if (modeAge > 0 && (modeAge % 12) == 0) {
+            strobePhase = (strobePhase + 1) & 7;
+            applyStrobeFrame();
+            strobeFlips += 1;
+        }
+    } else if (mode == MODE_BEACON) {
+        // Hold Pitch Black blackout for 10 frames so contrast hits hard, then roll Tank
+        if (modeAge == 10 && tankOrdered == 0) {
+            orderTankMarch();
+        }
+        // Check one sequential switch pad per tick with vanilla Bring (zero Bring cache conflict)
+        if (modeAge >= 10 && beaconStep < 6) {
+            var px = PAD_X[beaconStep];
+            setloc(LOC_WORK, px - 22, RUNWAY_Y - 26, px + 22, RUNWAY_Y + 26);
+            if (Bring(P1, AtLeast, 1, UID_TANK, LOC_WORK)) {
+                T.applyFleetColor(beaconStep, BEACON_SLOTS[beaconStep]);
+                playBeaconChime();
+                beaconStep += 1;
+                beaconStepsDone = beaconStep;
+            }
+        }
+    }
+
+    if ((tick & 31) == 0) {
+        thg2ScoreSprites = T.countLiveScoreSprites();
+        thg2CtrlSprites  = T.countLiveCtrlSprites();
+    }
+
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,            200);
+    SetDeaths(P8, SetTo, mode,            201);
+    SetDeaths(P8, SetTo, ready,           202);
+    SetDeaths(P8, SetTo, eudWriteCount,   203);
+    SetDeaths(P8, SetTo, ctrlRedByte,     204);
+    SetDeaths(P8, SetTo, ctrlBlueByte,    205);
+    SetDeaths(P8, SetTo, fColor0,         206);
+    SetDeaths(P8, SetTo, fColor1,         207);
+    SetDeaths(P8, SetTo, fColor2,         208);
+    SetDeaths(P8, SetTo, fColor3,         209);
+    SetDeaths(P8, SetTo, fColor4,         210);
+    SetDeaths(P8, SetTo, fColor5,         211);
+    SetDeaths(P8, SetTo, waveChanges,     212);
+    SetDeaths(P8, SetTo, strobeFlips,     213);
+    SetDeaths(P8, SetTo, beaconStepsDone, 214);
+    SetDeaths(P8, SetTo, f1DistinctCount, 215);
+    SetDeaths(P8, SetTo, allSixLitMask,   216);
+    SetDeaths(P8, SetTo, allSixBlackSeen, 217);
+    SetDeaths(P8, SetTo, modeVisitedMask, 218);
+    SetDeaths(P8, SetTo, p1CustomHi,      219);
+    SetDeaths(P8, SetTo, p3CustomHi,      220);
+    SetDeaths(P8, SetTo, thg2ScoreSprites,221);
+    SetDeaths(P8, SetTo, thg2CtrlSprites, 222);
+    SetDeaths(P8, SetTo, ctrlMutated,     223);
+    SetDeaths(P8, SetTo, tankAlive,       224);
+    SetDeaths(P8, SetTo, resetCount,      225);
+    SetDeaths(P8, SetTo, errors,          226);
+    SetDeaths(P8, SetTo, modeAge,         227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode == MODE_WAVE) {
+        hud.printfAt(9, "\x03Mode: \x07Rainbow Wave\x04 | Pure Score Palette: #{} / #{} / #{} / #{} | Left Control Fixed",
+            fColor0, fColor1, fColor2, fColor3);
+        hud.printAt(10, "\x07[H] Rainbow Wave   \x04[J] Strobe Contrast   \x04[K] Beacon Step   \x04[L] Reset");
+    } else if (mode == MODE_STROBE) {
+        hud.printfAt(9, "\x03Mode: \x07Strobe Contrast\x04 | Pure Score Palette: #{} / #{} | Left Control Fixed",
+            fColor0, fColor1);
+        hud.printAt(10, "\x04[H] Rainbow Wave   \x07[J] Strobe Contrast   \x04[K] Beacon Step   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Mode: \x07Beacon Step\x04 | Fleets Ignited: \x07{}/6\x04 | Score Matches Color Live",
+            beaconStepsDone);
+        hud.printAt(10, "\x04[H] Rainbow Wave   \x04[J] Strobe Contrast   \x07[K] Beacon Step   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

@@ -1,0 +1,131 @@
+// Interceptor collision-box meridian and singularity steering library.
+//
+// Manipulates the Interceptor (unit 73) dimension box (left, up, right, down;
+// four signed 16-bit integers at 0x661A10..0x661A16, stock [8, 8, 7, 7]):
+//   - Meridian (4 bytes: L, R):
+//       L = x0, R = mapW - x0 - 1
+//       Clamps every Interceptor X coordinate and strafe waypoint to the exact
+//       1px vertical meridian X = x0 while collapsing horizontal bounding-box
+//       gap to 0 across the entire map, enabling long-range horizontal laser
+//       fire into left and right enemy ground armies.
+//   - Singularity (8 bytes: L, U, R, D):
+//       L = x0, R = mapW - x0 - 1, U = y0, D = mapH - y0 - 33
+//       Collapses every Interceptor onto the single 1px aerial point (x0, y0)
+//       with zero X/Y bounding-box gap, radiating 360-degree laser volleys.
+
+const UID_CARRIER     = 72;
+const UID_INTERCEPTOR = 73;
+
+const DIM73_L = 0x661A10; // i16 left   (stock 8)
+const DIM73_U = 0x661A12; // i16 up     (stock 8)
+const DIM73_R = 0x661A14; // i16 right  (stock 7)
+const DIM73_D = 0x661A16; // i16 down   (stock 7)
+
+const MAP_W = 2048; // 64 x 32 px
+const MAP_H = 2048; // 64 x 32 px
+
+const STOCK_L = 8;
+const STOCK_U = 8;
+const STOCK_R = 7;
+const STOCK_D = 7;
+
+var savedInit = 0;
+var savedL    = STOCK_L;
+var savedU    = STOCK_U;
+var savedR    = STOCK_R;
+var savedD    = STOCK_D;
+
+function saveStock() {
+    if (savedInit != 0) return;
+    savedL    = wread(DIM73_L);
+    savedU    = wread(DIM73_U);
+    savedR    = wread(DIM73_R);
+    savedD    = wread(DIM73_D);
+    savedInit = 1;
+}
+
+function restoreStock() {
+    saveStock();
+    wwrite(DIM73_L, savedL);
+    wwrite(DIM73_U, savedU);
+    wwrite(DIM73_R, savedR);
+    wwrite(DIM73_D, savedD);
+}
+
+// 4-byte meridian clamp: locks X to [x0, x0], keeps Y at stock [8, 7].
+function applyMeridian(x0) {
+    saveStock();
+    wwrite(DIM73_L, x0);
+    wwrite(DIM73_U, savedU);
+    wwrite(DIM73_R, MAP_W - x0 - 1);
+    wwrite(DIM73_D, savedD);
+}
+
+// 8-byte singularity clamp: locks (X, Y) to [x0, x0] x [y0, y0].
+function applySingularity(x0, y0) {
+    saveStock();
+    wwrite(DIM73_L, x0);
+    wwrite(DIM73_U, y0);
+    wwrite(DIM73_R, MAP_W - x0 - 1);
+    wwrite(DIM73_D, MAP_H - y0 - 33);
+}
+
+function getDimL() { return wread(DIM73_L); }
+function getDimU() { return wread(DIM73_U); }
+function getDimR() { return wread(DIM73_R); }
+function getDimD() { return wread(DIM73_D); }
+
+function isStockRestored() {
+    if (wread(DIM73_L) == savedL
+        && wread(DIM73_U) == savedU
+        && wread(DIM73_R) == savedR
+        && wread(DIM73_D) == savedD) {
+        return 1;
+    }
+    return 0;
+}
+
+// --- Read-only unit helpers ---
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function getX(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+function getHp(u) {
+    if (isAlive(u) == 0) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function isHidden(u) {
+    if (isAlive(u) == 0) return 0;
+    return ((dwread(u + 0xDC) & 0x20) != 0) ? 1 : 0;
+}
+
+function getInHangar(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0xC8);
+}
+
+function getOutHangar(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0xC9);
+}

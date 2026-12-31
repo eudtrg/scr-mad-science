@@ -1,0 +1,602 @@
+// Jungle flat-grass stage for order:97 Mineral Heist & Relocation.
+//   - Left half  : Empty P1 Command Center natural (0 minerals) + 4 standby harvesting SCVs
+//   - Center     : 1 allied Marine (drop executioner) + 4 carrier SCVs (5 HP, 1-shot drop)
+//   - Right half : 4 Neutral Mineral Fields (Type 3, ID 178, 1500 ore each) in a crescent arc
+//   - [J] Mineral Heist ON (order 97) | [K] Stock Mineral (order 23) | [L] Reset
+// Zero trigger order injection — 100% genuine player clicks, moves, attacks, and harvesting.
+import tech as T;
+
+const WORK = $L("Location 1");
+// 4 distinct locations defeat SC:R's Bring single-location cache
+// so each Mineral Field's true Unhide state is evaluated independently every frame.
+const LOC_MIN_0 = $L("Location 1");
+const LOC_MIN_1 = $L("Location 2");
+const LOC_MIN_2 = $L("Location 3");
+const LOC_MIN_3 = $L("Location 4");
+
+// Camera centered at (1024, 1024): screenX = worldX - 704, screenY = worldY - 833.
+// All actors & minerals stay strictly inside world_y [880..1012] -> screen_y [47..179]
+// (video_y [70..269], well within the 960x384 blind-still crop and above the 2-line HUD).
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Unit IDs
+const UID_MARINE    = 0;
+const UID_SCV       = 7;
+const UID_REVEALER  = 101;
+const UID_CC        = 106;
+const UID_DEPOT     = 109;
+const UID_MINERAL_3 = 178;
+
+// Orders (81=MoveToMinerals .. 90=ReturnMinerals)
+const ORD_MINING_MIN = 81;
+const ORD_MINING_MAX = 90;
+
+// Engine logical addresses
+const CUNIT_BASE        = 0x59CCA8;
+const CUNIT_STRIDE      = 336;
+const CUNIT_COUNT       = 1700;
+const NEXT_UNIT         = 0x628438;
+const P1_MINERALS       = 0x57F0F0;
+const ALLIES            = 0x58D634;
+const KEYS              = 0x596A18;
+const STATUS_INVINCIBLE = 0x04000000;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// Right-side mine CHK Mineral Field Type 3 (UID 178) coordinates (x % 32 == 0, y % 32 == 16):
+//   M0 (1216,  880) -> sx=512, sy=47
+//   M1 (1280,  912) -> sx=576, sy=79
+//   M2 (1280,  976) -> sx=576, sy=143
+//   M3 (1216, 1008) -> sx=512, sy=175
+const MIN_ORIG_X = [1216, 1280, 1280, 1216];
+const MIN_ORIG_Y = [ 880,  912,  976, 1008];
+
+// Carrier SCVs (5 HP each — 1-shot by allied Marine 6-damage Gauss Rifle)
+// Aligned directly above/below each Mineral Field (dx=0) so every SCV enters the
+// top/bottom edge (half-height 16 < pickup box 24) for 100% deterministic 4/4 pickup:
+//   C0 (1216,  924) -> sx=512, sy=91  -> M0 (512,  47) bottom edge
+//   C1 (1280,  869) -> sx=576, sy=36  -> M1 (576,  79) top edge
+//   C2 (1280, 1025) -> sx=576, sy=192 -> M2 (576, 143) bottom edge
+//   C3 (1216,  964) -> sx=512, sy=131 -> M3 (512, 175) top edge
+const CARRIER_X = [1216, 1280, 1280, 1216];
+const CARRIER_Y = [ 924,  869, 1025,  964];
+
+// Standby harvesting SCVs below the Command Center (full 60 HP, >= 80 px from drop sites)
+//   H0 (736, 1024) -> sx=32,  sy=191
+//   H1 (768, 1024) -> sx=64,  sy=191
+//   H2 (800, 1024) -> sx=96,  sy=191
+//   H3 (832, 1024) -> sx=128, sy=191
+const HARV_X = [736, 768, 800, 832];
+const HARV_Y = [1024, 1024, 1024, 1024];
+
+// Left Command Center (4x3 tiles, center (800, 944) -> x=[736..864], y=[896..992])
+const CC_X = 800;
+const CC_Y = 944;
+
+// Allied Marine (center of the 4-patch natural arc, within 96px of all 4 drop sites D0..D3)
+//   (940, 961) -> sx=236, sy=128
+const MARINE_X = 940;
+const MARINE_Y = 961;
+
+const MIN_SHIFT_PX = 200; // Minimum westward relocation distance to qualify as replanted
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3); // 0:[J], 1:[K], 2:[L]
+const hud     = StringBuffer(1024);
+
+// Tracked unit pointers
+const mineralPtr      = EUDArray(4);
+const mineralOrigX    = EUDArray(4);
+const mineralOrigY    = EUDArray(4);
+const mineralLocked   = EUDArray(4);
+const mineralVisTicks = EUDArray(4); // consecutive frames truly visible at relocated site
+const mineralCurX     = EUDArray(4);
+const mineralCurY     = EUDArray(4);
+const carrierPtr      = EUDArray(4);
+const harvesterPtr    = EUDArray(4);
+var marinePtr         = 0;
+var ccPtr             = 0;
+var useChkMinerals    = 1; // Round 1 reuses pristine CHK UNIT Mineral Fields directly
+
+// Stage state & P8 Deaths telemetry (200..227)
+var tick, mode, ready, roundNum, request, pendingSetup;
+var mineralsFound, armedCount, carriedCount, peakCarried;
+var hiddenCount, visibleCount, replantedCount;
+var minReplantedDx, avgReplantedDx;
+var allRes1500Count, totalResourceSum;
+var carriersAlive, carriersWithPowerup, carriersArrivedLeft;
+var harvestersAlive, harvestersMining, marinesAlive;
+var p1Minerals, baseMinerals, mineralsGained;
+var onScreenReplantedCount, errors, age, minPairDist, visibleMask;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Check true engine visibility via Bring using a distinct location per mineral index (1..4).
+// Switching location index on every call forces a cache miss in SC:R's Bring cache,
+// guaranteeing hidden minerals never inherit another mineral's cached Bring result.
+function isMineralVisible(idx, m) {
+    if (!T.isAlive(m)) return 0;
+    var mx = wread(m + 0x28);
+    var my = wread(m + 0x2A);
+    if (idx == 0) {
+        setBox(LOC_MIN_0, mx, my, 4);
+        if (Bring(P12, AtLeast, 1, UID_MINERAL_3, LOC_MIN_0)) return 1;
+    } else if (idx == 1) {
+        setBox(LOC_MIN_1, mx, my, 4);
+        if (Bring(P12, AtLeast, 1, UID_MINERAL_3, LOC_MIN_1)) return 1;
+    } else if (idx == 2) {
+        setBox(LOC_MIN_2, mx, my, 4);
+        if (Bring(P12, AtLeast, 1, UID_MINERAL_3, LOC_MIN_2)) return 1;
+    } else {
+        setBox(LOC_MIN_3, mx, my, 4);
+        if (Bring(P12, AtLeast, 1, UID_MINERAL_3, LOC_MIN_3)) return 1;
+    }
+    return 0;
+}
+
+// Scan CUnit pool once at startup to capture the 4 CHK-placed Neutral Mineral Field Type 3 units.
+function captureChkMinerals() {
+    for (var i = 0; i < 4; i++) {
+        mineralPtr[i]    = 0;
+        mineralOrigX[i]  = MIN_ORIG_X[i];
+        mineralOrigY[i]  = MIN_ORIG_Y[i];
+        mineralLocked[i] = 0;
+    }
+    var found = 0;
+    var ptr = CUNIT_BASE;
+    for (var idx = 0; idx < CUNIT_COUNT; idx++) {
+        if (wread(ptr + 0x64) == UID_MINERAL_3 && bread(ptr + 0x4C) == 11 && T.isAlive(ptr)) {
+            var mx = wread(ptr + 0x28);
+            var my = wread(ptr + 0x2A);
+            var matched = 999;
+            for (var s = 0; s < 4; s++) {
+                var dx = (mx >= MIN_ORIG_X[s]) ? (mx - MIN_ORIG_X[s]) : (MIN_ORIG_X[s] - mx);
+                var dy = (my >= MIN_ORIG_Y[s]) ? (my - MIN_ORIG_Y[s]) : (MIN_ORIG_Y[s] - my);
+                if (dx <= 16 && dy <= 16 && mineralPtr[s] == 0) {
+                    matched = s;
+                    break;
+                }
+            }
+            if (matched != 999) {
+                mineralPtr[matched]   = ptr;
+                mineralOrigX[matched] = mx;
+                mineralOrigY[matched] = my;
+                found += 1;
+                if (found == 4) break;
+            }
+        }
+        ptr += CUNIT_STRIDE;
+    }
+    mineralsFound = found;
+    if (found != 4) errors += 1;
+}
+
+// Synchronized [J]/[K]/[L] key bridge via unused P7/P8 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + KEY_J + k) != 0) {
+                if (!keyDown[k]) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    // Always remove carriers BEFORE removing minerals so carried powerups drop cleanly first.
+    RemoveUnit(UID_SCV,    P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_CC,     P1);
+    if (useChkMinerals == 0) {
+        RemoveUnit(UID_MINERAL_3, P12);
+    }
+    for (var i = 0; i < 4; i++) {
+        carrierPtr[i]      = 0;
+        harvesterPtr[i]    = 0;
+        mineralLocked[i]   = 0;
+        mineralVisTicks[i] = 0;
+        if (useChkMinerals == 0) mineralPtr[i] = 0;
+    }
+    marinePtr = 0;
+    ccPtr     = 0;
+}
+
+function resetMetrics() {
+    armedCount          = 0;
+    carriedCount        = 0;
+    peakCarried         = 0;
+    hiddenCount         = 0;
+    visibleCount        = 0;
+    replantedCount      = 0;
+    minReplantedDx      = 0;
+    avgReplantedDx      = 0;
+    allRes1500Count     = 0;
+    totalResourceSum    = 0;
+    carriersAlive       = 0;
+    carriersWithPowerup = 0;
+    carriersArrivedLeft = 0;
+    harvestersAlive     = 0;
+    harvestersMining    = 0;
+    marinesAlive        = 0;
+    mineralsGained         = 0;
+    onScreenReplantedCount = 0;
+    age                    = 0;
+    minPairDist            = 0;
+    visibleMask            = 0;
+}
+
+function beginRound(nextMode) {
+    mode = nextMode;
+    roundNum += 1;
+    ready = 0;
+    clearArena();
+    resetMetrics();
+    SetResources(P1, SetTo, 500, Ore);
+    baseMinerals = 500;
+    p1Minerals   = 500;
+    pendingSetup = 2;
+    aimCamera();
+}
+
+function finishSetup() {
+    // 1) Ensure 4 Neutral Mineral Fields (Type 3, 1500 ore) on the right crescent arc
+    if (useChkMinerals != 0) {
+        useChkMinerals = 0;
+    } else {
+        var found = 0;
+        for (var i = 0; i < 4; i++) {
+            // CreateUnit requires player < 8 and auto-assigns neutral resource types (178) to P12
+            var m = spawnChecked(UID_MINERAL_3, P1, MIN_ORIG_X[i], MIN_ORIG_Y[i]);
+            if (m != 0) {
+                wwrite(m + 0xD0, 1500);
+                mineralPtr[i]    = m;
+                mineralOrigX[i]  = wread(m + 0x28);
+                mineralOrigY[i]  = wread(m + 0x2A);
+                mineralLocked[i] = 0;
+                found += 1;
+            }
+        }
+        mineralsFound = found;
+    }
+
+    // 2) Apply core 1-byte order:97 write (Heist ON) or stock order:23 (Stock comparison)
+    for (var k = 0; k < 4; k++) {
+        if (mode != 0) T.armMineral(mineralPtr[k]);
+        else           T.restoreMineral(mineralPtr[k]);
+        mineralLocked[k]   = 0;
+        mineralVisTicks[k] = 0;
+    }
+
+    // 3) Spawn left empty Command Center natural
+    ccPtr = spawnChecked(UID_CC, P1, CC_X, CC_Y);
+    if (ccPtr != 0) {
+        dwwrite(ccPtr + 0xDC, dwread(ccPtr + 0xDC) | STATUS_INVINCIBLE);
+    }
+
+    // 4) Spawn 4 carrier SCVs (5 HP -> clean 1-shot drop by allied Marine)
+    for (var c = 0; c < 4; c++) {
+        var cu = spawnChecked(UID_SCV, P1, CARRIER_X[c], CARRIER_Y[c]);
+        if (cu != 0) {
+            dwwrite(cu + 0x08, 5 * 256); // 5 HP (Marine Gauss Rifle deals 6 -> instant 1-shot)
+            carrierPtr[c] = cu;
+        }
+    }
+
+    // 5) Spawn 4 full-HP harvesting SCVs on the far left of the Command Center
+    for (var h = 0; h < 4; h++) {
+        harvesterPtr[h] = spawnChecked(UID_SCV, P1, HARV_X[h], HARV_Y[h]);
+    }
+
+    // 6) Spawn 1 allied Marine in the center-left
+    marinePtr = spawnChecked(UID_MARINE, P1, MARINE_X, MARINE_Y);
+    if (marinePtr != 0) {
+        dwwrite(marinePtr + 0xDC, dwread(marinePtr + 0xDC) | STATUS_INVINCIBLE);
+    }
+
+    SetResources(P1, SetTo, 500, Ore);
+    baseMinerals = 500;
+    p1Minerals   = 500;
+    ready = 1;
+    age   = 0;
+    aimCamera();
+}
+
+function refreshMetrics() {
+    var nFound    = 0;
+    var nArmed    = 0;
+    var nCarried  = 0;
+    var nHidden   = 0;
+    var nVisible  = 0;
+    var nReplant  = 0;
+    var nOnScreen = 0;
+    var nRes1500  = 0;
+    var resSum    = 0;
+    var minDx     = 9999;
+    var sumDx     = 0;
+    var vMask     = 0;
+
+    for (var i = 0; i < 4; i++) {
+        var m = mineralPtr[i];
+        mineralCurX[i] = 0;
+        mineralCurY[i] = 0;
+        if (!T.isAlive(m)) continue;
+        nFound += 1;
+
+        var mx = wread(m + 0x28);
+        var my = wread(m + 0x2A);
+        mineralCurX[i] = mx;
+        mineralCurY[i] = my;
+
+        var vis = isMineralVisible(i, m);
+        if (vis != 0) {
+            nVisible += 1;
+            vMask |= (1 << i);
+        } else {
+            nHidden += 1;
+        }
+
+        var car = T.isCarried(m);
+        if (car != 0) nCarried += 1;
+
+        var dx = (mineralOrigX[i] > mx) ? (mineralOrigX[i] - mx) : 0;
+
+        // Require 2 consecutive truly visible frames at the relocated site before locking
+        // order:97 -> 23 so UnhideUnit() is 100% finished first.
+        if (vis != 0 && car == 0 && dx >= MIN_SHIFT_PX) {
+            mineralVisTicks[i] += 1;
+        } else {
+            mineralVisTicks[i] = 0;
+        }
+
+        if (mode != 0 && mineralLocked[i] == 0 && mineralVisTicks[i] >= 2) {
+            if (T.lockReplanted(m, mineralOrigX[i], MIN_SHIFT_PX, vis) != 0) {
+                mineralLocked[i] = 1;
+            }
+        }
+
+        var ord = bread(m + 0x4D);
+        if (ord == T.ORD_POWERUP_IDLE) nArmed += 1;
+
+        var amt = T.getResourceAmount(m);
+        resSum += amt;
+        if (amt == 1500) nRes1500 += 1;
+
+        if (vis != 0 && car == 0 && dx >= MIN_SHIFT_PX) {
+            nReplant += 1;
+            sumDx += dx;
+            if (dx < minDx) minDx = dx;
+            // Strict on-screen natural bounds: world_x in [CAM_X-240..CAM_X+80], world_y in [CAM_Y-125..CAM_Y+25]
+            if (mx >= (CAM_X - 240) && mx <= (CAM_X + 80) && my >= (CAM_Y - 125) && my <= (CAM_Y + 25)) {
+                nOnScreen += 1;
+            }
+        }
+    }
+
+    // Compute minimum pairwise Chebyshev distance among the 4 minerals (must be >= 48px, non-overlapping)
+    var pDist = 9999;
+    if (nFound == 4) {
+        for (var a = 0; a < 4; a++) {
+            for (var b = a + 1; b < 4; b++) {
+                var pdx = (mineralCurX[a] >= mineralCurX[b]) ? (mineralCurX[a] - mineralCurX[b]) : (mineralCurX[b] - mineralCurX[a]);
+                var pdy = (mineralCurY[a] >= mineralCurY[b]) ? (mineralCurY[a] - mineralCurY[b]) : (mineralCurY[b] - mineralCurY[a]);
+                var d = (pdx >= pdy) ? pdx : pdy;
+                if (d < pDist) pDist = d;
+            }
+        }
+    } else {
+        pDist = 0;
+    }
+
+    var nCarAlive = 0;
+    var nCarPow   = 0;
+    var nCarLeft  = 0;
+    for (var c = 0; c < 4; c++) {
+        var cu = carrierPtr[c];
+        if (T.isAlive(cu)) {
+            nCarAlive += 1;
+            var cx   = wread(cu + 0x28);
+            var cord = bread(cu + 0x4D);
+            if ((bread(cu + 0xE0) & 4) != 0 && dwread(cu + 0xC0) != 0) {
+                nCarPow += 1;
+                if (cx <= 1012 && (cord == 2 || cord == 3)) {
+                    nCarLeft += 1;
+                }
+            }
+        }
+    }
+
+    var nHarvAlive  = 0;
+    var nHarvMining = 0;
+    for (var h = 0; h < 4; h++) {
+        var hu = harvesterPtr[h];
+        if (T.isAlive(hu)) {
+            nHarvAlive += 1;
+            var hord = bread(hu + 0x4D);
+            if (hord >= ORD_MINING_MIN && hord <= ORD_MINING_MAX) {
+                nHarvMining += 1;
+            }
+        }
+    }
+
+    var nMar = T.isAlive(marinePtr) ? 1 : 0;
+
+    mineralsFound          = nFound;
+    armedCount             = nArmed;
+    carriedCount           = nCarried;
+    if (nCarried > peakCarried) peakCarried = nCarried;
+    hiddenCount            = nHidden;
+    visibleCount           = nVisible;
+    replantedCount         = nReplant;
+    minReplantedDx         = (nReplant > 0) ? minDx : 0;
+    avgReplantedDx         = (nReplant > 0) ? (sumDx / nReplant) : 0;
+    allRes1500Count        = nRes1500;
+    totalResourceSum       = resSum;
+    carriersAlive          = nCarAlive;
+    carriersWithPowerup    = nCarPow;
+    carriersArrivedLeft    = nCarLeft;
+    harvestersAlive        = nHarvAlive;
+    harvestersMining       = nHarvMining;
+    marinesAlive           = nMar;
+    onScreenReplantedCount = nOnScreen;
+    minPairDist            = pDist;
+    visibleMask            = vMask;
+
+    p1Minerals = dwread(P1_MINERALS);
+    if (p1Minerals > baseMinerals) mineralsGained = p1Minerals - baseMinerals;
+    else                           mineralsGained = 0;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2 && roundNum == 0) {
+        beginRound(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1)      beginRound(1);
+        else if (r == 2) beginRound(0);
+        else             beginRound(mode);
+        return;
+    }
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) finishSetup();
+        refreshMetrics();
+        return;
+    }
+
+    if (ready != 0) age += 1;
+    refreshMetrics();
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Capture the 4 CHK-placed Neutral Mineral Fields (Type 3, 1500 ore)
+    captureChkMinerals();
+
+    // Full daylight vision strictly outside the arena (y = 768 & 1152)
+    setBox(WORK,  768,  768, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024,  768, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280,  768, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK,  768, 1152, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 1152, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 1152, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible supply & anti-victory anchors (far from arena)
+    var aDep = spawnRaw(UID_DEPOT, P1, 160, 160);
+    if (aDep != 0) dwwrite(aDep + 0xDC, dwread(aDep + 0xDC) | STATUS_INVINCIBLE);
+    var aP2 = spawnRaw(UID_CC, P2, 384, 160);
+    if (aP2 != 0) dwwrite(aP2 + 0xDC, dwread(aP2 + 0xDC) | STATUS_INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                200);
+    SetDeaths(P8, SetTo, mode,                201);
+    SetDeaths(P8, SetTo, ready,               202);
+    SetDeaths(P8, SetTo, roundNum,            203);
+    SetDeaths(P8, SetTo, mineralsFound,       204);
+    SetDeaths(P8, SetTo, armedCount,          205);
+    SetDeaths(P8, SetTo, carriedCount,        206);
+    SetDeaths(P8, SetTo, peakCarried,         207);
+    SetDeaths(P8, SetTo, hiddenCount,         208);
+    SetDeaths(P8, SetTo, visibleCount,        209);
+    SetDeaths(P8, SetTo, replantedCount,      210);
+    SetDeaths(P8, SetTo, minReplantedDx,      211);
+    SetDeaths(P8, SetTo, avgReplantedDx,      212);
+    SetDeaths(P8, SetTo, allRes1500Count,     213);
+    SetDeaths(P8, SetTo, totalResourceSum,    214);
+    SetDeaths(P8, SetTo, carriersAlive,       215);
+    SetDeaths(P8, SetTo, carriersWithPowerup, 216);
+    SetDeaths(P8, SetTo, carriersArrivedLeft, 217);
+    SetDeaths(P8, SetTo, harvestersAlive,     218);
+    SetDeaths(P8, SetTo, harvestersMining,    219);
+    SetDeaths(P8, SetTo, marinesAlive,        220);
+    SetDeaths(P8, SetTo, p1Minerals,          221);
+    SetDeaths(P8, SetTo, mineralsGained,         222);
+    SetDeaths(P8, SetTo, onScreenReplantedCount, 223);
+    SetDeaths(P8, SetTo, errors,                 224);
+    SetDeaths(P8, SetTo, age,                    225);
+    SetDeaths(P8, SetTo, minPairDist,            226);
+    SetDeaths(P8, SetTo, visibleMask,            227);
+}
+
+function drawHud() {
+    observe();
+    if (roundNum == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode != 0) {
+        hud.printfAt(9, "\x03Mineral Heist (order 97): \x07{} Carried  {} Replanted\x04 | \x07{} Ore\x04 (1500/patch)",
+            carriedCount, replantedCount, totalResourceSum);
+        hud.printAt(10, "\x07[J] Mineral Heist ON   \x04[K] Stock Mineral   [L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Stock Mineral (order 23): \x07{} Carried  {} Replanted\x04 | \x07{} Ore\x04 (Immovable)",
+            carriedCount, replantedCount, totalResourceSum);
+        hud.printAt(10, "\x04[J] Mineral Heist ON   \x07[K] Stock Mineral   [L] Reset");
+    }
+
+    setcurpl(cp);
+}

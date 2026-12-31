@@ -1,0 +1,166 @@
+// Rally Power Switchboard: right-click a unit with one gateway, and base power moves to that unit.
+//
+// Protoss power is one linked list of providers. Each provider keeps the link to the next one in the
+// same four bytes where a production building keeps its rally unit. So a gateway that has joined the
+// list as the only provider uses its rally unit as "the next provider":
+//
+//   1) The psi field order makes the gateway the head of the provider list. It never asks for a Pylon.
+//   2) A right-click on a unit makes that unit the rally unit, which links it behind the gateway.
+//   3) A right-click on empty ground clears the rally unit, which cuts the link.
+//   4) The power check walks the list and only looks at owner and current position, so the field
+//      follows the unit. When the unit dies or boards a transport, the engine clears the link itself.
+//   5) Power is counted again only when something was placed on the map, so a helper unit is created
+//      and removed far away whenever the rally unit changes or has moved.
+//
+// Rules for using it in a map:
+//   - No Pylons, or they are cut off the list by the first right-click.
+//   - The list must never loop. A gateway that rallies to itself would loop forever, so rally buildings
+//     are created click-through (spawnClickThrough) and are selected with a control group key. The
+//     whitelist in stepSwitch is the second lock.
+//   - Keep the registered gateway invincible and never remove it. Only a Pylon leaves the list on death.
+
+const NEXT_UNIT  = 0x628438;
+const TRAITS     = 0x664080;    // ability flags, 4 bytes per unit type
+const UNIT_TABLE = 0x59CCA8;
+const UNIT_SIZE  = 336;
+const GROUPS     = 0x57FE60;    // control groups: 18 per player, 12 unit tags each
+
+const TRAIT_SUBUNIT  = 0x10;
+const ORD_PSI_FIELD  = 164;
+const STATE_DONE     = 0x00000001;
+const STATE_NO_POWER = 0x00000400;
+const STATE_NO_HURT  = 0x04000000;
+
+const UID_ZEALOT  = 65;
+const UID_DRAGOON = 66;
+const UID_HELPER  = 94;         // Kakaru, never visible
+
+const MOVE_STEP = 8;            // count power again after the carrier moved this many pixels
+
+var lastCarrier = 0;
+var lastX = 0;
+var lastY = 0;
+var recounts = 0;
+var rejected = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getX(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+function isPowered(u) {
+    if (isAlive(u) == 0) return 0;
+    const state = dwread(u + 0xDC);
+    if ((state & STATE_DONE) == 0) return 0;
+    if ((state & STATE_NO_POWER) != 0) return 0;
+    return 1;
+}
+
+function makeInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | STATE_NO_HURT);
+}
+
+// Creates a unit the mouse cannot pick. It can still be selected with a control group key.
+function spawnClickThrough(uid, loc, owner) {
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    var traits = dwread(TRAITS + uid * 4);
+    dwwrite(TRAITS + uid * 4, traits | TRAIT_SUBUNIT);
+    CreateUnit(1, uid, loc, owner);
+    dwwrite(TRAITS + uid * 4, traits);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function unitTag(u) {
+    return (((u - UNIT_TABLE) / UNIT_SIZE + 1) + bread(u + 0xA5) * 2048) & 0xFFFF;
+}
+
+// Stores one unit as a control group, so the matching number key selects it.
+function setGroup(player, key, u) {
+    if (isAlive(u) == 0) return 0;
+    const at = GROUPS + player * 0x360 + key * 0x30;
+    dwwrite(at, unitTag(u));
+    for (var i = 1; i < 12; i++) dwwrite(at + i * 4, 0);
+    return 1;
+}
+
+function getRallyUnit(gate) {
+    if (isAlive(gate) == 0) return 0;
+    return dwread(gate + 0xFC);
+}
+
+function clearRallyUnit(gate) {
+    dwwrite(gate + 0xFC, 0);
+}
+
+// Makes the gateway the only power provider. Call it once per gateway.
+function registerSwitch(gate) {
+    if (isAlive(gate) == 0) return 0;
+    dwwrite(gate + 0xF8, 0);
+    dwwrite(gate + 0xFC, 0);
+    bwrite(gate + 0x4D, ORD_PSI_FIELD);
+    bwrite(gate + 0x85, 0);
+    return 1;
+}
+
+function isAllowedCarrier(gate, u) {
+    if (u == gate) return 0;
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4C) != bread(gate + 0x4C)) return 0;
+    const uid = wread(u + 0x64);
+    if (uid == UID_ZEALOT || uid == UID_DRAGOON) return 1;
+    return 0;
+}
+
+// Placing any unit makes the engine count the power of every building again on the next frame.
+function requestRecount(loc, owner) {
+    CreateUnit(1, UID_HELPER, loc, owner);
+    RemoveUnit(UID_HELPER, owner);
+    recounts += 1;
+}
+
+function absDiff(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+// Run once per frame. The link is checked first, and only a clean link is ever counted.
+function stepSwitch(gate, helperLoc, owner) {
+    if (isAlive(gate) == 0) return;
+    var dirty = 0;
+    var carrier = dwread(gate + 0xFC);
+    if (carrier != 0) {
+        if (isAllowedCarrier(gate, carrier) == 0) {
+            dwwrite(gate + 0xFC, 0);
+            carrier = 0;
+            rejected += 1;
+            dirty = 1;
+        }
+    }
+    if (carrier != lastCarrier) dirty = 1;
+    if (carrier != 0) {
+        var x = wread(carrier + 0x28);
+        var y = wread(carrier + 0x2A);
+        if (absDiff(x, lastX) >= MOVE_STEP || absDiff(y, lastY) >= MOVE_STEP) dirty = 1;
+        if (dirty != 0) {
+            lastX = x;
+            lastY = y;
+        }
+    }
+    lastCarrier = carrier;
+    if (dirty != 0) requestRecount(helperLoc, owner);
+}

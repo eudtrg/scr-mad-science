@@ -1,0 +1,80 @@
+// Live Fog Eye: asks, every frame, whether one player can see one spot on the map right now.
+//
+// The eye is a parked Map Revealer. It is given order 133, the order a unit carries out when it was
+// told to right-click a spot that is still hidden in fog. The second stage of that order looks at the
+// live fog of the eye's owner on the target tile:
+//   - fog there      : nothing happens and the order stays on the unit
+//   - visible there  : the order is finished and the unit falls back to its idle order
+// So the order number left on the unit one frame later is the answer. A Map Revealer does nothing on a
+// right-click, so the eye never walks, never shoots and never opens the fog on its target.
+//
+// Skipping the first stage is the key. That stage only makes the unit travel, and an eye that cannot
+// travel would wait in it forever.
+
+const UID_EYE  = 101;   // Map Revealer
+const ORD_LOOK = 133;
+const ORD_REST = 23;    // idle order of a Map Revealer
+
+const STAGE_TRAVEL = 0;
+const STAGE_LOOK   = 1;
+
+const FOG     = 0;
+const VISIBLE = 1;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isEye(u) {
+    if (isAlive(u) == 0) return 0;
+    if (wread(u + 0x64) != UID_EYE) return 0;
+    return 1;
+}
+
+function aim(eye, x, y, stage) {
+    if (isEye(eye) == 0) return;
+    wwrite(eye + 0x58, x);
+    wwrite(eye + 0x5A, y);
+    dwwrite(eye + 0x5C, 0);
+    bwrite(eye + 0x4E, stage);
+    bwrite(eye + 0x85, 0);
+    bwrite(eye + 0x4D, ORD_LOOK);
+}
+
+// Point the eye at a spot. Call it every frame; read() gives the answer on the next frame.
+function look(eye, x, y) {
+    aim(eye, x, y, STAGE_LOOK);
+}
+
+// The same order from its first stage. The eye never gets to look, so the answer is always FOG.
+function lookWithoutKey(eye, x, y) {
+    aim(eye, x, y, STAGE_TRAVEL);
+}
+
+// Answer to the look() of the previous frame.
+function read(eye) {
+    if (isEye(eye) == 0) return FOG;
+    if (bread(eye + 0x4D) == ORD_LOOK) return FOG;
+    return VISIBLE;
+}
+
+// Hand the unit back to its own idle order. Nothing else was changed, so nothing else needs undoing.
+function release(eye) {
+    if (isEye(eye) == 0) return;
+    wwrite(eye + 0x58, 0);
+    wwrite(eye + 0x5A, 0);
+    dwwrite(eye + 0x5C, 0);
+    bwrite(eye + 0x4E, 0);
+    bwrite(eye + 0x4D, ORD_REST);
+}
+
+function isReleased(eye) {
+    if (isEye(eye) == 0) return 0;
+    if (bread(eye + 0x4D) != ORD_REST) return 0;
+    if (dwread(eye + 0x58) != 0) return 0;
+    return 1;
+}

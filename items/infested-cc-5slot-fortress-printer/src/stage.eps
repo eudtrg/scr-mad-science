@@ -1,0 +1,294 @@
+// Desert stage: a Hatchery on the left, an Infested Command Center on the right, no Drones at all.
+//   Both buildings get the same five orders. The Hatchery never starts. The Infested Command Center
+//   puts three Sunken and two Spore Colonies around itself, they stop an attack, then it lifts off,
+//   lands in front of an enemy building and makes three more.
+//   [J] Send the attack now   [L] Restart
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_AIM   = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+
+const NEXT_UNIT  = 0x628438;
+const FIRST_UNIT = 0x628430;
+const VK_ARRAY   = 0x596A18;
+const KEY_J      = 0x4A;
+const KEY_L      = 0x4C;
+const ORE        = 0x57F0F0;
+const GAS        = 0x57F120;
+const COMPLETED  = 0x584DE4;   // finished units, 4 bytes per player, 12 players per unit type
+const BUILD_TIME = 0x660428;   // 2 bytes per unit type
+const BODY_BOX   = 0x6617C8;   // left, up, right, down, 2 bytes each
+const COOLDOWN   = 0x656FB8;   // 1 byte per weapon
+const TENTACLE   = 53;
+const BLAST      = 0x6566F8;   // 1 byte per weapon
+const BLAST_ENEMY_ONLY = 3;
+const BLAST_NEAR = 0x656888;   // full, half and quarter damage, 2 bytes per weapon
+const BLAST_MID  = 0x6570C8;
+const BLAST_FAR  = 0x657780;
+
+const UID_ZERGLING  = 37;
+const UID_MUTALISK  = 43;
+const UID_REVEALER  = 101;
+const UID_DEPOT     = 109;
+const UID_DEN       = 135;     // Hydralisk Den
+
+const INVINCIBLE = 0x04000000;
+const IN_AIR     = 0x04;
+const ORD_LIFT   = 72;
+const ORD_RISE   = 74;
+
+const TOWER_TIME = 16;         // shortened so that the whole story fits into one clip
+const FLY_SPEED  = 2400;
+const FLY_ACCEL  = 160;
+const BRAKE      = 0x6C9930;   // braking distance per flight entry, 4 bytes
+const FACTORY_FLIGHT = 17;
+const START_ORE  = 700;        // five orders on each side and three more, 50 each, one is left over
+const START_GAS  = 100;
+
+const CAM_Y   = 992;
+const CAM_X1  = 800;
+const CAM_X2  = 1320;
+const PAN     = 26;
+const HATCH_X = 576;
+const PLANT_X = 960;
+const PLANT_Y = 944;
+const DEN_X   = 1552;
+const DEN_Y   = 960;
+const DEN_HEALTH = 100;
+
+const LINGS = 16;
+const MUTAS = 6;
+const LING_HEALTH = 20;        // one tentacle each
+const MUTA_HEALTH = 15;        // one spore each
+
+const hud = StringBuffer(1024);
+var tick, sTick, runs, errors, camX, camLeft, prevJ, prevL;
+var hatchery, plant, den;
+var queued, waiting, sunkens, spores, towers, guarding, lings, mutas;
+var attackAt, leaveAt, liftAt, landAt, clearAt, denAt, wrongType, started, mostQueued, mostWaiting, printedAway;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, camX, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 32);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function hide(uid, owner, x, y) {
+    var u = spawnU(uid, owner, x, y);
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function countQueue(u) {
+    var n = 0;
+    if (T.isAlive(u) == 0) return 0;
+    for (var i = 0; i < 5; i++) {
+        if (wread(u + 0x98 + i * 2) != T.EMPTY_SLOT) n += 1;
+    }
+    return n;
+}
+
+function beginRun() {
+    setloc(LOC_ARENA, 384, 640, 1952, 1344);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    hatchery = 0; plant = 0; den = 0;
+    runs += 1;
+    sTick = 0; camX = CAM_X1; camLeft = 6;
+    attackAt = 0; leaveAt = 0; liftAt = 0; landAt = 0; clearAt = 0; denAt = 0;
+    wrongType = 0; started = 0; mostQueued = 0; mostWaiting = 0; printedAway = 0;
+    aimCamera();
+}
+
+function spawnSet() {
+    dwwrite(ORE, START_ORE);         // here, because removing the old Hatchery pays its queue back
+    dwwrite(GAS, START_GAS);
+    for (var k = 0; k < 5; k++) {
+        spawnU(UID_REVEALER, P1, 480 + 320 * k, 720);
+        spawnU(UID_REVEALER, P1, 480 + 320 * k, 1024);
+    }
+    hatchery = spawnU(T.UID_HATCHERY, P1, HATCH_X, PLANT_Y);
+    if (hatchery != 0) bwrite(hatchery + 0x4D, T.ORD_NOTHING);     // no larvae, no more creep
+    plant = spawnU(T.UID_FACTORY, P1, PLANT_X, PLANT_Y);
+    den = spawnU(UID_DEN, P2, DEN_X, DEN_Y);
+    if (den != 0) dwwrite(den + 0x08, DEN_HEALTH * 256);
+}
+
+function towerData(uid) {
+    wwrite(BUILD_TIME + uid * 2, TOWER_TIME);
+    dwwrite(BODY_BOX + uid * 8, 31 + 24 * 65536);        // a little wider, so that they do not overlap
+    dwwrite(BODY_BOX + uid * 8 + 4, 32 + 24 * 65536);
+}
+
+function initStage() {
+    T.enable();
+    towerData(T.UID_SUNKEN);
+    towerData(T.UID_SPORE);
+    // Only for the length of the clip: the tentacle also hits the Zerglings right next to its target.
+    bwrite(COOLDOWN + TENTACLE, 18);
+    bwrite(BLAST + TENTACLE, BLAST_ENEMY_ONLY);
+    wwrite(BLAST_NEAR + TENTACLE * 2, 40);
+    wwrite(BLAST_MID + TENTACLE * 2, 40);
+    wwrite(BLAST_FAR + TENTACLE * 2, 40);
+    dwwrite(BRAKE + FACTORY_FLIGHT * 4, FLY_SPEED * FLY_SPEED / FLY_ACCEL / 2);
+    hide(UID_DEPOT, P1, 160, 1760);
+    hide(UID_DEPOT, P2, 416, 1760);
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    beginRun();
+}
+
+function attack() {
+    if (attackAt != 0) return;
+    attackAt = sTick;
+    for (var i = 0; i < LINGS; i++) {
+        var l = spawnU(UID_ZERGLING, P2, 1168 + (i / 2) * 28, 912 + (i % 2) * 64);
+        if (l != 0) dwwrite(l + 0x08, LING_HEALTH * 256);
+    }
+    for (var k = 0; k < MUTAS; k++) {
+        var m = spawnU(UID_MUTALISK, P2, 1200 + (k / 2) * 64, 832 + (k % 2) * 48);
+        if (m != 0) dwwrite(m + 0x08, MUTA_HEALTH * 256);
+    }
+    boxLoc(LOC_AIM, PLANT_X + 32, PLANT_Y + 32, 32);
+    Order(UID_ZERGLING, P2, LOC_ARENA, Attack, LOC_AIM);
+    Order(UID_MUTALISK, P2, LOC_ARENA, Attack, LOC_AIM);
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var j = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_J) != 0) j = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) beginRun();
+    else if (j != 0 && prevJ == 0 && sTick > 4) attack();
+    prevJ = j;
+    prevL = l;
+}
+
+function countUnits() {
+    towers = 0; guarding = 0; lings = 0; mutas = 0;
+    for (var u = dwread(FIRST_UNIT); u != 0; u = dwread(u + 4)) {
+        var t = wread(u + 0x64);
+        if (t == UID_ZERGLING) lings += 1;
+        if (t == UID_MUTALISK) mutas += 1;
+        if (t != T.UID_SUNKEN && t != T.UID_SPORE) continue;
+        towers += 1;
+        var o = bread(u + 0x4D);
+        if (o == T.ORD_GUARD || o == T.ORD_GUARD + 1 || o == T.ORD_GUARD + 2) guarding += 1;
+    }
+}
+
+function flight() {
+    var o = bread(plant + 0x4D);
+    if (leaveAt == 0 && (o == ORD_LIFT || o == ORD_RISE)) leaveAt = sTick;
+    if ((dwread(plant + 0xDC) & IN_AIR) != 0) {
+        if (liftAt == 0) liftAt = sTick;
+        dwwrite(plant + 0x34, FLY_SPEED);
+        wwrite(plant + 0x48, FLY_ACCEL);
+    } else if (liftAt != 0 && landAt == 0) landAt = sTick;
+    if (leaveAt != 0 && sTick > leaveAt + 8 && camX < CAM_X2) {
+        camX += PAN;
+        if (camX > CAM_X2) camX = CAM_X2;
+        camLeft = 1;
+    }
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (sTick < 3) { aimCamera(); return; }
+    if (sTick == 3) spawnSet();
+    T.beginFrame();
+    T.feed(hatchery);
+    T.feed(plant);
+    T.showQueue(hatchery, 1);
+    T.showQueue(plant, 0);
+
+    queued  = countQueue(plant);
+    waiting = countQueue(hatchery);
+    if (queued  > mostQueued)  mostQueued  = queued;
+    if (waiting > mostWaiting) mostWaiting = waiting;
+    sunkens = dwread(COMPLETED + T.UID_SUNKEN * 48);
+    spores  = dwread(COMPLETED + T.UID_SPORE * 48);
+    countUnits();
+    if (T.isAlive(plant) == 0) wrongType = 2;
+    else {
+        if (wread(plant + 0x64) != T.UID_FACTORY) wrongType = 1;
+        flight();
+    }
+    if (hatchery != 0 && dwread(hatchery + 0xEC) != 0) started = 1;
+    if (sunkens + spores >= 3) attack();
+    if (attackAt != 0 && sTick > attackAt + 2 && clearAt == 0 && lings + mutas == 0) clearAt = sTick;
+    if (landAt != 0 && sunkens + spores > 5) printedAway = sunkens + spores - 5;
+    if (den != 0 && denAt == 0 && T.isAlive(den) == 0) denAt = sTick;
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, sTick,       200);
+    SetDeaths(P8, SetTo, runs,        201);
+    SetDeaths(P8, SetTo, queued,      202);
+    SetDeaths(P8, SetTo, waiting,     203);
+    SetDeaths(P8, SetTo, dwread(ORE), 204);
+    SetDeaths(P8, SetTo, sunkens,     205);
+    SetDeaths(P8, SetTo, spores,      206);
+    SetDeaths(P8, SetTo, towers,      207);
+    SetDeaths(P8, SetTo, guarding,    208);
+    SetDeaths(P8, SetTo, lings,       209);
+    SetDeaths(P8, SetTo, mutas,       210);
+    SetDeaths(P8, SetTo, wrongType,   211);
+    SetDeaths(P8, SetTo, started,     212);
+    SetDeaths(P8, SetTo, mostQueued,  213);
+    SetDeaths(P8, SetTo, mostWaiting, 214);
+    SetDeaths(P8, SetTo, errors,      215);
+    SetDeaths(P8, SetTo, attackAt,    216);
+    SetDeaths(P8, SetTo, clearAt,     217);
+    SetDeaths(P8, SetTo, liftAt,      218);
+    SetDeaths(P8, SetTo, landAt,      219);
+    SetDeaths(P8, SetTo, printedAway, 220);
+    SetDeaths(P8, SetTo, denAt,       221);
+    SetDeaths(P8, SetTo, camX,        222);
+    var o = 0; var x = 0;
+    if (T.isAlive(plant) != 0) { o = bread(plant + 0x4D); x = wread(plant + 0x28); }
+    SetDeaths(P8, SetTo, o,           223);
+    SetDeaths(P8, SetTo, x,           224);
+    SetDeaths(P8, SetTo, lings + mutas, 225);
+    SetDeaths(P8, SetTo, leaveAt,     227);
+    SetDeaths(P8, SetTo, dwread(GAS), 226);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (landAt != 0) {
+        hud.printfAt(9, "\x07New front, new fortress   \x04Towers made here: {}/3", printedAway);
+    } else if (leaveAt != 0) {
+        hud.printAt(9, "\x07The factory flies to the next front");
+    } else if (attackAt != 0) {
+        hud.printfAt(9, "\x07Fresh towers open fire   \x04Enemies left: {}", lings + mutas);
+    } else if (mostQueued != 0) {
+        hud.printfAt(9, "\x07Infested Command Center makes towers   \x04Ready: {}/5   Drones: 0", sunkens + spores);
+    } else {
+        hud.printfAt(9, "\x03Hatchery, same buttons:   \x04Orders: {}/5   Progress: 0%", waiting);
+    }
+    hud.printAt(10, "\x04[J] Send the attack   [L] Restart");
+    setcurpl(cp);
+}

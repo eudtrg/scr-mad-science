@@ -1,0 +1,555 @@
+// Obstacle-Unlocked Narrow Drop Teleport Stage (100% Pure Vanilla CHK, EUD 0B)
+//   Jungle (ERA=4) twin mirror-symmetric U-peninsulas across twin 2-tile (64px) blue rivers:
+//     Left  U-Peninsula: Mainland (tx 24..27) | 2-tile Blue River (28..29) | 1-tile Dike (tx 30)
+//                        + 1-tile U-connecting neck along bottom (ty 31).
+//     Right U-Peninsula: 1-tile Dike (tx 33) | 2-tile Blue River (34..35) | Mainland (tx 36..39)
+//                        + 1-tile U-connecting neck along bottom (ty 31).
+//   Beat 1: Left Overlord over EMPTY 1-tile dike clicks Unload All -> 0/2 dropped (instant fail!).
+//   Beat 2: Right Overlord clicks Unload All over ZERGLING-BLOCKED 1-tile dike -> 2/2 Ultralisks
+//           teleport straight across the 2-tile blue river onto Right Mainland!
+//   Beat 3: Waiting Left Zergling sprints across the 1-tile U-neck onto Left 1-tile dike right
+//           below Left Overlord -> retrying Unload All instantly teleports 2/2 Ultralisks across
+//           the 2-tile blue river onto Left Mainland!
+import tech as T;
+
+const LOC_SRC   = $L("Location 1");
+const LOC_ARENA = $L("Location 2");
+const LOC_LEFT  = $L("Location 3");
+const LOC_RIGHT = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_L     = 0x4C;
+
+// Camera: screen_x = world_x - 704, screen_y = world_y - 784
+// Safe 960x384 blind crop = screen_y 0..256 (video_y 0..384), 2-line HUD = screen_y 259..283.
+const CAM_X = 1024;
+const CAM_Y = 976;
+
+// Loading pad centers on Left & Right Mainlands
+const L_LOAD_X = 832;  // screen_x = 128
+const R_LOAD_X = 1216; // screen_x = 512
+const HOVER_Y  = 852;  // ty=26 center -> screen_y = 68 (leaves screen_y=108 fully unobstructed!)
+const DROP_Y   = 880;  // ty=27 center -> screen_y = 96 (8px overlap with Zergling at y=892!)
+
+// Twin 1-tile vertical dike X centers (separated by 2-tile center water divider tx 31..32)
+const L_DIKE_X = 976;  // tx=30 center -> screen_x = 272
+const R_DIKE_X = 1072; // tx=33 center -> screen_x = 368
+
+// Mainland X boundaries (strictly across the 2-tile blue rivers!)
+const L_MAIN_MAX_X = 895;  // tx=24..27 -> world_x 768..895
+const R_MAIN_MIN_X = 1152; // tx=36..39 -> world_x 1152..1279
+
+// Zergling positions
+const L_ZL_START_X = 880;  // tx=27 center -> screen_x = 176 (waiting at Left U-bridge entrance)
+const L_ZL_START_Y = 1008; // ty=31 center -> screen_y = 224
+const ZL_BLOCK_Y   = 892;  // screen_y = 108 (100% visible below Overlord & overlaps drop at y=880!)
+const R_ZL_START_X = 1072; // tx=33 center -> screen_x = 368
+const R_ZL_START_Y = 892;  // screen_y = 108
+
+// Phases
+const PHASE_SETUP          = 0;
+const PHASE_BOARDING       = 1;
+const PHASE_READY          = 2;
+const PHASE_BEAT1_FAIL     = 3;
+const PHASE_BEAT2_TELEPORT = 4;
+const PHASE_BEAT3_BLOCKED  = 5;
+const PHASE_BEAT3_TELEPORT = 6;
+
+const leftUltras  = EUDArray(2);
+const rightUltras = EUDArray(2);
+
+const hud = StringBuffer(1024);
+
+var uLeftOvl  = 0;
+var uRightOvl = 0;
+var uLeftZl   = 0;
+var uRightZl  = 0;
+
+var tick             = 0;
+var phase            = 0;
+var phaseAge         = 0;
+var ready            = 0;
+var leftDispatched   = 0;
+var rightDispatched  = 0;
+var leftUnloadSeen   = 0;
+var leftUnloadSettle = 0;
+var pendingReset     = 0;
+var resetCount       = 0;
+var keyLPrev         = 0;
+var errors           = 0;
+
+// Telemetry (P8 Deaths 200..227)
+var p1VentralSacs           = 0;
+var leftLoadedCount         = 0;
+var rightLoadedCount        = 0;
+var leftMainlandUltras      = 0;
+var rightMainlandUltras     = 0;
+var leftDikeOrBridgeUltras  = 0;
+var rightDikeOrBridgeUltras = 0;
+var leftUnloadAttempted     = 0;
+var rightUnloadAttempted    = 0;
+var leftOvlX                = 0;
+var leftOvlY                = 0;
+var rightOvlX               = 0;
+var rightOvlY               = 0;
+var leftZlX                 = 0;
+var leftZlY                 = 0;
+var rightZlX                = 0;
+var rightZlY                = 0;
+var leftZlOnDike            = 0;
+var rightZlOnDike           = 0;
+var leftUltra0X             = 0;
+var rightUltra0X            = 0;
+var leftOvlOrder            = 0;
+var rightOvlOrder           = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function aimCamera() {
+    boxLoc(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnBldg(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 16);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 704, 768, 1344, 1088);
+    RemoveUnitAt(All, T.UID_ULTRALISK, LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_OVERLORD,  LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_ZERGLING,  LOC_ARENA, P1);
+
+    uLeftOvl  = 0;
+    uRightOvl = 0;
+    uLeftZl   = 0;
+    uRightZl  = 0;
+    leftUltras[0]  = 0;
+    leftUltras[1]  = 0;
+    rightUltras[0] = 0;
+    rightUltras[1] = 0;
+}
+
+function resetMetrics() {
+    phase                   = PHASE_SETUP;
+    phaseAge                = 0;
+    ready                   = 0;
+    leftDispatched          = 0;
+    rightDispatched         = 0;
+    leftUnloadSeen          = 0;
+    leftUnloadSettle        = 0;
+    leftLoadedCount         = 0;
+    rightLoadedCount        = 0;
+    leftMainlandUltras      = 0;
+    rightMainlandUltras     = 0;
+    leftDikeOrBridgeUltras  = 0;
+    rightDikeOrBridgeUltras = 0;
+    leftUnloadAttempted     = 0;
+    rightUnloadAttempted    = 0;
+    leftOvlX                = 0;
+    leftOvlY                = 0;
+    rightOvlX               = 0;
+    rightOvlY               = 0;
+    leftZlX                 = 0;
+    leftZlY                 = 0;
+    rightZlX                = 0;
+    rightZlY                = 0;
+    leftZlOnDike            = 0;
+    rightZlOnDike           = 0;
+    leftUltra0X             = 0;
+    rightUltra0X            = 0;
+    leftOvlOrder            = 0;
+    rightOvlOrder           = 0;
+}
+
+function populateStage() {
+    // Left side: Overlord + 2 Ultralisks on Left Mainland + waiting Zergling at U-bridge corner
+    uLeftOvl      = spawnUnit(T.UID_OVERLORD,  P1, L_LOAD_X,      HOVER_Y);
+    leftUltras[0] = spawnUnit(T.UID_ULTRALISK, P1, L_LOAD_X - 24, HOVER_Y + 12);
+    leftUltras[1] = spawnUnit(T.UID_ULTRALISK, P1, L_LOAD_X + 24, HOVER_Y + 12);
+    uLeftZl       = spawnUnit(T.UID_ZERGLING,  P1, L_ZL_START_X,  L_ZL_START_Y);
+
+    // Right side: Overlord + 2 Ultralisks on Right Mainland + blocking Zergling on Right 1-tile dike
+    uRightOvl      = spawnUnit(T.UID_OVERLORD,  P1, R_LOAD_X,      HOVER_Y);
+    rightUltras[0] = spawnUnit(T.UID_ULTRALISK, P1, R_LOAD_X - 24, HOVER_Y + 12);
+    rightUltras[1] = spawnUnit(T.UID_ULTRALISK, P1, R_LOAD_X + 24, HOVER_Y + 12);
+    uRightZl       = spawnUnit(T.UID_ZERGLING,  P1, R_ZL_START_X,  R_ZL_START_Y);
+
+    // Issue pure vanilla Enter Transport on Left & Right Mainland loading pads (distinct locations!)
+    setloc(LOC_LEFT,  768, 824,  896, 944);
+    setloc(LOC_RIGHT, 1152, 824, 1280, 944);
+    const cp = getcurpl();
+    setcurpl(P1);
+    RunAIScriptAt("Enter Transport", LOC_LEFT);
+    RunAIScriptAt("Enter Transport", LOC_RIGHT);
+    setcurpl(cp);
+
+    ready    = 1;
+    phase    = PHASE_BOARDING;
+    phaseAge = 0;
+    aimCamera();
+}
+
+function pollKeyL() {
+    if (bread(VK_ARRAY + KEY_L) != 0) {
+        if (keyLPrev == 0) {
+            keyLPrev = 1;
+            return 1;
+        }
+        return 0;
+    }
+    keyLPrev = 0;
+    return 0;
+}
+
+function triggerReset() {
+    resetCount += 1;
+    clearArena();
+    resetMetrics();
+    pendingReset = 6;
+}
+
+function sampleTelemetry() {
+    p1VentralSacs = T.getVentralSacsLevel(P1);
+
+    if (T.isAliveUnit(uLeftOvl)) {
+        leftOvlX     = T.getXRaw(uLeftOvl);
+        leftOvlY     = T.getYRaw(uLeftOvl);
+        leftOvlOrder = T.getOrderRaw(uLeftOvl);
+    } else {
+        leftOvlX     = 0;
+        leftOvlY     = 0;
+        leftOvlOrder = 0;
+    }
+
+    if (T.isAliveUnit(uRightOvl)) {
+        rightOvlX     = T.getXRaw(uRightOvl);
+        rightOvlY     = T.getYRaw(uRightOvl);
+        rightOvlOrder = T.getOrderRaw(uRightOvl);
+    } else {
+        rightOvlX     = 0;
+        rightOvlY     = 0;
+        rightOvlOrder = 0;
+    }
+
+    if (T.isActiveOnGround(uLeftZl)) {
+        leftZlX = T.getXRaw(uLeftZl);
+        leftZlY = T.getYRaw(uLeftZl);
+    } else {
+        leftZlX = 0;
+        leftZlY = 0;
+    }
+
+    if (T.isActiveOnGround(uRightZl)) {
+        rightZlX = T.getXRaw(uRightZl);
+        rightZlY = T.getYRaw(uRightZl);
+    } else {
+        rightZlX = 0;
+        rightZlY = 0;
+    }
+
+    if (absDiff(leftZlX, L_DIKE_X) <= 10 && absDiff(leftZlY, ZL_BLOCK_Y) <= 10) {
+        leftZlOnDike = 1;
+    } else {
+        leftZlOnDike = 0;
+    }
+    if (absDiff(rightZlX, R_DIKE_X) <= 10 && absDiff(rightZlY, ZL_BLOCK_Y) <= 10) {
+        rightZlOnDike = 1;
+    } else {
+        rightZlOnDike = 0;
+    }
+
+    var lLoad = 0;
+    var rLoad = 0;
+    var lMain = 0;
+    var rMain = 0;
+    var lBad  = 0;
+    var rBad  = 0;
+    var lU0X  = 0;
+    var rU0X  = 0;
+
+    for (var i = 0; i < 2; i++) {
+        var lu = leftUltras[i];
+        if (T.isInTransport(lu)) {
+            lLoad += 1;
+        } else if (T.isActiveOnGround(lu)) {
+            var lx = T.getXRaw(lu);
+            if (phase >= PHASE_READY) {
+                if (lx <= L_MAIN_MAX_X) {
+                    lMain += 1;
+                } else {
+                    lBad += 1;
+                }
+                if (lU0X == 0) lU0X = lx;
+            }
+        }
+
+        var ru = rightUltras[i];
+        if (T.isInTransport(ru)) {
+            rLoad += 1;
+        } else if (T.isActiveOnGround(ru)) {
+            var rx = T.getXRaw(ru);
+            if (phase >= PHASE_READY) {
+                if (rx >= R_MAIN_MIN_X) {
+                    rMain += 1;
+                } else {
+                    rBad += 1;
+                }
+                if (rU0X == 0) rU0X = rx;
+            }
+        }
+    }
+
+    leftLoadedCount         = lLoad;
+    rightLoadedCount        = rLoad;
+    leftMainlandUltras      = lMain;
+    rightMainlandUltras     = rMain;
+    leftDikeOrBridgeUltras  = lBad;
+    rightDikeOrBridgeUltras = rBad;
+    leftUltra0X             = lU0X;
+    rightUltra0X            = rU0X;
+
+    if (phase >= PHASE_READY) {
+        if (T.isUnloadOrder(leftOvlOrder))  leftUnloadAttempted  = 1;
+        if (T.isUnloadOrder(rightOvlOrder)) rightUnloadAttempted = 1;
+    }
+}
+
+function initStage() {
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+
+    // Keep P1 & P2 mutually Enemy so standard melee Victory never ends the map.
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // Off-screen invincible supply & keep-alive anchors on top-left grass island (tx 2..15, ty 2..8).
+    // 2 extra P1 Overlords provide +16 Zerg supply (clean green 17/48 supply) + invincible Pylon.
+    spawnBldg(T.UID_PYLON,    P1, 128, 160);
+    spawnUnit(T.UID_OVERLORD, P1, 224, 160);
+    spawnUnit(T.UID_OVERLORD, P1, 288, 160);
+    setloc(LOC_SRC, 64, 96, 352, 224);
+    SetInvincibility(Enable, "(any unit)", P1, LOC_SRC);
+
+    spawnBldg(T.UID_PYLON, P2, 416, 160);
+    boxLoc(LOC_SRC, 416, 160, 48);
+    SetInvincibility(Enable, T.UID_PYLON, P2, LOC_SRC);
+
+    // Full bright arena vision for P1 via off-screen Map Revealers above the camera viewport.
+    boxLoc(LOC_SRC,  832, 736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC, 1024, 736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC, 1216, 736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, P1);
+
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (tick == 12) {
+        populateStage();
+        sampleTelemetry();
+        return;
+    }
+    if (tick < 13) return;
+
+    if (pollKeyL() == 1) {
+        triggerReset();
+        return;
+    }
+
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) {
+            populateStage();
+            sampleTelemetry();
+        }
+        return;
+    }
+
+    phaseAge += 1;
+    sampleTelemetry();
+
+    // Phase 1 -> 2: Load 2 Ultralisks per Overlord, fly each to its 1-tile dike hover position.
+    if (phase == PHASE_BOARDING) {
+        if (leftLoadedCount == 2 && leftDispatched == 0) {
+            leftDispatched = 1;
+            setloc(LOC_LEFT, 736, 800, 928, 960);
+            boxLoc(LOC_SRC, L_DIKE_X, HOVER_Y, 4);
+            Order(T.UID_OVERLORD, P1, LOC_LEFT, Move, LOC_SRC);
+        }
+        if (rightLoadedCount == 2 && rightDispatched == 0) {
+            rightDispatched = 1;
+            setloc(LOC_RIGHT, 1120, 800, 1312, 960);
+            boxLoc(LOC_ARENA, R_DIKE_X, HOVER_Y, 4);
+            Order(T.UID_OVERLORD, P1, LOC_RIGHT, Move, LOC_ARENA);
+        }
+
+        if (phaseAge == 36 || phaseAge == 72) {
+            setloc(LOC_LEFT,  768, 824,  896, 944);
+            setloc(LOC_RIGHT, 1152, 824, 1280, 944);
+            const cp2 = getcurpl();
+            setcurpl(P1);
+            if (leftLoadedCount < 2)  RunAIScriptAt("Enter Transport", LOC_LEFT);
+            if (rightLoadedCount < 2) RunAIScriptAt("Enter Transport", LOC_RIGHT);
+            setcurpl(cp2);
+        }
+
+        if (leftDispatched == 1 && rightDispatched == 1) {
+            if (absDiff(leftOvlX, L_DIKE_X) <= 3 && absDiff(leftOvlY, HOVER_Y) <= 3 &&
+                absDiff(rightOvlX, R_DIKE_X) <= 3 && absDiff(rightOvlY, HOVER_Y) <= 3) {
+                phase    = PHASE_READY;
+                phaseAge = 0;
+            }
+        }
+        return;
+    }
+
+    // Phase 2 -> 3: Beat 1 — Left Overlord tries Unload All on empty 1-tile dike and aborts with 0/2 dropped.
+    if (phase == PHASE_READY) {
+        if (leftUnloadAttempted == 1) {
+            leftUnloadSeen = 1;
+        }
+        if (leftUnloadSeen == 1 && !T.isUnloadOrder(leftOvlOrder)) {
+            leftUnloadSettle += 1;
+            if (leftUnloadSettle >= 8 && leftLoadedCount == 2 && leftMainlandUltras == 0) {
+                phase    = PHASE_BEAT1_FAIL;
+                phaseAge = 0;
+            }
+        }
+        if (rightMainlandUltras >= 2) {
+            phase    = PHASE_BEAT2_TELEPORT;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // Phase 3 -> 4: Beat 2 — Right Overlord over blocking Zergling teleports 2/2 Ultralisks onto Right Mainland!
+    if (phase == PHASE_BEAT1_FAIL) {
+        if (rightMainlandUltras >= 2 && rightLoadedCount == 0) {
+            phase    = PHASE_BEAT2_TELEPORT;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // Phase 4 -> 5: Beat 3a — Waiting Left Zergling walks up onto Left 1-tile dike!
+    if (phase == PHASE_BEAT2_TELEPORT) {
+        if (leftMainlandUltras >= 2 && leftLoadedCount == 0) {
+            phase    = PHASE_BEAT3_TELEPORT;
+            phaseAge = 0;
+        } else if (leftZlOnDike == 1) {
+            phase    = PHASE_BEAT3_BLOCKED;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // Phase 5 -> 6: Beat 3b — Retrying Unload All on newly blocked Left Dike teleports 2/2 Ultralisks!
+    if (phase == PHASE_BEAT3_BLOCKED) {
+        if (leftMainlandUltras >= 2 && leftLoadedCount == 0) {
+            phase    = PHASE_BEAT3_TELEPORT;
+            phaseAge = 0;
+        }
+        return;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                    200);
+    SetDeaths(P8, SetTo, phase,                   201);
+    SetDeaths(P8, SetTo, ready,                   202);
+    SetDeaths(P8, SetTo, p1VentralSacs,           203);
+    SetDeaths(P8, SetTo, leftLoadedCount,         204);
+    SetDeaths(P8, SetTo, rightLoadedCount,        205);
+    SetDeaths(P8, SetTo, leftMainlandUltras,      206);
+    SetDeaths(P8, SetTo, rightMainlandUltras,     207);
+    SetDeaths(P8, SetTo, leftDikeOrBridgeUltras,  208);
+    SetDeaths(P8, SetTo, rightDikeOrBridgeUltras, 209);
+    SetDeaths(P8, SetTo, leftUnloadAttempted,     210);
+    SetDeaths(P8, SetTo, rightUnloadAttempted,    211);
+    SetDeaths(P8, SetTo, leftOvlX,                212);
+    SetDeaths(P8, SetTo, leftOvlY,                213);
+    SetDeaths(P8, SetTo, rightOvlX,               214);
+    SetDeaths(P8, SetTo, rightOvlY,               215);
+    SetDeaths(P8, SetTo, leftZlX,                 216);
+    SetDeaths(P8, SetTo, leftZlY,                 217);
+    SetDeaths(P8, SetTo, rightZlX,                218);
+    SetDeaths(P8, SetTo, rightZlY,                219);
+    SetDeaths(P8, SetTo, leftZlOnDike,            220);
+    SetDeaths(P8, SetTo, rightZlOnDike,           221);
+    SetDeaths(P8, SetTo, leftUltra0X,             222);
+    SetDeaths(P8, SetTo, rightUltra0X,            223);
+    SetDeaths(P8, SetTo, leftOvlOrder,            224);
+    SetDeaths(P8, SetTo, rightOvlOrder,           225);
+    SetDeaths(P8, SetTo, resetCount,              226);
+    SetDeaths(P8, SetTo, errors,                  227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 4) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase <= PHASE_BOARDING) {
+        hud.printfAt(9, "\x03Loading Ultralisks: \x04Left \x07{}/2 \x04| Right \x07{}/2 \x04(Flying to 1-Tile Dikes...)",
+            leftLoadedCount, rightLoadedCount);
+    } else if (phase == PHASE_READY) {
+        hud.printAt(9, "\x03Step 1: \x04Left Dike \x07EMPTY \x04| Right Dike \x07ZERGLING BLOCKING \x04-> Unload Left First!");
+    } else if (phase == PHASE_BEAT1_FAIL) {
+        hud.printfAt(9, "\x03Left Empty Dike: \x070/2 Dropped \x04(Still \x07{}/2 \x04Inside!) | Now Unload Right Overlord!",
+            leftLoadedCount);
+    } else if (phase == PHASE_BEAT2_TELEPORT) {
+        hud.printfAt(9, "\x03Left (Empty): \x070/2 \x04| \x03Right (Blocked): \x07{}/2 Teleported Across River! \x04-> Send Left Zergling Up!",
+            rightMainlandUltras);
+    } else if (phase == PHASE_BEAT3_BLOCKED) {
+        hud.printAt(9, "\x03Left Dike Now Blocked by Zergling! \x04Click Left Overlord -> \x07Unload All");
+    } else {
+        hud.printfAt(9, "\x03Both Blocked Dikes Teleported! \x04Left Mainland: \x07{}/2 \x04| Right Mainland: \x07{}/2",
+            leftMainlandUltras, rightMainlandUltras);
+    }
+
+    hud.printAt(10, "\x07Empty 1-Tile Dike: Drop Fails   \x04|   \x07Blocked by Zergling: River Teleport!   \x04[L] Reset");
+    setcurpl(cp);
+}

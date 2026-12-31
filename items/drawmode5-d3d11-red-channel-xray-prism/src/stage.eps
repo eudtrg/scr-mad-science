@@ -1,0 +1,539 @@
+// Interactive showcase for Direct3D 11 Red-Channel X-Ray Prism (images.dat[5] = 5):
+//   [J] Scene 1 (7-Step Prism Wave) : Arena 1 on flat Jungle grass with black cross divider.
+//       Far-left column stays Stock draw_mode 0 full color; 7 wave columns sweep a continuous
+//       4-frame-staggered dissolve wave across 4 rows (Blue Mineral, Blue Archon, Red Dark Archon,
+//       Two-Tone Pylon) so all 7 X-Ray steps stay visible simultaneously every frame.
+//   [K] Scene 2 (1:1 Mirror Contrast): Arena 2 with central vertical black divider.
+//       Left 6 units stay permanent Stock draw_mode 0 full color while exact mirror Right 6 units
+//       (Pylon, Blue Archon, Mineral, Fleet Beacon, Red Dark Archon, Forge) pulse in lockstep with
+//       draw_mode 5 so blue/cyan cores dissolve into glass beside blazing solid red/gold frames.
+//   [L] Scene 3 (Stock Reset)       : Restores every images.dat[5] byte to 0 and fills all 32
+//       Arena 1 units in solid opaque full color.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+
+// Arena 1 camera (7-Step Prism Wave & Stock Reset)
+const CAM1_X = 1024;
+const CAM1_Y = 1024;
+
+// Arena 2 camera (1:1 Mirror Contrast)
+const CAM2_X = 1008;
+const CAM2_Y = 1516;
+
+// Unit IDs
+const UID_DARK_ARCHON = 63;
+const UID_ARCHON      = 68;
+const UID_REVEALER    = 101;
+const UID_DEPOT       = 109;
+const UID_PYLON       = 156;
+const UID_FORGE       = 166;
+const UID_WARPGATE    = 169;
+const UID_MINERAL1    = 176;
+
+// Engine addresses & flags
+const INVINCIBLE  = 0x04000000;
+const NEXT_UNIT   = 0x628438;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// Arena 1 grid: 8 columns (Col 0 = Stock Ref, Cols 1..7 = 7-Step Prism Wave) x 4 rows
+// Spawn buildings first (Mineral1, Pylon) then ground units (Archon, Dark Archon) for 0px drift.
+const A1_COLS = 8;
+const A1_ROWS = 4;
+const A1_COL_X = [768, 864, 928, 992, 1056, 1120, 1184, 1248];
+const A1_ROW_Y = [880, 1056, 932, 1008];
+const A1_ROW_UID = [UID_MINERAL1, UID_PYLON, UID_ARCHON, UID_DARK_ARCHON];
+
+// Arena 2 mirror: 6 hero units on Left (Stock) & Right (draw_mode 5, +320px = +10 tiles)
+// Buildings spawned first (Pylon, Mineral1, WarpGate, Forge), then Archon & Dark Archon dead-center.
+const A2_COUNT = 6;
+const A2_UID = [
+    UID_PYLON, UID_MINERAL1, UID_WARPGATE, UID_FORGE,
+    UID_ARCHON, UID_DARK_ARCHON
+];
+const A2_LEFT_X = [768, 928, 752, 944, 848, 848];
+const A2_LEFT_Y = [1408, 1424, 1504, 1504, 1408, 1504];
+const A2_MIRROR_DX = 320;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Tracked unit pointers
+const a1Units       = EUDArray(32);  // col * 4 + row
+const a1WaveCounted = EUDArray(32);  // per-spawn cloak completion latch
+const a2LeftUnits   = EUDArray(6);
+const a2RightUnits  = EUDArray(6);
+
+var tick    = 0;
+var scene   = 0;     // 1 = Prism Wave, 2 = 1:1 Mirror, 3 = Stock Reset
+var age     = 0;
+var ready   = 0;
+var request = 0;
+var errors  = 0;
+
+// Telemetry counters
+var s1WaveColsSpawned  = 0;
+var s1WavesCompleted   = 0;
+var s1RefAlive         = 0;
+var s1WaveAlive        = 0;
+var s1RefCloaked       = 0;
+var s1WaveCloakedSeen  = 0;
+var s1MineralOwner     = 99;
+
+var s2LeftAlive        = 0;
+var s2RightAlive       = 0;
+var s2LeftCloaked      = 0;
+var s2RightCloakedPeak = 0;
+var s2Pulses           = 0;
+var s2UnpoweredCount   = 0;
+
+var s3AliveCount       = 0;
+var s3CloakedCount     = 0;
+
+var misplacedCount     = 0;
+var dolmenCount        = 0;
+var tablesOk           = 1;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cx, cy) {
+    setBox(LOC_WORK, cx, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function makeUnit(uid, owner, x, y) {
+    setBox(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid || bread(u + 0x4D) == 0) {
+        errors += 1;
+        return 0;
+    }
+    if (uid == UID_MINERAL1) {
+        wwrite(u + 0xD0, 1500);
+    }
+    // Check exact placement (within 4px) so tile displacement never goes unnoticed
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    var dx = (ux >= x) ? (ux - x) : (x - ux);
+    var dy = (uy >= y) ? (uy - y) : (y - uy);
+    if (dx > 4 || dy > 4) {
+        misplacedCount += 1;
+    }
+    // Check live sprite pointer
+    if (dwread(u + 0x0C) == 0) {
+        dolmenCount += 1;
+    }
+    return u;
+}
+
+function spawnInv(uid, owner, x, y) {
+    var u = makeUnit(uid, owner, x, y);
+    if (u != 0) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+    }
+    return u;
+}
+
+function removeOneAt(uid, x, y) {
+    setBox(LOC_WORK, x, y, 12);
+    RemoveUnitAt(1, uid, LOC_WORK, AllPlayers);
+}
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 10;
+    links |= (n & 2) << 11;
+    links |= (n & 4) << 12;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        const vks = [KEY_J, KEY_K, KEY_L];
+        for (var i = 0; i < 3; i++) {
+            if (bread(KEYS + vks[i]) != 0) {
+                if (keyDown[i] == 0) sendRequest(i + 1);
+                keyDown[i] = 1;
+            } else {
+                keyDown[i] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 5) & 1) + ((bread(ALLIES + 6) & 1) * 2) + ((bread(ALLIES + 7) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 5, 0);
+        wwrite(ALLIES + 6, 0);
+        if (n <= 3) request = n;
+    }
+}
+
+function clearAllShowcaseUnits() {
+    RemoveUnit(UID_MINERAL1, AllPlayers);
+    RemoveUnit(UID_ARCHON, AllPlayers);
+    RemoveUnit(UID_DARK_ARCHON, AllPlayers);
+    RemoveUnit(UID_PYLON, AllPlayers);
+    RemoveUnit(UID_WARPGATE, AllPlayers);
+    RemoveUnit(UID_FORGE, AllPlayers);
+    for (var i = 0; i < 32; i++) {
+        a1Units[i] = 0;
+        a1WaveCounted[i] = 0;
+    }
+    for (var j = 0; j < A2_COUNT; j++) {
+        a2LeftUnits[j] = 0;
+        a2RightUnits[j] = 0;
+    }
+}
+
+function spawnArena1Col(col, useSurgicalMode5) {
+    var wx = A1_COL_X[col];
+    // Remove previous units in this column cleanly before respawning
+    for (var r = 0; r < A1_ROWS; r++) {
+        if (a1Units[col * 4 + r] != 0) {
+            removeOneAt(A1_ROW_UID[r], wx, A1_ROW_Y[r]);
+            a1Units[col * 4 + r] = 0;
+            a1WaveCounted[col * 4 + r] = 0;
+        }
+    }
+    if (useSurgicalMode5 != 0) T.beginPatchedSpawn();
+    for (var r2 = 0; r2 < A1_ROWS; r2++) {
+        var uid = A1_ROW_UID[r2];
+        var u = makeUnit(uid, P1, wx, A1_ROW_Y[r2]);
+        a1Units[col * 4 + r2] = u;
+        a1WaveCounted[col * 4 + r2] = 0;
+        if (uid == UID_MINERAL1 && u != 0 && s1MineralOwner == 99) {
+            s1MineralOwner = bread(u + 0x4C);
+        }
+    }
+    if (useSurgicalMode5 != 0) T.endPatchedSpawn();
+}
+
+function spawnArena2Right(useSurgicalMode5) {
+    for (var i = 0; i < A2_COUNT; i++) {
+        if (a2RightUnits[i] != 0) {
+            removeOneAt(A2_UID[i], A2_LEFT_X[i] + A2_MIRROR_DX, A2_LEFT_Y[i]);
+            a2RightUnits[i] = 0;
+        }
+    }
+    if (useSurgicalMode5 != 0) T.beginPatchedSpawn();
+    for (var j = 0; j < A2_COUNT; j++) {
+        a2RightUnits[j] = makeUnit(A2_UID[j], P1, A2_LEFT_X[j] + A2_MIRROR_DX, A2_LEFT_Y[j]);
+    }
+    if (useSurgicalMode5 != 0) T.endPatchedSpawn();
+    s2Pulses += 1;
+}
+
+function startScene1() {
+    clearAllShowcaseUnits();
+    T.restoreAll();
+    scene = 1;
+    age = 0;
+    s1WaveColsSpawned = 0;
+    s1WavesCompleted = 0;
+    s1RefAlive = 0;
+    s1WaveAlive = 0;
+    s1RefCloaked = 0;
+    s1WaveCloakedSeen = 0;
+    s1MineralOwner = 99;
+
+    // Col 0: permanent Stock draw_mode 0 reference column
+    spawnArena1Col(0, 0);
+    tablesOk = T.isStockActive();
+    aimCamera(CAM1_X, CAM1_Y);
+}
+
+function startScene2() {
+    clearAllShowcaseUnits();
+    T.restoreAll();
+    scene = 2;
+    age = 0;
+    s2LeftAlive = 0;
+    s2RightAlive = 0;
+    s2LeftCloaked = 0;
+    s2RightCloakedPeak = 0;
+    s2Pulses = 0;
+    s2UnpoweredCount = 0;
+
+    // Left 6 units: permanent Stock draw_mode 0 full color
+    for (var i = 0; i < A2_COUNT; i++) {
+        a2LeftUnits[i] = makeUnit(A2_UID[i], P1, A2_LEFT_X[i], A2_LEFT_Y[i]);
+    }
+    tablesOk = T.isStockActive();
+    aimCamera(CAM2_X, CAM2_Y);
+}
+
+function startScene3() {
+    clearAllShowcaseUnits();
+    T.restoreAll();
+    scene = 3;
+    age = 0;
+    s3AliveCount = 0;
+    s3CloakedCount = 0;
+
+    // All 8 columns x 4 rows = 32 units in stock draw_mode 0 full color
+    for (var c = 0; c < A1_COLS; c++) {
+        spawnArena1Col(c, 0);
+    }
+    tablesOk = T.isStockActive();
+    aimCamera(CAM1_X, CAM1_Y);
+}
+
+function updateScene1() {
+    // At age 20, Col 0 Archon & Dark Archon have finished their Init overlays (age 19) under stock 0,
+    // so lock draw_mode 5 permanently ON for all subsequent wave columns & overlays!
+    if (age == 20) {
+        T.enableXrayMode5();
+    }
+
+    // Rolling 7-column wave every 4 frames (period = 32 frames: slots 0..6 = Cols 1..7, slot 7 = step-8 hold)
+    if (age >= 2 && ((age - 2) & 3) == 0) {
+        var stepIdx = (age - 2) / 4;
+        var slot = stepIdx & 7;
+        if (slot < 7) {
+            var col = slot + 1;
+            var surgical = (age < 20) ? 1 : 0;
+            spawnArena1Col(col, surgical);
+            s1WaveColsSpawned += 1;
+            if (slot == 6) s1WavesCompleted += 1;
+        }
+    }
+
+    // Observe Col 0 (Stock Ref) & Cols 1..7 (Prism Wave)
+    var refAlive = 0;
+    var refCloaked = 0;
+    for (var r = 0; r < A1_ROWS; r++) {
+        var ru = a1Units[r];
+        if (T.isAliveUnit(ru) != 0) {
+            refAlive += 1;
+            if (T.isFullCloaked(ru) != 0) refCloaked += 1;
+        }
+    }
+    s1RefAlive = refAlive;
+    s1RefCloaked = refCloaked;
+
+    var waveAlive = 0;
+    for (var c = 1; c < A1_COLS; c++) {
+        for (var r2 = 0; r2 < A1_ROWS; r2++) {
+            var idx = c * 4 + r2;
+            var wu = a1Units[idx];
+            if (T.isAliveUnit(wu) != 0) {
+                waveAlive += 1;
+                if (T.isFullCloaked(wu) != 0) {
+                    // Keep P12 Neutral Mineral visible to P1 as 50% draw_mode 6 glass at step 8
+                    if (A1_ROW_UID[r2] == UID_MINERAL1) {
+                        dwwrite(wu + 0xE4, dwread(wu + 0xE4) | 1);
+                    }
+                    if (a1WaveCounted[idx] == 0) {
+                        a1WaveCounted[idx] = 1;
+                        s1WaveCloakedSeen += 1;
+                    }
+                }
+            }
+        }
+    }
+    s1WaveAlive = waveAlive;
+    if (age >= 20) tablesOk = T.isXrayActive();
+    else           tablesOk = T.isStockActive();
+}
+
+function updateScene2() {
+    // Age 2: surgical first pulse on Right while Left Init finishes at age 19 under stock 0
+    if (age == 2) {
+        spawnArena2Right(1);
+    } else if (age == 20) {
+        // Lock draw_mode 5 ON permanently after Left Archon/Dark Archon overlays finish at age 19
+        T.enableXrayMode5();
+    } else if (age >= 36 && ((age - 2) % 34) == 0) {
+        // Repeat synchronized Right-side X-Ray pulse every 34 frames (28f steps 1..7 + 6f step-8 hold)
+        spawnArena2Right(0);
+    }
+
+    var lAlive = 0;
+    var lCloak = 0;
+    var rAlive = 0;
+    var rCloak = 0;
+    var unpow  = 0;
+
+    for (var i = 0; i < A2_COUNT; i++) {
+        var lu = a2LeftUnits[i];
+        if (T.isAliveUnit(lu) != 0) {
+            lAlive += 1;
+            if (T.isFullCloaked(lu) != 0) lCloak += 1;
+            if ((A2_UID[i] == UID_WARPGATE || A2_UID[i] == UID_FORGE) && T.isUnpowered(lu) != 0) {
+                unpow += 1;
+            }
+        }
+        var ru = a2RightUnits[i];
+        if (T.isAliveUnit(ru) != 0) {
+            rAlive += 1;
+            if (T.isFullCloaked(ru) != 0) {
+                rCloak += 1;
+                if (A2_UID[i] == UID_MINERAL1) {
+                    dwwrite(ru + 0xE4, dwread(ru + 0xE4) | 1);
+                }
+            }
+            if ((A2_UID[i] == UID_WARPGATE || A2_UID[i] == UID_FORGE) && T.isUnpowered(ru) != 0) {
+                unpow += 1;
+            }
+        }
+    }
+
+    s2LeftAlive = lAlive;
+    s2LeftCloaked = lCloak;
+    s2RightAlive = rAlive;
+    if (rCloak > s2RightCloakedPeak) s2RightCloakedPeak = rCloak;
+    s2UnpoweredCount = unpow;
+
+    if (age >= 20) tablesOk = T.isXrayActive();
+    else           tablesOk = T.isStockActive();
+}
+
+function updateScene3() {
+    var alive = 0;
+    var cloaked = 0;
+    for (var i = 0; i < 32; i++) {
+        var u = a1Units[i];
+        if (T.isAliveUnit(u) != 0) {
+            alive += 1;
+            if (T.isFullCloaked(u) != 0) cloaked += 1;
+        }
+    }
+    s3AliveCount = alive;
+    s3CloakedCount = cloaked;
+    tablesOk = T.isStockActive();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2) {
+        startScene1();
+        return;
+    }
+    if (tick == 4) {
+        ready = 1;
+        aimCamera(CAM1_X, CAM1_Y);
+    }
+    if (ready == 0) return;
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1)      startScene1();   // [J] 7-Step Prism Wave
+        else if (r == 2) startScene2();   // [K] 1:1 Mirror Contrast
+        else if (r == 3) startScene3();   // [L] Stock Reset
+        return;
+    }
+
+    age += 1;
+    if (scene == 1)      updateScene1();
+    else if (scene == 2) updateScene2();
+    else if (scene == 3) updateScene3();
+}
+
+function initStage() {
+    T.saveStock();
+    T.restoreAll();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+    RemoveUnit("(any unit)", P12);
+
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+    bwrite(ALLIES + 5, 0);
+    wwrite(ALLIES + 6, 0);
+
+    // Map revealers outside building footprints for full vision over Arena 1 & Arena 2
+    makeUnit(UID_REVEALER, P1, 704, 768);
+    makeUnit(UID_REVEALER, P1, 1024, 768);
+    makeUnit(UID_REVEALER, P1, 1344, 768);
+    makeUnit(UID_REVEALER, P1, 1024, 1216);
+
+    makeUnit(UID_REVEALER, P1, 704, 1280);
+    makeUnit(UID_REVEALER, P1, 1024, 1280);
+    makeUnit(UID_REVEALER, P1, 1312, 1280);
+    makeUnit(UID_REVEALER, P1, 1024, 1696);
+
+    // Off-screen invincible anchors prevent victory/defeat during scene switches (3x2 grid-aligned)
+    spawnInv(UID_DEPOT, P1, 112, 96);
+    spawnInv(UID_DEPOT, P2, 208, 96);
+
+    tablesOk = T.isStockActive();
+    aimCamera(CAM1_X, CAM1_Y);
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                            200);
+    SetDeaths(P8, SetTo, scene,                           201);
+    SetDeaths(P8, SetTo, ready,                           202);
+    SetDeaths(P8, SetTo, age,                             203);
+    SetDeaths(P8, SetTo, T.getDrawMode(T.IMG_MINERAL1),   204);
+    SetDeaths(P8, SetTo, T.getDrawMode(T.IMG_ARCHON),     205);
+    SetDeaths(P8, SetTo, T.getDrawMode(T.IMG_DARK_ARCHON),206);
+    SetDeaths(P8, SetTo, T.getDrawMode(T.IMG_PYLON),      207);
+    SetDeaths(P8, SetTo, T.getDrawMode(T.IMG_WARPGATE),   208);
+    SetDeaths(P8, SetTo, T.getDrawMode(T.IMG_FORGE),      209);
+    SetDeaths(P8, SetTo, s1WaveColsSpawned,               210);
+    SetDeaths(P8, SetTo, s1RefAlive,                      211);
+    SetDeaths(P8, SetTo, s1WaveAlive,                     212);
+    SetDeaths(P8, SetTo, s1RefCloaked,                    213);
+    SetDeaths(P8, SetTo, s1WaveCloakedSeen,               214);
+    SetDeaths(P8, SetTo, s1MineralOwner,                  215);
+    SetDeaths(P8, SetTo, s2LeftAlive,                     216);
+    SetDeaths(P8, SetTo, s2RightAlive,                    217);
+    SetDeaths(P8, SetTo, s2LeftCloaked,                   218);
+    SetDeaths(P8, SetTo, s2RightCloakedPeak,              219);
+    SetDeaths(P8, SetTo, s2Pulses,                        220);
+    SetDeaths(P8, SetTo, s2UnpoweredCount,                221);
+    SetDeaths(P8, SetTo, s3AliveCount,                    222);
+    SetDeaths(P8, SetTo, s3CloakedCount,                  223);
+    SetDeaths(P8, SetTo, misplacedCount,                  224);
+    SetDeaths(P8, SetTo, dolmenCount,                     225);
+    SetDeaths(P8, SetTo, errors,                          226);
+    SetDeaths(P8, SetTo, tablesOk,                        227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == 1) {
+        hud.printfAt(9, "\x03Red-Channel X-Ray: \x07Blue Melts First\x04 | Red & Gold Fade Last (Wave #{})", s1WavesCompleted + 1);
+        hud.printAt(10, "\x07[J] 7-Step Prism Wave   \x04[K] 1:1 Mirror Contrast   \x04[L] Stock Reset");
+    } else if (scene == 2) {
+        hud.printfAt(9, "\x031:1 Mirror Contrast: \x04Left Stock | \x07Right Red-Channel X-Ray\x04 (Pulse #{})", s2Pulses);
+        hud.printAt(10, "\x04[J] 7-Step Prism Wave   \x07[K] 1:1 Mirror Contrast   \x04[L] Stock Reset");
+    } else {
+        hud.printfAt(9, "\x03Stock Restore (Default Render): \x07All 32 Units Opaque\x04 | No Channel Split");
+        hud.printAt(10, "\x04[J] 7-Step Prism Wave   \x04[K] 1:1 Mirror Contrast   \x07[L] Stock Reset");
+    }
+    setcurpl(cp);
+}

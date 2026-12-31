@@ -1,0 +1,832 @@
+// Desert Tri-Race Power Grid & Bunker Paradox Stage:
+//   - Warm Desert (ERA 5, 0x0020/0x0030) highlights the glowing electric-blue Pylon psi field,
+//     sharp Red vs Green Starport landing grids, blazing orange Bunker muzzle flashes, and the
+//     visual identity of all 3 races (Terran, Zerg, Protoss) linked to 1 central Pylon.
+//   - Three interactive scenes switched via synchronized [H] / [J] / [K] keys (~15.5s):
+//       [H] Blackout Paradox: 1 central Pylon powers a Terran Barracks, Terran Bunker (4 Marines),
+//           Zerg Hatchery, and 2 Protoss Photon Cannons. The Pylon explodes -> all 5 tri-race
+//           buildings go Unpowered (Photon Cannons freeze at 0 shots, Barracks training freezes,
+//           Bunker console shows Unpowered with locked buttons), YET the 4 Marines inside the
+//           Unpowered Bunker blast nonstop muzzle flashes and wipe the entire enemy assault!
+//       [J] Tri-Race Repower: A Probe warps a new Pylon into the dead tri-race base -> all 5
+//           buildings repower simultaneously with zero glitches; the frozen Barracks immediately
+//           finishes and spawns its Marine, Photon Cannons wake up and fire, and the unlocked
+//           Bunker unloads all 4 Marines!
+//       [K] Electric Starport Landing Pad: A flying Terran Starport attempts to land on wide-open
+//           desert outside Pylon range (SOLID RED rejected grid), then glides into the glowing
+//           blue Pylon field where the grid snaps GREEN and touches down cleanly!
+import tech as T;
+
+const WORK = $L("Location 1");
+const CAM  = $L("Location 2");
+
+// Three non-overlapping virgin Desert arenas (16 tiles apart vertically) prevent decaying Zerg
+// Hatchery creep from previous scenes from ever blocking building spawns or Starport landing!
+// Screen coordinates remain 100% identical across all 3 arenas:
+//   screen_x = wx - 704, screen_y = (wy - arenaYOff) - 800.
+const CAM_X      = 1024;
+const CAM_Y_BASE = 992;
+const ARENA_OFF_S1 = -512; // Scene 1 [H]: CAM_Y = 480
+const ARENA_OFF_S2 = 0;    // Scene 2 [J]: CAM_Y = 992
+const ARENA_OFF_S3 = 512;  // Scene 3 [K]: CAM_Y = 1504
+
+// Unit IDs
+const UID_MARINE    = 0;
+const UID_LARVA     = 35;
+const UID_ZERGLING  = 37;
+const UID_PROBE     = 64;
+const UID_ZEALOT    = 65;
+const UID_REVEALER  = 101;
+const UID_DEPOT     = 109;
+const UID_BARRACKS  = 111;
+const UID_STARPORT  = 114;
+const UID_BUNKER    = 125;
+const UID_HATCHERY  = 131;
+const UID_PYLON     = 156;
+const UID_CANNON    = 162;
+
+// Orders & flags
+const ORD_ATTACK_MOVE = 14;
+const ORD_ENTER_TRANS = 92;
+const INVINCIBLE      = 0x04000000;
+const FLAG_COMPLETED  = 0x00000001;
+
+// Standard memory addresses
+const ALLIES         = 0x58D634;
+const KEYS           = 0x596A18;
+const UNIT_POOL_BASE = 0x59CCA8;
+const UNIT_STRIDE    = 336;
+const UNIT_HEAD_BASE = 0x6283F8;
+const NEXT_UNIT      = 0x628438;
+const PRIMARY_SEL    = 0x6284B8;
+const NET_BUF_MAX    = 0x57F0D8;
+const NET_BUF_USED   = 0x654AA0;
+
+// Scene IDs
+const SCENE_BLACKOUT = 1; // [H] Pylon explodes -> 3-race blackout, unpowered Bunker fires
+const SCENE_REPOWER  = 2; // [J] Probe warps Pylon -> 3-race repower + Marine exit + Unload
+const SCENE_STARPORT = 3; // [K] Flying Starport red outside -> green inside Pylon field
+
+// Exact tile-aligned Tri-Race cluster around central Pylon (1024, 928) -> screen (320, 128)
+//   Pylon    2x2: (1024, 928) -> x[992..1056]  y[896..960]   screen (320, 128)
+//   Barracks 4x3: (864,  880) -> x[800..928]   y[832..928]   screen (160, 80)   dx=-160 dy=-48
+//   Hatchery 4x3: (832,  976) -> x[768..896]   y[928..1024]  screen (128, 176)  dx=-192 dy=+48
+//   Bunker   3x2: (1136, 928) -> x[1088..1184] y[896..960]   screen (432, 128)  dx=+112 dy=0
+//   Cannon1  2x2: (1120, 864) -> x[1088..1152] y[832..896]   screen (416, 64)   dx=+96  dy=-64
+//   Cannon2  2x2: (1120, 992) -> x[1088..1152] y[960..1024]  screen (416, 192)  dx=+96  dy=+64
+//   Probe (S2)  : (968,  928) ->                             screen (264, 128)
+const PYLON_X    = 1024;
+const PYLON_Y    = 928;
+const BARRACKS_X = 864;
+const BARRACKS_Y = 880;
+const HATCHERY_X = 832;
+const HATCHERY_Y = 976;
+const BUNKER_X   = 1136;
+const BUNKER_Y   = 928;
+const CANNON1_X  = 1120;
+const CANNON1_Y  = 864;
+const CANNON2_X  = 1120;
+const CANNON2_Y  = 992;
+const PROBE_X    = 968;
+const PROBE_Y    = 928;
+
+// Scene 3 [K] Electric Landing Pad layout:
+//   Flying Starport spawns airborne at (1024, 912) -> visual body ~screen (320, 74), just 2 tiles west of pad!
+//   Invalid Red pad (left, no Pylon):   (832, 912) -> screen (128, 112)
+//   Valid Green pad (right, in Psi):   (1088, 912) -> screen (384, 112), box x[1024..1152] y[864..960]
+//   Right Pylon 2x2:                   (1184, 960) -> screen (480, 160), box x[1152..1216] y[928..992]
+const S3_STAR_X  = 1024;
+const S3_STAR_Y  = 912;
+const S3_PYLON_X = 1184;
+const S3_PYLON_Y = 960;
+
+// Scene 1 [H] enemy wave (6 Zerglings + 2 Zealots rushing straight at Unpowered Cannons & Bunker)
+const S1_WAVE_CNT = 8;
+const S1_WAVE_UID = [37, 37, 37, 37, 37, 37, 65, 65];
+const S1_WAVE_X   = [1210, 1214, 1210, 1236, 1240, 1236, 1222, 1222];
+const S1_WAVE_Y   = [864,  928,  992,  876,  928,  980,  892,  964];
+
+// Scene 2 [J] repower comeback enemy squad (2 Zealots + 2 Zerglings facing repowered Cannons)
+const S2_WAVE_CNT = 4;
+const S2_WAVE_UID = [65, 65, 37, 37];
+const S2_WAVE_X   = [1252, 1252, 1268, 1268];
+const S2_WAVE_Y   = [856,  1000, 888,  968];
+
+// Synchronized key virtual codes: [H]=0x48, [J]=0x4A, [K]=0x4B
+const KEY_VKS = [0x48, 0x4A, 0x4B];
+const INPUT   = Db(8);
+const PKT_CMD = Db(16);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Active actor references
+const bunkerMarines = EUDArray(4);
+const marinePrevCd  = EUDArray(4);
+const enemies       = EUDArray(10);
+const enemyDead     = EUDArray(10);
+
+var uAnchorP1a = 0;
+var uAnchorP1b = 0;
+var uAnchorP2  = 0;
+
+var uPylon     = 0;
+var uBarracks  = 0;
+var uHatchery  = 0;
+var uBunker    = 0;
+var uCannon1   = 0;
+var uCannon2   = 0;
+var uProbe     = 0;
+var uStarport  = 0;
+
+// Stage state
+var tick              = 0;
+var scene             = 0;
+var sceneAge          = 0;
+var arenaYOff         = 0;
+var ready             = 0;
+var request           = 0;
+var pendingScene      = 0;
+var sceneSwitches     = 0;
+
+var trainQueued       = 0;
+var trainCapped       = 0;
+var brrHadBuildUnit   = 0;
+var pylonKilled       = 0;
+var s1WaveSpawned     = 0;
+var s2BlackedOut      = 0;
+var s2SawBlackout     = 0;
+var s2Repowered       = 0;
+var s2WaveSpawned     = 0;
+var s2RepowerTick     = 0;
+
+var prevCan1Cd        = 0;
+var prevCan2Cd        = 0;
+var prevBrrRem        = 0;
+var prevBrrUnpowered  = 0;
+var enemyTotal        = 0;
+
+// Telemetry (exported to P8 Deaths 200..226)
+var unpoweredCount       = 0; // how many of the 5 tri-race buildings currently have 0x400
+var unpoweredMask        = 0; // bit0=Brr, bit1=Hat, bit2=Bnk, bit3=Can1, bit4=Can2
+var bunkerLoaded         = 0; // 0..4 Marines inside Bunker
+var marinesOutside       = 0; // live P1 Marines outside Bunker
+var cannonShotsOn        = 0; // Photon Cannon shots while powered
+var cannonShotsOff       = 0; // Photon Cannon shots while unpowered (must be 0!)
+var bunkerShotsOff       = 0; // Unpowered Bunker Marine shots fired
+var enemiesKilledOff     = 0; // Enemies killed during blackout (by Unpowered Bunker!)
+var enemiesKilledOn      = 0; // Enemies killed after repower
+var brrFrozenTicks       = 0; // Ticks Barracks build timer remained frozen while unpowered
+var brrUnpowerDrops      = 0; // Ticks Barracks timer dropped while unpowered (must be 0!)
+var brrTrainedDone       = 0; // 1 once Barracks finishes training Marine after repower
+var pylonCount           = 0; // Completed P1 Pylons alive
+var pylonWarping         = 0; // Warping P1 Pylons in progress
+var bunkerSelected       = 0; // 1 when Bunker is primary selected
+var starportSelected     = 0; // 1 when Starport is primary selected
+var starportGrounded     = 0; // 1 when Starport has landed
+var starportUnpowered    = 0; // 0 when landed Starport is powered inside Pylon field
+var starportOrder        = 0; // CUnit+0x4D of Starport (71 == Building Land)
+var probeSelected        = 0; // 1 when Probe is primary selected
+var errors               = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(CAM, CAM_X, CAM_Y_BASE + arenaYOff, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(CAM);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnAirStarport(owner, x, y) {
+    boxLoc(WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnitWithProperties(1, UID_STARPORT, WORK, owner, UnitProperty(intransit=True));
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != UID_STARPORT) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function encodeUnitTag(u) {
+    if (!T.isAlive(u)) return 0;
+    var idx = (u - UNIT_POOL_BASE) / UNIT_STRIDE + 1;
+    var gen = bread(u + 0xA5) & 0x1F;
+    return (idx + gen * 2048) & 0xFFFF;
+}
+
+function queueForP1(buf, size) {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (getcurpl() == 0) {
+        if (dwread(NET_BUF_MAX) > dwread(NET_BUF_USED) + size + 4) {
+            QueueGameCommand(buf, size);
+        }
+    }
+    setcurpl(cp);
+}
+
+function sendTrainMarine(brr) {
+    var tag = encodeUnitTag(brr);
+    if (tag == 0) return 0;
+    bwrite(PKT_CMD + 0, 0x09);
+    bwrite(PKT_CMD + 1, 1);
+    bwrite(PKT_CMD + 2, tag & 0xFF);
+    bwrite(PKT_CMD + 3, (tag / 256) & 0xFF);
+
+    bwrite(PKT_CMD + 4, 0x1F);
+    bwrite(PKT_CMD + 5, UID_MARINE & 0xFF);
+    bwrite(PKT_CMD + 6, 0);
+    queueForP1(PKT_CMD, 7);
+    return 1;
+}
+
+function orderEnterBunker(m, bnk) {
+    if (!T.isAlive(m) || !T.isAlive(bnk)) return;
+    wwrite(m + 0x58, wread(bnk + 0x28));
+    wwrite(m + 0x5A, wread(bnk + 0x2A));
+    dwwrite(m + 0x5C, bnk);
+    bwrite(m + 0x4E, 0);
+    bwrite(m + 0x54, 0);
+    bwrite(m + 0x85, 0);
+    bwrite(m + 0x4D, ORD_ENTER_TRANS);
+}
+
+function orderAttackMove(u, tx, ty) {
+    if (!T.isAlive(u)) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ATTACK_MOVE);
+}
+
+// Synchronized key relay via unused P7/P8 alliance bits ([H]=1, [J]=2, [K]=3).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + KEY_VKS[k]) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearScene() {
+    RemoveUnit(UID_PYLON,    P1);
+    RemoveUnit(UID_BARRACKS, P1);
+    RemoveUnit(UID_HATCHERY, P1);
+    RemoveUnit(UID_BUNKER,   P1);
+    RemoveUnit(UID_CANNON,   P1);
+    RemoveUnit(UID_STARPORT, P1);
+    RemoveUnit(UID_PROBE,    P1);
+    RemoveUnit(UID_MARINE,   P1);
+    RemoveUnit(UID_LARVA,    P1);
+
+    RemoveUnit(UID_ZERGLING, P2);
+    RemoveUnit(UID_ZEALOT,   P2);
+
+    uPylon    = 0;
+    uBarracks = 0;
+    uHatchery = 0;
+    uBunker   = 0;
+    uCannon1  = 0;
+    uCannon2  = 0;
+    uProbe    = 0;
+    uStarport = 0;
+
+    for (var i = 0; i < 4; i++) {
+        bunkerMarines[i] = 0;
+        marinePrevCd[i]  = 0;
+    }
+    for (var e = 0; e < 10; e++) {
+        enemies[e]   = 0;
+        enemyDead[e] = 0;
+    }
+
+    trainQueued       = 0;
+    trainCapped       = 0;
+    brrHadBuildUnit   = 0;
+    pylonKilled       = 0;
+    s1WaveSpawned     = 0;
+    s2BlackedOut      = 0;
+    s2SawBlackout     = 0;
+    s2Repowered       = 0;
+    s2WaveSpawned     = 0;
+    s2RepowerTick     = 0;
+    prevCan1Cd        = 0;
+    prevCan2Cd        = 0;
+    prevBrrRem        = 0;
+    prevBrrUnpowered  = 0;
+    enemyTotal        = 0;
+
+    unpoweredCount    = 0;
+    unpoweredMask     = 0;
+    bunkerLoaded      = 0;
+    marinesOutside    = 0;
+    cannonShotsOn     = 0;
+    cannonShotsOff    = 0;
+    bunkerShotsOff    = 0;
+    enemiesKilledOff  = 0;
+    enemiesKilledOn   = 0;
+    brrFrozenTicks    = 0;
+    brrUnpowerDrops   = 0;
+    brrTrainedDone    = 0;
+    pylonCount        = 0;
+    pylonWarping      = 0;
+    bunkerSelected    = 0;
+    starportSelected  = 0;
+    starportGrounded  = 0;
+    starportUnpowered = 0;
+    starportOrder     = 0;
+    probeSelected     = 0;
+}
+
+function spawnTriRaceCluster() {
+    // Patch DAT BEFORE spawning so UseFullIscript=0 is baked into CImage+0x0C of Barracks/Bunker/Hatchery.
+    T.applyPowerGrid();
+
+    var yo = arenaYOff;
+    // Central Pylon spawns first so all 5 tri-race buildings start cleanly powered.
+    uPylon    = spawnUnit(UID_PYLON,    P1, PYLON_X,    PYLON_Y    + yo, 4);
+    uBarracks = spawnUnit(UID_BARRACKS, P1, BARRACKS_X, BARRACKS_Y + yo, 4);
+    uHatchery = spawnUnit(UID_HATCHERY, P1, HATCHERY_X, HATCHERY_Y + yo, 4);
+    uBunker   = spawnUnit(UID_BUNKER,   P1, BUNKER_X,   BUNKER_Y   + yo, 4);
+    uCannon1  = spawnUnit(UID_CANNON,   P1, CANNON1_X,  CANNON1_Y  + yo, 4);
+    uCannon2  = spawnUnit(UID_CANNON,   P1, CANNON2_X,  CANNON2_Y  + yo, 4);
+
+    // Keep cannons sturdy during blackout so enemies visibly melee silent cannons while Bunker shreds them.
+    if (uCannon1 != 0) {
+        dwwrite(uCannon1 + 0xDC, dwread(uCannon1 + 0xDC) | INVINCIBLE);
+    }
+    if (uCannon2 != 0) {
+        dwwrite(uCannon2 + 0xDC, dwread(uCannon2 + 0xDC) | INVINCIBLE);
+    }
+    if (uBunker != 0) {
+        dwwrite(uBunker + 0xDC, dwread(uBunker + 0xDC) | INVINCIBLE);
+    }
+
+    // Spawn 4 Terran Marines directly beside the Bunker and order immediate boarding.
+    for (var i = 0; i < 4; i++) {
+        var mx = BUNKER_X - 36 + (i % 2) * 72;
+        var my = BUNKER_Y + yo - 24 + (i / 2) * 48;
+        var m = spawnUnit(UID_MARINE, P1, mx, my, 8);
+        bunkerMarines[i] = m;
+        marinePrevCd[i]  = 0;
+        if (m != 0 && uBunker != 0) {
+            orderEnterBunker(m, uBunker);
+        }
+    }
+}
+
+function beginScene(n) {
+    scene = n;
+    sceneAge = 0;
+    sceneSwitches += 1;
+    if (n == SCENE_BLACKOUT) arenaYOff = ARENA_OFF_S1;
+    else if (n == SCENE_REPOWER) arenaYOff = ARENA_OFF_S2;
+    else arenaYOff = ARENA_OFF_S3;
+    clearScene();
+    SetResources(P1, SetTo, 1000, Ore);
+    pendingScene = n;
+    aimCamera();
+}
+
+function buildPendingScene() {
+    var n = pendingScene;
+    pendingScene = 0;
+    var yo = arenaYOff;
+
+    if (n == SCENE_BLACKOUT) {
+        spawnTriRaceCluster();
+    } else if (n == SCENE_REPOWER) {
+        spawnTriRaceCluster();
+        uProbe = spawnUnit(UID_PROBE, P1, PROBE_X, PROBE_Y + yo, 8);
+    } else {
+        // Scene 3 [K]: Flying Terran Starport on west + Pylon electric landing pad on east.
+        T.applyPowerGrid();
+        uPylon    = spawnUnit(UID_PYLON, P1, S3_PYLON_X, S3_PYLON_Y + yo, 4);
+        uStarport = spawnAirStarport(P1, S3_STAR_X, S3_STAR_Y + yo);
+    }
+
+    aimCamera();
+}
+
+function spawnWaveS1() {
+    var yo = arenaYOff;
+    enemyTotal = S1_WAVE_CNT;
+    for (var e = 0; e < S1_WAVE_CNT; e++) {
+        var uid = S1_WAVE_UID[e];
+        var eu  = spawnUnit(uid, P2, S1_WAVE_X[e], S1_WAVE_Y[e] + yo, 8);
+        enemies[e]   = eu;
+        enemyDead[e] = 0;
+        if (eu != 0) {
+            if (uid == UID_ZEALOT) {
+                dwwrite(eu + 0x08, 12 * 256);
+                dwwrite(eu + 0x60, 10 * 256);
+            } else {
+                dwwrite(eu + 0x08, 14 * 256);
+            }
+            // Send top/bottom flankers toward the Unpowered Photon Cannons, center toward Bunker.
+            var ty = (e % 3 == 0) ? (CANNON1_Y + yo) : ((e % 3 == 2) ? (CANNON2_Y + yo) : (BUNKER_Y + yo));
+            orderAttackMove(eu, CANNON1_X + 16, ty);
+        }
+    }
+}
+
+function spawnWaveS2() {
+    var yo = arenaYOff;
+    enemyTotal = S2_WAVE_CNT;
+    for (var e = 0; e < S2_WAVE_CNT; e++) {
+        var uid = S2_WAVE_UID[e];
+        var eu  = spawnUnit(uid, P2, S2_WAVE_X[e], S2_WAVE_Y[e] + yo, 8);
+        enemies[e]   = eu;
+        enemyDead[e] = 0;
+        if (eu != 0) {
+            if (uid == UID_ZEALOT) {
+                dwwrite(eu + 0x08, 45 * 256);
+                dwwrite(eu + 0x60, 35 * 256);
+            } else {
+                dwwrite(eu + 0x08, 30 * 256);
+            }
+            var ty = (e % 2 == 0) ? (CANNON1_Y + yo) : (CANNON2_Y + yo);
+            orderAttackMove(eu, CANNON1_X + 16, ty);
+        }
+    }
+}
+
+function scanP1Units() {
+    var mOut = 0;
+    var pDone = 0;
+    var pWarp = 0;
+
+    var u = dwread(UNIT_HEAD_BASE); // P1 list head
+    var guard = 0;
+    while (u != 0 && guard < 200) {
+        guard += 1;
+        if (T.isAlive(u) != 0) {
+            var uid = wread(u + 0x64);
+            if (uid == UID_MARINE) {
+                if (T.isInBuilding(u) == 0) mOut += 1;
+            } else if (uid == UID_PYLON) {
+                if ((dwread(u + 0xDC) & FLAG_COMPLETED) != 0) {
+                    pDone += 1;
+                } else {
+                    pWarp += 1;
+                    // Speed up Probe warp-in cleanly once so hologram + flash completes in ~1.8s.
+                    if (scene == SCENE_REPOWER && wread(u + 0xAC) > 6) {
+                        wwrite(u + 0xAC, 6);
+                    }
+                }
+            }
+        }
+        var nxt = dwread(u + 0x6C);
+        if (nxt == u) break;
+        u = nxt;
+    }
+
+    marinesOutside = mOut;
+    pylonCount     = pDone;
+    pylonWarping   = pWarp;
+}
+
+function sampleTelemetry() {
+    // 1) Power grid bitmask across all 5 tri-race buildings
+    var mask = 0;
+    var cnt  = 0;
+    if (T.isUnpowered(uBarracks) != 0) { mask |= 1;  cnt += 1; }
+    if (T.isUnpowered(uHatchery) != 0) { mask |= 2;  cnt += 1; }
+    if (T.isUnpowered(uBunker)   != 0) { mask |= 4;  cnt += 1; }
+    if (T.isUnpowered(uCannon1)  != 0) { mask |= 8;  cnt += 1; }
+    if (T.isUnpowered(uCannon2)  != 0) { mask |= 16; cnt += 1; }
+    unpoweredMask  = mask;
+    unpoweredCount = cnt;
+
+    // 2) Bunker loaded Marines + Bunker firing while unpowered
+    var bnkOff = T.isUnpowered(uBunker);
+    var loaded = 0;
+    for (var i = 0; i < 4; i++) {
+        var m = bunkerMarines[i];
+        if (T.isAlive(m) != 0) {
+            if (T.isInBuilding(m) != 0) loaded += 1;
+            var cd = bread(m + 0x55);
+            if (cd > marinePrevCd[i] && bnkOff != 0 && T.isInBuilding(m) != 0) {
+                bunkerShotsOff += 1;
+            }
+            marinePrevCd[i] = cd;
+        }
+    }
+    bunkerLoaded = loaded;
+
+    // 3) Photon Cannon firing detection (powered vs unpowered)
+    if (T.isAlive(uCannon1) != 0) {
+        var c1cd = bread(uCannon1 + 0x55);
+        if (c1cd > prevCan1Cd) {
+            if (T.isUnpowered(uCannon1) != 0) cannonShotsOff += 1;
+            else cannonShotsOn += 1;
+        }
+        prevCan1Cd = c1cd;
+    }
+    if (T.isAlive(uCannon2) != 0) {
+        var c2cd = bread(uCannon2 + 0x55);
+        if (c2cd > prevCan2Cd) {
+            if (T.isUnpowered(uCannon2) != 0) cannonShotsOff += 1;
+            else cannonShotsOn += 1;
+        }
+        prevCan2Cd = c2cd;
+    }
+
+    // 4) Barracks Marine training freeze & resume tracking
+    if (T.isAlive(uBarracks) != 0) {
+        var brrOff = T.isUnpowered(uBarracks);
+        var bTrain = dwread(uBarracks + 0xEC);
+        if (bTrain != 0) {
+            brrHadBuildUnit = 1;
+            var rem = wread(bTrain + 0xAC);
+            var capVal = (scene == SCENE_REPOWER) ? 24 : 44;
+            if (trainCapped == 0 && rem > capVal) {
+                wwrite(bTrain + 0xAC, capVal);
+                rem = capVal;
+                trainCapped = 1;
+                prevBrrRem  = rem;
+            } else {
+                if (prevBrrUnpowered != 0 && brrOff != 0 && rem > 0) {
+                    if (rem == prevBrrRem) brrFrozenTicks += 1;
+                    else if (rem < prevBrrRem) brrUnpowerDrops += 1;
+                }
+                prevBrrRem = rem;
+            }
+        } else if (brrHadBuildUnit != 0 && brrOff == 0) {
+            brrTrainedDone = 1;
+            prevBrrRem = 0;
+        }
+        prevBrrUnpowered = brrOff;
+    }
+
+    // 5) Enemy kill accounting
+    for (var e = 0; e < enemyTotal; e++) {
+        if (enemyDead[e] != 0) continue;
+        if (T.isAlive(enemies[e]) == 0) {
+            enemyDead[e] = 1;
+            if (bnkOff != 0) enemiesKilledOff += 1;
+            else enemiesKilledOn += 1;
+        }
+    }
+
+    // 6) P1 units scan (Marines outside + Pylons completed/warping)
+    scanP1Units();
+
+    // 7) Selection & Starport landing observers
+    var sel = dwread(PRIMARY_SEL);
+    bunkerSelected   = (uBunker   != 0 && sel == uBunker)   ? 1 : 0;
+    starportSelected = (uStarport != 0 && sel == uStarport) ? 1 : 0;
+    probeSelected    = (uProbe    != 0 && sel == uProbe)    ? 1 : 0;
+
+    if (T.isAlive(uStarport) != 0) {
+        starportGrounded  = T.isGrounded(uStarport);
+        starportUnpowered = T.isUnpowered(uStarport);
+        starportOrder     = bread(uStarport + 0x4D);
+    } else {
+        starportGrounded  = 0;
+        starportUnpowered = 0;
+        starportOrder     = 0;
+    }
+}
+
+function stepSceneLogic() {
+    // Keep any unboarded starting Marines moving into Bunker during initial setup frames.
+    if ((scene == SCENE_BLACKOUT || scene == SCENE_REPOWER) && sceneAge <= 14) {
+        for (var i = 0; i < 4; i++) {
+            var m = bunkerMarines[i];
+            if (T.isAlive(m) != 0 && T.isInBuilding(m) == 0 && bread(m + 0x4D) != ORD_ENTER_TRANS) {
+                orderEnterBunker(m, uBunker);
+            }
+        }
+    }
+
+    // Queue Marine training on Barracks early while powered (ticks 2..3).
+    if ((scene == SCENE_BLACKOUT || scene == SCENE_REPOWER) && trainQueued == 0 && sceneAge == 3) {
+        if (T.isAlive(uBarracks) != 0) {
+            sendTrainMarine(uBarracks);
+            trainQueued = 1;
+        }
+    }
+
+    if (scene == SCENE_BLACKOUT) {
+        // Detonate central Pylon at tick 32 (~1.33s) -> instant tri-race blackout!
+        if (pylonKilled == 0 && sceneAge == 32) {
+            KillUnit(UID_PYLON, P1);
+            pylonKilled = 1;
+        }
+        // Launch 8-unit enemy assault right as the Pylon explodes -> cannons sit silent, unpowered Bunker shreds them!
+        if (s1WaveSpawned == 0 && sceneAge == 34) {
+            spawnWaveS1();
+            s1WaveSpawned = 1;
+        }
+        // Keep surviving enemies attacking the frontline buildings.
+        if (s1WaveSpawned != 0 && (sceneAge % 12) == 0) {
+            var yo = arenaYOff;
+            for (var e = 0; e < enemyTotal; e++) {
+                var eu = enemies[e];
+                if (enemyDead[e] == 0 && T.isAlive(eu) != 0 && bread(eu + 0x4D) != ORD_ATTACK_MOVE) {
+                    var ty = (e % 3 == 0) ? (CANNON1_Y + yo) : ((e % 3 == 2) ? (CANNON2_Y + yo) : (BUNKER_Y + yo));
+                    orderAttackMove(eu, CANNON1_X + 16, ty);
+                }
+            }
+        }
+    } else if (scene == SCENE_REPOWER) {
+        // After 4 Marines board Bunker & Barracks starts training (tick 14), remove starter Pylon to black out base.
+        if (s2BlackedOut == 0 && sceneAge >= 14 && bunkerLoaded == 4 && trainCapped != 0) {
+            RemoveUnit(UID_PYLON, P1);
+            s2BlackedOut = 1;
+        }
+        // Confirm real blackout state before arming repower trigger.
+        if (s2BlackedOut != 0 && s2SawBlackout == 0 && pylonCount == 0 && unpoweredCount == 5) {
+            s2SawBlackout = 1;
+        }
+        // Detect simultaneous tri-race repower once Probe's new Pylon completes!
+        if (s2SawBlackout != 0 && s2Repowered == 0 && pylonCount >= 1 && unpoweredCount == 0) {
+            s2Repowered   = 1;
+            s2RepowerTick = sceneAge;
+        }
+        // Spawn enemy squad right as power returns so repowered Photon Cannons visibly resume firing!
+        if (s2Repowered != 0 && s2WaveSpawned == 0 && sceneAge >= s2RepowerTick + 2) {
+            spawnWaveS2();
+            s2WaveSpawned = 1;
+        }
+    }
+}
+
+function initStage() {
+    T.init();
+    T.applyPowerGrid();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+    SetResources(P1, SetTo, 1000, Ore);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible Supply Depots grant 16 Terran supply for P1 Marines & prevent victory/defeat.
+    uAnchorP1a = spawnUnit(UID_DEPOT, P1, 160, 160, 8);
+    if (uAnchorP1a != 0) dwwrite(uAnchorP1a + 0xDC, dwread(uAnchorP1a + 0xDC) | INVINCIBLE);
+    uAnchorP1b = spawnUnit(UID_DEPOT, P1, 288, 160, 8);
+    if (uAnchorP1b != 0) dwwrite(uAnchorP1b + 0xDC, dwread(uAnchorP1b + 0xDC) | INVINCIBLE);
+    uAnchorP2  = spawnUnit(UID_DEPOT, P2, 416, 160, 8);
+    if (uAnchorP2  != 0) dwwrite(uAnchorP2  + 0xDC, dwread(uAnchorP2  + 0xDC) | INVINCIBLE);
+
+    // Off-stage Map Revealers grant full battlefield visibility across all 3 arenas with zero collision.
+    spawnUnit(UID_REVEALER, P1, 640,  448,  16);
+    spawnUnit(UID_REVEALER, P1, 1408, 448,  16);
+    spawnUnit(UID_REVEALER, P1, 1024, 192,  16);
+    spawnUnit(UID_REVEALER, P1, 640,  960,  16);
+    spawnUnit(UID_REVEALER, P1, 1408, 960,  16);
+    spawnUnit(UID_REVEALER, P1, 640,  1472, 16);
+    spawnUnit(UID_REVEALER, P1, 1408, 1472, 16);
+    spawnUnit(UID_REVEALER, P1, 1024, 1792, 16);
+
+    arenaYOff = ARENA_OFF_S1;
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2) {
+        beginScene(SCENE_BLACKOUT);
+        ready = 1;
+    }
+    if (scene == 0) return;
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        beginScene(r);
+        return;
+    }
+
+    if (pendingScene != 0) {
+        buildPendingScene();
+        sampleTelemetry();
+        return;
+    }
+
+    sceneAge += 1;
+    stepSceneLogic();
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, scene,             201);
+    SetDeaths(P8, SetTo, ready,             202);
+    SetDeaths(P8, SetTo, T.isApplied(),     203);
+    SetDeaths(P8, SetTo, unpoweredCount,    204);
+    SetDeaths(P8, SetTo, unpoweredMask,     205);
+    SetDeaths(P8, SetTo, bunkerLoaded,      206);
+    SetDeaths(P8, SetTo, marinesOutside,    207);
+    SetDeaths(P8, SetTo, cannonShotsOn,     208);
+    SetDeaths(P8, SetTo, cannonShotsOff,    209);
+    SetDeaths(P8, SetTo, bunkerShotsOff,    210);
+    SetDeaths(P8, SetTo, enemiesKilledOff,  211);
+    SetDeaths(P8, SetTo, enemiesKilledOn,   212);
+    SetDeaths(P8, SetTo, brrFrozenTicks,    213);
+    SetDeaths(P8, SetTo, brrUnpowerDrops,   214);
+    SetDeaths(P8, SetTo, brrTrainedDone,    215);
+    SetDeaths(P8, SetTo, pylonCount,        216);
+    SetDeaths(P8, SetTo, pylonWarping,      217);
+    SetDeaths(P8, SetTo, bunkerSelected,    218);
+    SetDeaths(P8, SetTo, probeSelected,     219);
+    SetDeaths(P8, SetTo, starportSelected,  220);
+    SetDeaths(P8, SetTo, starportGrounded,  221);
+    SetDeaths(P8, SetTo, starportUnpowered, 222);
+    SetDeaths(P8, SetTo, sceneSwitches,     223);
+    SetDeaths(P8, SetTo, sceneAge,          224);
+    SetDeaths(P8, SetTo, s2BlackedOut,      225);
+    SetDeaths(P8, SetTo, errors,            226);
+    SetDeaths(P8, SetTo, starportOrder,     227);
+}
+
+function drawHud() {
+    observe();
+    if (scene == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == SCENE_BLACKOUT) {
+        if (unpoweredCount == 0) {
+            hud.printfAt(9, "\x03Tri-Race Power Grid: \x071 Pylon Powers All 3 Races \x04| Unpowered: {}/5", unpoweredCount);
+        } else {
+            hud.printfAt(9, "\x03Blackout Paradox: \x07Unpowered 5/5, Bunker Still Fires! \x04| Cannons: {}  Bunker Kills: {}", cannonShotsOff, enemiesKilledOff);
+        }
+        hud.printAt(10, "\x07[H] Blackout Paradox   \x04[J] Tri-Race Repower   \x04[K] Electric Landing Pad");
+    } else if (scene == SCENE_REPOWER) {
+        if (unpoweredCount > 0) {
+            hud.printfAt(9, "\x03Tri-Race Repower: \x07Base Blacked Out (Warp Pylon to Restore) \x04| Unpowered: {}/5", unpoweredCount);
+        } else {
+            hud.printfAt(9, "\x03Tri-Race Repower: \x07All 3 Races Restored! \x04| Marines Out: {}  Cannon Shots: {}", marinesOutside, cannonShotsOn);
+        }
+        hud.printAt(10, "\x04[H] Blackout Paradox   \x07[J] Tri-Race Repower   \x04[K] Electric Landing Pad");
+    } else {
+        if (starportGrounded == 0) {
+            hud.printAt(9, "\x03Electric Landing Pad: \x07Starport Requires Pylon Psi Field to Land");
+        } else {
+            hud.printAt(9, "\x03Electric Landing Pad: \x07Starport Landed Safely Inside Pylon Field!");
+        }
+        hud.printAt(10, "\x04[H] Blackout Paradox   \x04[J] Tri-Race Repower   \x07[K] Electric Landing Pad");
+    }
+
+    setcurpl(cp);
+}

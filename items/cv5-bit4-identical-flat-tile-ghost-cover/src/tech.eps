@@ -1,0 +1,67 @@
+// Pure observation and tile-geometry verification for CV5 bit 4 flat-tile ghost cover.
+//
+// Zero EUD memory writes are performed for evasion, terrain flags, or combat stats:
+//   - Base map uses Jungle tileset (ERA = 4) filled with normal flat grass tile 0x0083 (megatile 63).
+//   - The right-arena Blue formation & march zone (tile x in [32, 37], tile y in [25, 35]) uses tile 0x5580,
+//     which maps to the exact same megatile 63 (100% pixel-identical in SD and HD, 16/16 walkable,
+//     zero sight blocking) while its CV5 group carries bit 4 (0x0010, terrain cover).
+//   - On map load, StarCraft copies CV5 bit 4 into the active tile cover bit, granting ~46.5%
+//     (119/256) ranged miss chance against both ground and air attackers on visually flat grass.
+
+const ERA_JUNGLE       = 4;
+const TILE_FLAT_GRASS  = 0x0083;
+const TILE_COVER_GRASS = 0x5580;
+
+// Ghost-cover rectangle painted with 0x5580 in MTXM (world_x 1024..1215, world_y 800..1151).
+const COVER_TX_MIN = 32;
+const COVER_TX_MAX = 37;
+const COVER_TY_MIN = 25;
+const COVER_TY_MAX = 35;
+
+const TILESET_ADDR = 0x57F1DC;
+
+// Always returns 0: the terrain cover evasion uses stock CHK tiles with zero EUD writes.
+function getEudWriteCount() {
+    return 0;
+}
+
+// Read-only check confirming the loaded map uses Jungle tileset (ERA = 4).
+function isJungleTileset() {
+    if (wread(TILESET_ADDR) == ERA_JUNGLE) return 1;
+    return 0;
+}
+
+// Four-way unit liveness guard (read-only).
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Read-only lookup of expected MTXM tile ID at tile coordinate (tx, ty).
+function expectedTileId(tx, ty) {
+    if (tx >= COVER_TX_MIN && tx <= COVER_TX_MAX && ty >= COVER_TY_MIN && ty <= COVER_TY_MAX) {
+        return TILE_COVER_GRASS;
+    }
+    return TILE_FLAT_GRASS;
+}
+
+// Read-only check returning 1 when alive unit u stands inside the 0x5580 ghost-cover zone.
+function isOnCoverTile(u) {
+    if (!isAliveUnit(u)) return 0;
+    var tx = wread(u + 0x28) / 32;
+    var ty = wread(u + 0x2A) / 32;
+    if (expectedTileId(tx, ty) == TILE_COVER_GRASS) return 1;
+    return 0;
+}
+
+// Read-only count of alive units in arr[0..n-1] currently standing on 0x5580 cover tiles.
+function countUnitsOnCover(arr: EUDArray, n) {
+    var c = 0;
+    for (var i = 0; i < n; i++) {
+        if (isOnCoverTile(arr[i])) c += 1;
+    }
+    return c;
+}

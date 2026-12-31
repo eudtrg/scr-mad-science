@@ -1,0 +1,370 @@
+// Two arenas, the same fight in both.
+//   Left : six normal Medics and six Marines
+//   Right: six Medics with the nova and six Marines
+// 40 Zerglings close in on each side, a few of them ahead of the rest. The right side is then stormed
+// by a pack of Hydralisks, and after that by Zerglings and Hydralisks together.
+//   [K] Attack now   [L] Restart
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_PANEL = $L("Location 3");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+const UID_MARINE = 0;
+const UID_LING   = 37;
+const UID_HYDRA  = 38;
+const UID_REVEALER = 101;
+const UID_DEPOT  = 109;
+
+const ORD_MOVE   = 6;
+const ORD_ATTACK_MOVE = 14;
+const INVINCIBLE = 0x04000000;
+
+const CAM_X = 1040;
+const CAM_Y = 1040;
+const LEFT_X  = 876;
+const RIGHT_X = 1204;
+const MID_Y   = 968;
+
+const TEAM = 6;                // Medics, and as many Marines, on each side
+const M_X = [ 20,  10, -10, -20, -10,  10];
+const M_Y = [  0,  20,  20,   0, -20, -20];
+const R_X = [ 46,  23, -23, -46, -23,  23];
+const R_Y = [  0,  40,  40,   0, -40, -40];
+
+const PACK  = 40;              // Zerglings on each side: 6 in front, 34 behind them
+const FRONT = 6;
+const HYDRAS = 24;
+const LAST_LINGS = 40;         // the last storm: Zerglings and Hydralisks
+const LAST_HYDRAS = 20;
+const HYDRA_HEALTH = 70;       // 10 less than usual: the rim of a nova does 75
+const HYDRAS_AT = PACK * 2;
+const LAST_AT   = HYDRAS_AT + HYDRAS;
+const FOES  = LAST_AT + LAST_LINGS + LAST_HYDRAS;
+
+const CLOSE_IN = 48;           // a wave surrounds the team first and attacks this many frames later
+const REST = 10;               // two out of three attack this much later
+const REACH = 76;              // close enough to the middle for a nova
+const FEW = 4;                 // the next wave does not wait for the last stragglers
+const RESPAWN_AT = 14;         // after [L], let the last novas in flight go off first
+const GET_READY = 38;          // from here to the attack
+const FOLLOW = 16;             // the rest follows this many frames later
+const PAUSE = 18;              // between two waves
+
+const hud    = StringBuffer(1024);
+const medic  = EUDArray(TEAM * 2);     // 0 to 5 on the left, 6 to 11 on the right
+const marine = EUDArray(TEAM * 2);
+const shots  = EUDArray(TEAM * 2);     // novas of each Medic
+const foe    = EUDArray(FOES);         // left pack, right pack, second wave, last wave
+const healing = EUDArray(TEAM * 2);
+
+var spawnAt = 4;
+var tick, sTick, runs, errors, camLeft, prevK, prevL;
+var attackAt, wave, waveAt, clearAt, wipedAt, firstNova;
+var leftAlive, rightAlive, rightMarines, rightMedics, foesLeft, foesRight, hydras;
+var novas, novasLeft, again, medicKills, medicKillsLeft, lowest, medicLow;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+// Player 1 against 2 on the right, 3 against 4 on the left. Players 1 and 3 are no friends, so that
+// no Medic crosses over to heal the other side.
+function truce(status) {
+    setcurpl(P1); SetAllianceStatus(P2, status); SetAllianceStatus(P3, Enemy); SetAllianceStatus(P4, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, status); SetAllianceStatus(P3, Ally);  SetAllianceStatus(P4, Ally);
+    setcurpl(P3); SetAllianceStatus(P4, status); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Ally);
+    setcurpl(P4); SetAllianceStatus(P3, status); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P2, Ally);
+}
+
+function beginRun() {
+    truce(Ally);
+    setloc(LOC_PANEL, 384, 704, 1696, 1088);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P2);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P3);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P4);
+    foreach (i : EUDLoopRange(0, TEAM * 2)) { medic[i] = 0; marine[i] = 0; shots[i] = 0; healing[i] = 0; }
+    foreach (k : EUDLoopRange(0, FOES)) foe[k] = 0;
+    runs += 1;
+    if (runs > 1) spawnAt = RESPAWN_AT;
+    leftAlive = 0; rightAlive = 0; foesLeft = 0; foesRight = 0; hydras = 0; medicKills = 0; medicKillsLeft = 0;
+    sTick = 0; camLeft = 6;
+    attackAt = 0; wave = 0; waveAt = 0; clearAt = 0; wipedAt = 0; firstNova = 0;
+    novas = 0; novasLeft = 0; again = 0;
+    lowest = 40; medicLow = 60;
+    aimCamera();
+}
+
+function spawnTeam(base, owner, x) {
+    foreach (i : EUDLoopRange(0, TEAM)) {
+        var m = spawnU(T.MEDIC, owner, x + M_X[i], MID_Y + M_Y[i]);
+        if (m != 0) wwrite(m + 0xA2, 200 * 256);
+        medic[base + i] = m;
+        marine[base + i] = spawnU(UID_MARINE, owner, x + R_X[i], MID_Y + R_Y[i]);
+    }
+}
+
+// A place on an ellipse around the middle of an arena.
+function onRing(uid, owner, x, wide, high, turn) {
+    const dx, no1 = lengthdir(wide, turn % 360);
+    const no2, dy = lengthdir(high, turn % 360);
+    return spawnU(uid, owner, x + dx, MID_Y + dy);
+}
+
+function spawnRing(base, owner, x) {
+    foreach (k : EUDLoopRange(0, PACK)) {
+        if (k < FRONT)   foe[base + k] = onRing(UID_LING, owner, x, 84, 74, k * 60 + 20);
+        else if (k < 22) foe[base + k] = onRing(UID_LING, owner, x, 116, 92, (k - 6) * 22);
+        else             foe[base + k] = onRing(UID_LING, owner, x, 134, 100, (k - 22) * 20 + 10);
+    }
+}
+
+function spawnAll() {
+    T.disable();
+    spawnTeam(0, P3, LEFT_X);
+    T.enable();
+    spawnTeam(TEAM, P1, RIGHT_X);
+    spawnRing(0, P4, LEFT_X);
+    spawnRing(PACK, P2, RIGHT_X);
+}
+
+function initStage() {
+    T.hurts(UID_LING);
+    T.hurts(UID_HYDRA);
+    foreach (k : EUDLoopRange(0, 3)) {
+        boxLoc(LOC_WORK, 640 + 400 * k, 640, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, 640 + 400 * k, 1216, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    foreach (n : EUDLoopRange(0, 4)) {
+        var d = spawnU(UID_DEPOT, P1 + n, 128 + 160 * (n % 2), 128 + 96 * (n / 2));
+        if (d != 0) dwwrite(d + 0xDC, dwread(d + 0xDC) | INVINCIBLE);
+    }
+    beginRun();
+}
+
+function send(u, order, x, y) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x58, x + y * 65536);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, order);
+}
+
+function charge(first, last) {
+    foreach (k : EUDLoopRange(first, last)) {
+        send(foe[k], ORD_ATTACK_MOVE, LEFT_X, MID_Y);
+        send(foe[PACK + k], ORD_ATTACK_MOVE, RIGHT_X, MID_Y);
+    }
+}
+
+function attack() {
+    if (attackAt != 0) return;
+    attackAt = sTick;
+    truce(Enemy);
+    charge(0, FRONT);
+}
+
+// A wave comes half from the right edge and half from the top. Every unit runs to its own place
+// around the team, on the side that it comes from. Number n of so many, places r pixels away.
+function comeIn(slot, uid, n, many, r) {
+    var row = n / 2;
+    var x = 1384 + (row / 6) * 26;
+    var y = 860 + (row % 6) * 34;
+    var turn = 300 + row * 240 / many;
+    if (n % 2 == 1) {
+        x = 1080 + (row % 6) * 44;
+        y = 806 - (row / 6) * 26;
+        turn = 175 + row * 240 / many;
+    }
+    var u = spawnU(uid, P2, x, y);
+    foe[slot] = u;
+    if (u == 0) return;
+    if (uid == UID_HYDRA) dwwrite(u + 0x08, HYDRA_HEALTH * 256);
+    if (row % 2 == 1) r += 20;
+    const dx, dy = lengthdir(r, turn % 360);
+    send(u, ORD_MOVE, RIGHT_X + dx, MID_Y + dy);
+}
+
+function hydraWave() {
+    foreach (k : EUDLoopRange(0, HYDRAS)) comeIn(HYDRAS_AT + k, UID_HYDRA, k, HYDRAS, 68);
+}
+
+// Everything at once.
+function lastWave() {
+    foreach (k : EUDLoopRange(0, LAST_LINGS)) comeIn(LAST_AT + k, UID_LING, k, LAST_LINGS, 62);
+    foreach (n : EUDLoopRange(0, LAST_HYDRAS)) comeIn(LAST_AT + LAST_LINGS + n, UID_HYDRA, n, LAST_HYDRAS, 84);
+}
+
+// Every third one attacks first, the others a moment later.
+function strike(all) {
+    foreach (k : EUDLoopRange(HYDRAS_AT, FOES)) {
+        if (all != 0 || k % 3 == 0) send(foe[k], ORD_ATTACK_MOVE, RIGHT_X, MID_Y);
+    }
+}
+
+// Who was left outside runs in and tries again.
+function catchUp() {
+    foreach (k : EUDLoopRange(PACK, FOES)) {
+        var u = foe[k];
+        if (isAlive(u) == 0) continue;
+        var dx = wread(u + 0x28) + 2048 - RIGHT_X;
+        var dy = wread(u + 0x2A) + 2048 - MID_Y;
+        if (dx > 2048 - REACH && dx < 2048 + REACH && dy > 2048 - REACH && dy < 2048 + REACH) {
+            if (bread(u + 0x4D) == ORD_MOVE) send(u, ORD_ATTACK_MOVE, RIGHT_X, MID_Y);
+        } else send(u, ORD_MOVE, RIGHT_X, MID_Y);
+    }
+}
+
+// Healing began: the signal of the Medic's order goes on. It goes off when the patient is healthy.
+function watchHeals() {
+    foreach (m : EUDLoopRange(0, TEAM * 2)) {
+        var u = medic[m];
+        var on = 0;
+        if (isAlive(u) != 0) on = bread(u + 0x4F) & 1;
+        if (on != 0 && healing[m] == 0) {
+            shots[m] += 1;
+            if (m < TEAM) novasLeft += 1;
+            else {
+                novas += 1;
+                if (shots[m] == 2) again += 1;
+                if (firstNova == 0) firstNova = sTick;
+            }
+        }
+        healing[m] = on;
+    }
+}
+
+function watch() {
+    leftAlive = 0; rightMarines = 0; rightMedics = 0; foesLeft = 0; foesRight = 0; hydras = 0;
+    medicKills = 0; medicKillsLeft = 0;
+    foreach (i : EUDLoopRange(0, TEAM * 2)) {
+        if (isAlive(medic[i]) != 0) {
+            if (i < TEAM) { leftAlive += 1; medicKillsLeft += bread(medic[i] + 0x8F); }
+            else {
+                rightMedics += 1; medicKills += bread(medic[i] + 0x8F);
+                var h = dwread(medic[i] + 0x08) / 256;
+                if (h < medicLow) medicLow = h;
+            }
+        } else medic[i] = 0;
+        if (isAlive(marine[i]) != 0) {
+            if (i < TEAM) leftAlive += 1;
+            else {
+                rightMarines += 1;
+                var g = dwread(marine[i] + 0x08) / 256;
+                if (g < lowest) lowest = g;
+            }
+        } else marine[i] = 0;
+    }
+    rightAlive = rightMarines + rightMedics;
+    foreach (k : EUDLoopRange(0, FOES)) {
+        if (isAlive(foe[k]) == 0) { foe[k] = 0; continue; }
+        if (k < PACK) foesLeft += 1;
+        else { foesRight += 1; if (k >= HYDRAS_AT) hydras += 1; }
+    }
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var k = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) beginRun();
+    else if (k != 0 && prevK == 0 && sTick > spawnAt) attack();
+    prevK = k;
+    prevL = l;
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick < spawnAt) return;
+    if (sTick == spawnAt) { spawnAll(); return; }
+    watchHeals();
+    watch();
+    if (sTick == spawnAt + GET_READY) attack();
+    if (attackAt == 0) return;
+    if (sTick == attackAt + FOLLOW) charge(FRONT, PACK);
+    if (wipedAt == 0 && leftAlive == 0) wipedAt = sTick;
+    if (clearAt == 0 && foesRight <= FEW) clearAt = sTick;
+    if (wave < 2 && clearAt != 0 && sTick >= clearAt + PAUSE) {
+        wave += 1; waveAt = sTick; clearAt = 0;
+        if (wave == 1) hydraWave(); else lastWave();
+    }
+    if (wave == 0) { if (sTick > attackAt + 40 && sTick % 8 == 0) catchUp(); return; }
+    if (sTick == waveAt + CLOSE_IN) strike(0);
+    if (sTick == waveAt + CLOSE_IN + REST) strike(1);
+    if (sTick > waveAt + CLOSE_IN + REST + 8 && sTick % 8 == 0) catchUp();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,         200);
+    SetDeaths(P8, SetTo, runs,         201);
+    SetDeaths(P8, SetTo, sTick,        202);
+    SetDeaths(P8, SetTo, leftAlive,    203);
+    SetDeaths(P8, SetTo, rightMarines, 204);
+    SetDeaths(P8, SetTo, rightMedics,  205);
+    SetDeaths(P8, SetTo, foesLeft,     206);
+    SetDeaths(P8, SetTo, foesRight,    207);
+    SetDeaths(P8, SetTo, hydras,       208);
+    SetDeaths(P8, SetTo, novas,        209);
+    SetDeaths(P8, SetTo, novasLeft,    210);
+    SetDeaths(P8, SetTo, again,        212);
+    SetDeaths(P8, SetTo, medicKills,   213);
+    SetDeaths(P8, SetTo, medicKillsLeft, 214);
+    SetDeaths(P8, SetTo, lowest,       215);
+    SetDeaths(P8, SetTo, medicLow,     216);
+    SetDeaths(P8, SetTo, attackAt,     217);
+    SetDeaths(P8, SetTo, waveAt,       218);
+    SetDeaths(P8, SetTo, errors,       219);
+    SetDeaths(P8, SetTo, clearAt,      220);
+    SetDeaths(P8, SetTo, wipedAt,      221);
+    SetDeaths(P8, SetTo, firstNova,    222);
+    SetDeaths(P8, SetTo, wave,         223);
+    SetDeaths(P8, SetTo, rightAlive,   224);
+
+}
+
+function drawHud() {
+    observe();
+    if (tick < 12) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03Normal Medics: only heal              \x07Nova Medics: every heal is a blast");
+    hud.printfAt(10, "\x04Alive:{}/12 Medic kills:{}      \x07Alive:{}/12 Medic kills:{}   \x04[K]Go [L]Reset", leftAlive, medicKillsLeft, rightAlive, medicKills);
+    setcurpl(cp);
+}

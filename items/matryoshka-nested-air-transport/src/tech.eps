@@ -1,0 +1,150 @@
+// Nested three-race air transport via two static space-required bytes (zero per-frame cargo tricks).
+//
+// Writing 4 into space_required (0x664410 + unitId) for Shuttle (69) and Dropship (11) while
+// keeping Overlord (42) at 255 and Zealot (65) at 2 allows stock transport orders to nest:
+//   - 4 Zealots   (4 x 2 = 8/8) inside each Shuttle
+//   - 2 Shuttles  (2 x 4 = 8/8) inside each Dropship
+//   - 2 Dropships (2 x 4 = 8/8) inside 1 Overlord (with Ventral Sacs enabled)
+// Boarding uses stock Order 92 (Enter Transport) and unpacking uses stock Order 111 / 112.
+
+const SPACE_REQUIRED_BASE = 0x664410;
+const UPGRADE_MAX_BASE    = 0x58D088;
+const UPGRADE_CUR_BASE    = 0x58D2B0;
+const UPGRADE_STRIDE      = 46;
+
+const DROPSHIP_UID = 11;
+const SHUTTLE_UID  = 69;
+
+const UPG_VENTRAL_SACS         = 24;
+const UPG_PNEUMATIZED_CARAPACE = 26;
+const UPG_LEG_ENHANCEMENTS     = 34;
+const UPG_GRAVITIC_DRIVE       = 37;
+
+const ORDER_ENTER_TRANSPORT = 92;
+const ORDER_UNLOAD          = 111;
+const ORDER_MOVE_UNLOAD     = 112;
+
+const FLAG_IN_TRANSPORT = 0x00000040;
+
+var saved = 0;
+var origDropshipSpace = 255;
+var origShuttleSpace  = 255;
+var origVentralCur    = 0;
+var origVentralMax    = 0;
+var origCarapaceCur   = 0;
+var origCarapaceMax   = 0;
+var origLegsCur       = 0;
+var origLegsMax       = 0;
+var origGraviticCur   = 0;
+var origGraviticMax   = 0;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isInTransport(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_TRANSPORT) != 0) return 1;
+    return 0;
+}
+
+function setUpgrade(player, upgId, level) {
+    var off = player * UPGRADE_STRIDE + upgId;
+    if (bread(UPGRADE_MAX_BASE + off) < level) {
+        bwrite(UPGRADE_MAX_BASE + off, level);
+    }
+    bwrite(UPGRADE_CUR_BASE + off, level);
+}
+
+// One-time setup: 2 static space_required bytes + Overlord transport and speed upgrades.
+function applyNestedTransport(player) {
+    var baseOff = player * UPGRADE_STRIDE;
+    if (saved == 0) {
+        origDropshipSpace = bread(SPACE_REQUIRED_BASE + DROPSHIP_UID);
+        origShuttleSpace  = bread(SPACE_REQUIRED_BASE + SHUTTLE_UID);
+        origVentralCur    = bread(UPGRADE_CUR_BASE + baseOff + UPG_VENTRAL_SACS);
+        origVentralMax    = bread(UPGRADE_MAX_BASE + baseOff + UPG_VENTRAL_SACS);
+        origCarapaceCur   = bread(UPGRADE_CUR_BASE + baseOff + UPG_PNEUMATIZED_CARAPACE);
+        origCarapaceMax   = bread(UPGRADE_MAX_BASE + baseOff + UPG_PNEUMATIZED_CARAPACE);
+        origLegsCur       = bread(UPGRADE_CUR_BASE + baseOff + UPG_LEG_ENHANCEMENTS);
+        origLegsMax       = bread(UPGRADE_MAX_BASE + baseOff + UPG_LEG_ENHANCEMENTS);
+        origGraviticCur   = bread(UPGRADE_CUR_BASE + baseOff + UPG_GRAVITIC_DRIVE);
+        origGraviticMax   = bread(UPGRADE_MAX_BASE + baseOff + UPG_GRAVITIC_DRIVE);
+        saved = 1;
+    }
+
+    // Core 2-byte static write: Shuttle and Dropship each take 4 of 8 transport slots.
+    bwrite(SPACE_REQUIRED_BASE + SHUTTLE_UID,  4);
+    bwrite(SPACE_REQUIRED_BASE + DROPSHIP_UID, 4);
+
+    // Enable Overlord transport capacity and clean movement speed upgrades.
+    setUpgrade(player, UPG_VENTRAL_SACS,         1);
+    setUpgrade(player, UPG_PNEUMATIZED_CARAPACE, 1);
+    setUpgrade(player, UPG_LEG_ENHANCEMENTS,     1);
+    setUpgrade(player, UPG_GRAVITIC_DRIVE,       1);
+}
+
+function restoreNestedTransport(player) {
+    if (saved == 0) return;
+    var baseOff = player * UPGRADE_STRIDE;
+    bwrite(SPACE_REQUIRED_BASE + DROPSHIP_UID, origDropshipSpace);
+    bwrite(SPACE_REQUIRED_BASE + SHUTTLE_UID,  origShuttleSpace);
+    bwrite(UPGRADE_CUR_BASE + baseOff + UPG_VENTRAL_SACS,         origVentralCur);
+    bwrite(UPGRADE_MAX_BASE + baseOff + UPG_VENTRAL_SACS,         origVentralMax);
+    bwrite(UPGRADE_CUR_BASE + baseOff + UPG_PNEUMATIZED_CARAPACE, origCarapaceCur);
+    bwrite(UPGRADE_MAX_BASE + baseOff + UPG_PNEUMATIZED_CARAPACE, origCarapaceMax);
+    bwrite(UPGRADE_CUR_BASE + baseOff + UPG_LEG_ENHANCEMENTS,     origLegsCur);
+    bwrite(UPGRADE_MAX_BASE + baseOff + UPG_LEG_ENHANCEMENTS,     origLegsMax);
+    bwrite(UPGRADE_CUR_BASE + baseOff + UPG_GRAVITIC_DRIVE,       origGraviticCur);
+    bwrite(UPGRADE_MAX_BASE + baseOff + UPG_GRAVITIC_DRIVE,       origGraviticMax);
+}
+
+function isNestedReady(player) {
+    var off = player * UPGRADE_STRIDE + UPG_VENTRAL_SACS;
+    if (bread(SPACE_REQUIRED_BASE + SHUTTLE_UID) != 4) return 0;
+    if (bread(SPACE_REQUIRED_BASE + DROPSHIP_UID) != 4) return 0;
+    if (bread(UPGRADE_CUR_BASE + off) == 0) return 0;
+    return 1;
+}
+
+// Pure stock Order 92 (Enter Transport) targeting a specific carrier.
+function orderBoard(passenger, transport) {
+    if (!isAliveUnit(passenger) || !isAliveUnit(transport)) return 0;
+    if (isInTransport(passenger)) return 1;
+    var tx = wread(transport + 0x28);
+    var ty = wread(transport + 0x2A);
+    dwwrite(passenger + 0x5C, transport);
+    wwrite(passenger + 0x58, tx);
+    wwrite(passenger + 0x5A, ty);
+    bwrite(passenger + 0x4E, 0);
+    bwrite(passenger + 0x4D, ORDER_ENTER_TRANSPORT);
+    bwrite(passenger + 0x85, 0);
+    return 1;
+}
+
+// Pure stock Order 111 (Unload) at current position.
+function orderUnloadHere(transport) {
+    if (!isAliveUnit(transport)) return 0;
+    dwwrite(transport + 0x5C, 0);
+    bwrite(transport + 0x4E, 0);
+    bwrite(transport + 0x4D, ORDER_UNLOAD);
+    bwrite(transport + 0x85, 0);
+    return 1;
+}
+
+// Pure stock Order 112 (Move & Unload) to target coordinates.
+function orderMoveUnload(transport, x, y) {
+    if (!isAliveUnit(transport)) return 0;
+    dwwrite(transport + 0x5C, 0);
+    wwrite(transport + 0x58, x);
+    wwrite(transport + 0x5A, y);
+    bwrite(transport + 0x4E, 0);
+    bwrite(transport + 0x4D, ORDER_MOVE_UNLOAD);
+    bwrite(transport + 0x85, 0);
+    return 1;
+}

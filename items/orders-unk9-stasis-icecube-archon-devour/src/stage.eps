@@ -1,0 +1,461 @@
+// [J] High Templar warp and [K] Dark Templar meld use the same split sand studio.
+// [L] replays the current pair. The divider and camera never move.
+import tech as T;
+
+const LOC_WORK      = $L("Location 1");
+const NEXT_UNIT     = 0x628438;
+const VK_ARRAY      = 0x596A18;
+
+const KEY_J         = 0x4A;
+const KEY_K         = 0x4B;
+const KEY_L         = 0x4C;
+
+const TECH_SC_AVAIL = 0x58CE24;
+const TECH_SC_RES   = 0x58CF44;
+
+const UID_SIEGE_MODE    = 30;
+const UID_DT            = 61;
+const UID_DARK_ARCHON   = 63;
+const UID_PROBE         = 64;
+const UID_HT            = 67;
+const UID_ARCHON        = 68;
+const UID_ARBITER       = 71;
+const UID_OBSERVER      = 84;
+const UID_REVEALER      = 101;
+const UID_PYLON         = 156;
+
+const ORD_ATTACK_UNIT   = 10;
+const ORD_HOLD          = 107;
+const ORD_STASIS        = 147;
+
+// The right half is the left half shifted by exactly 336 px.
+const S1_CAM_X      = 1040;
+const S1_CAM_Y      = 744;
+const S1_ROW_Y      = 692;    // screen y 140
+const S1_WALKER_X   = 800;    // screen x 80
+const S1_FROZEN_X   = 928;    // screen x 208
+const S1_SHIFT      = 336;
+const S1_ARB_Y      = 462;    // 230 px away: inside Stasis range, outside normal fire
+const DT_OBS_X      = S1_FROZEN_X - 32;
+const DT_OBS_Y      = 528;    // 24 px above the viewport, 164 px north of the DTs
+const P2_DETECTION  = 1 << 1; // CUnit visibilityStatus
+
+const S1_MELD_TICK  = 4;
+const S1_CAST_LEFT  = 16;
+const S1_CAST_RIGHT = 18;
+// Cast earlier on the faster Dark Templars to keep the walkers outside the field.
+const DT_CAST_LEFT  = 6;
+const DT_CAST_RIGHT = 8;
+const S1_BARRAGE_IN = 6;     // ticks between the merge and the first tank
+const S1_FIRE_CYCLE = 24;     // the two tanks alternate, one shell every half cycle
+const S1_SHELL_GOAL = 4;
+
+const TANK_X        = 1322;   // screen x 602
+const TANK_TOP_Y    = 612;    // screen y 60
+const TANK_BOT_Y    = 770;    // screen y 218
+const MARKER_HP     = 8192 * 256;
+
+const STATUS_NO_COLLIDE = 1 << 21;
+
+const INTRO_WAIT    = 32;
+const hud = StringBuffer(1024);
+
+var lWalk, lIce, lArb, rWalk, rIce, rArb, tankTop, tankBot, marker;
+var tick, scene, sTick, ready, pendingScene, errors, introLeft;
+var keyJPrev, keyKPrev, keyLPrev;
+var templarType, archonType, mergeOrder;
+var phase, leftIce, rightIce, leftWiped, rightKept, leftGaveUp;
+var merged, mergeTick, iceEaten, invincible;
+var barrageTick, shells, baseLife, peakLife, damage, leftIntact, done;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(x, y) {
+    boxLoc(LOC_WORK, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function unlockAllTechsFor(p) {
+    for (var t = 0; t < 24; t++) {
+        bwrite(TECH_SC_AVAIL + p * 24 + t, 1);
+        bwrite(TECH_SC_RES   + p * 24 + t, 1);
+    }
+}
+
+function pollKeyEdge(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2;
+        return 1;
+    }
+    return 0;
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    if (wread(u + 0x64) == uid) return u;
+    // Tanks may hand back the turret first; follow the link to the body.
+    const body = dwread(u + 0x70);
+    if (body != 0) {
+        if (wread(body + 0x64) == uid) return body;
+    }
+    errors += 1;
+    return 0;
+}
+
+function setOrd(u, ord, tx, ty, tgt) {
+    if (!T.isAlive(u)) return;
+    bwrite(u + 0x4D, ord);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) & 0xFD);
+    bwrite(u + 0x85, 0);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, tgt);
+}
+
+function castAt(caster, ord, tgt) {
+    setOrd(caster, ord, T.getX(tgt), T.getY(tgt), tgt);
+}
+
+function makeInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | T.STATUS_INVINCIBLE);
+}
+
+function clearArenaUnits() {
+    T.restoreAll();
+    RemoveUnit(UID_HT, P1);
+    RemoveUnit(UID_DT, P1);
+    RemoveUnit(UID_ARCHON, P1);
+    RemoveUnit(UID_DARK_ARCHON, P1);
+    RemoveUnit(UID_PROBE, P1);
+    RemoveUnit(UID_ARBITER, P2);
+    RemoveUnit(UID_OBSERVER, P2);
+    RemoveUnit(UID_SIEGE_MODE, P2);
+    lWalk = 0; lIce = 0; lArb = 0; rWalk = 0; rIce = 0; rArb = 0;
+    tankTop = 0; tankBot = 0; marker = 0;
+}
+
+function spawnTemplar(x, facing) {
+    const u = spawnU(templarType, P1, x, S1_ROW_Y);
+    if (u != 0) bwrite(u + 0x21, facing);
+    return u;
+}
+
+function spawnArbiter(x) {
+    const a = spawnU(UID_ARBITER, P2, x, S1_ARB_Y);
+    if (a != 0) {
+        bwrite(a + 0x21, 128);
+        wwrite(a + 0xA2, 200 * 256);
+        setOrd(a, ORD_HOLD, x, S1_ARB_Y, 0);
+    }
+    return a;
+}
+
+function detectedByP2(u) {
+    if (!T.isAlive(u)) return 0;
+    return dwread(u + 0xE4) & P2_DETECTION;
+}
+
+function startScene(n) {
+    T.restoreAll();
+    scene = n; sTick = 0; phase = 0; introLeft = INTRO_WAIT;
+    leftIce = 0; rightIce = 0; leftWiped = 0; rightKept = 0; leftGaveUp = 0;
+    merged = 0; mergeTick = 0; iceEaten = 0; invincible = 0;
+    barrageTick = 0; shells = 0; baseLife = 0; peakLife = 0; damage = 0;
+    leftIntact = 0; done = 0;
+
+    var walkerX = S1_WALKER_X;
+    var iceX = S1_FROZEN_X;
+    if (scene == 1) {
+        templarType = UID_HT;
+        archonType = UID_ARCHON;
+        mergeOrder = T.ORD_ARCHON_WARP;
+    } else {
+        templarType = UID_DT;
+        archonType = UID_DARK_ARCHON;
+        mergeOrder = T.ORD_DARK_MELD;
+        // Start 164 px apart. Stasis searches 48 px each side of the impact.
+        walkerX -= 20;
+        iceX += 16;
+        makeInvincible(spawnU(UID_OBSERVER, P2, DT_OBS_X, DT_OBS_Y));
+        makeInvincible(spawnU(UID_OBSERVER, P2, DT_OBS_X + S1_SHIFT, DT_OBS_Y));
+    }
+
+    lWalk = spawnTemplar(walkerX, 64);
+    lIce  = spawnTemplar(iceX, 192);
+    rWalk = spawnTemplar(walkerX + S1_SHIFT, 64);
+    rIce  = spawnTemplar(iceX + S1_SHIFT, 192);
+    lArb  = spawnArbiter(S1_FROZEN_X);
+    rArb  = spawnArbiter(S1_FROZEN_X + S1_SHIFT);
+
+    aimCamera(S1_CAM_X, S1_CAM_Y);
+    ready = 0;
+    if (scene == 1) ready = scene;
+}
+
+// Count only marker hits within eight pixels of the frozen Archon.
+function spawnBarrage() {
+    barrageTick = sTick;
+    baseLife = T.getDurability(rWalk);
+    peakLife = baseLife;
+    const ox = T.getX(rWalk);
+    const oy = T.getY(rWalk);
+    // Let the marker share the Archon's spot for the whole barrage; the slightly smaller y keeps
+    // it drawn behind the orb.
+    dwwrite(rWalk + 0xDC, dwread(rWalk + 0xDC) | STATUS_NO_COLLIDE);
+    marker = spawnU(UID_PROBE, P1, ox, oy - 2);
+    if (marker != 0) {
+        dwwrite(marker + 0xDC, dwread(marker + 0xDC) | STATUS_NO_COLLIDE);
+        setOrd(marker, ORD_HOLD, ox, oy - 2, 0);
+        dwwrite(marker + 0x08, MARKER_HP);
+        dwwrite(marker + 0x60, 0);
+    }
+    tankTop = spawnU(UID_SIEGE_MODE, P2, TANK_X, TANK_TOP_Y);
+    tankBot = spawnU(UID_SIEGE_MODE, P2, TANK_X, TANK_BOT_Y);
+    phase = 3;
+}
+
+function setTurret(body, aim, cooldown) {
+    if (!T.isAlive(body)) return;
+    const turret = dwread(body + 0x70);
+    if (turret == 0) return;
+    bwrite(turret + 0x55, cooldown);
+    if (aim != 0) setOrd(turret, ORD_ATTACK_UNIT, T.getX(marker), T.getY(marker), marker);
+}
+
+function stepBarrage() {
+    const elapsed = sTick - barrageTick;
+    if (T.getUnitType(rWalk) != archonType || !T.isInvincible(rWalk) ||
+        T.getStasisTimer(rWalk) == 0) invincible = 0;
+
+    // A shield gain must never hide a later hit or erase an earlier one.
+    const life = T.getDurability(rWalk);
+    if (life > peakLife) peakLife = life;
+    const loss = (peakLife - life + 255) >> 8;
+    if (loss > damage) damage = loss;
+
+    if (elapsed == 2) {
+        setTurret(tankTop, 1, 0);
+        setTurret(tankBot, 1, 200);
+    } else {
+        const beat = elapsed % S1_FIRE_CYCLE;
+        if (beat == 2) setTurret(tankTop, 0, 0);
+        if (beat == 2 + S1_FIRE_CYCLE / 2) setTurret(tankBot, 0, 0);
+    }
+    if (!T.isAlive(marker)) return;
+    if (dwread(marker + 0x08) < MARKER_HP) {
+        const dx = T.getX(rWalk) + 8 - T.getX(marker);
+        const dy = T.getY(rWalk) + 8 - T.getY(marker);
+        if (dx <= 16 && dy <= 16) shells += 1;
+        else errors += 1;
+        dwwrite(marker + 0x08, MARKER_HP);
+    }
+    dwwrite(marker + 0x60, 0);
+
+    if (shells >= S1_SHELL_GOAL) {
+        // Leave the tanks in frame, with no fifth shot during the hold.
+        setTurret(tankTop, 0, 250);
+        setTurret(tankBot, 0, 250);
+        RemoveUnit(UID_PROBE, P1);
+        marker = 0;
+        if (leftGaveUp == 1 && T.getUnitType(lWalk) == templarType &&
+            T.getUnitType(lIce) == templarType && T.getStasisTimer(lIce) > 0 &&
+            T.getStasisTimer(lWalk) == 0) leftIntact = 1;
+        done = 1;
+    }
+}
+
+function stepScene() {
+    if (done != 0) return;
+    if (sTick == S1_MELD_TICK) {
+        castAt(lWalk, mergeOrder, lIce);
+        castAt(lIce,  mergeOrder, lWalk);
+        castAt(rWalk, mergeOrder, rIce);
+        castAt(rIce,  mergeOrder, rWalk);
+    }
+    if (scene == 1) {
+        if (sTick == S1_CAST_LEFT)  castAt(lArb, ORD_STASIS, lIce);
+        if (sTick == S1_CAST_RIGHT) castAt(rArb, ORD_STASIS, rIce);
+    } else {
+        if (sTick == DT_CAST_LEFT)  castAt(lArb, ORD_STASIS, lIce);
+        if (sTick == DT_CAST_RIGHT) castAt(rArb, ORD_STASIS, rIce);
+    }
+
+    // Switch the global order byte only between the two observed impacts.
+    if (leftIce == 0 && T.getStasisTimer(lIce) > 0) {
+        leftIce = sTick;
+        if (T.getOrderTarget(lIce) == 0 && T.getStasisTimer(lWalk) == 0) leftWiped = 1;
+        T.enableMeldKeepTarget(mergeOrder);
+    }
+    if (rightIce == 0 && T.getStasisTimer(rIce) > 0) {
+        rightIce = sTick;
+        if (T.getOrderTarget(rIce) == rWalk && T.getStasisTimer(rWalk) == 0) rightKept = 1;
+    }
+    if (phase == 0 && leftIce != 0 && rightIce != 0) {
+        T.restoreAll();
+        phase = 1;
+        RemoveUnit(UID_ARBITER, P2);
+        RemoveUnit(UID_OBSERVER, P2);
+        lArb = 0; rArb = 0;
+    }
+    if (leftGaveUp == 0 && leftIce != 0 && T.getOrder(lWalk) != mergeOrder) leftGaveUp = 1;
+
+    if (phase == 1 && T.getUnitType(rWalk) == archonType && T.getStasisTimer(rWalk) > 0) {
+        merged = 1;
+        mergeTick = sTick;
+        phase = 2;
+    }
+    if (phase == 2) {
+        // Check the consumed twin before a new unit can reuse its slot.
+        if (!T.isAlive(rIce)) iceEaten = 1;
+        if (sTick >= mergeTick + S1_BARRAGE_IN) {
+            invincible = T.isInvincible(rWalk);
+            spawnBarrage();
+        }
+    }
+    if (phase == 3) stepBarrage();
+}
+
+function addRevealer(x, y) {
+    boxLoc(LOC_WORK, x, y, 16);
+    CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    CreateUnit(1, UID_REVEALER, LOC_WORK, P2);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    unlockAllTechsFor(0);
+    unlockAllTechsFor(1);
+
+    // Off-screen invincible anchors keep both players in the game across resets.
+    makeInvincible(spawnU(UID_PYLON, P1, 160, 160));
+    makeInvincible(spawnU(UID_PYLON, P1, 160, 256));
+    makeInvincible(spawnU(UID_PYLON, P2, 288, 160));
+
+    // Full vision, placed outside every unit path.
+    addRevealer(800,  416);  addRevealer(1040, 416);  addRevealer(1280, 416);
+    addRevealer(800,  1024); addRevealer(1040, 1024); addRevealer(1280, 1024);
+
+    pendingScene = 0;
+    startScene(1);
+}
+
+function queueScene(n) {
+    pendingScene = n;
+    introLeft = 0;
+    clearArenaUnits();
+    ready = 0;
+}
+
+function stepStage() {
+    tick += 1;
+    sTick += 1;
+
+    const stJ = pollKeyEdge(KEY_J, keyJPrev);
+    const stK = pollKeyEdge(KEY_K, keyKPrev);
+    const stL = pollKeyEdge(KEY_L, keyLPrev);
+    keyJPrev = stJ; keyKPrev = stK; keyLPrev = stL;
+
+    if (stJ == 2) { queueScene(1); return; }
+    if (stK == 2) { queueScene(2); return; }
+    if (stL == 2) { queueScene(scene); return; }
+
+    if (pendingScene != 0) {
+        const nextS = pendingScene + 0;
+        pendingScene = 0;
+        startScene(nextS);
+        return;
+    }
+
+    if (introLeft > 0) {
+        sTick = 0;
+        // Let the engine refresh detection before starting either Dark Meld.
+        if (scene == 2 && introLeft == 1) {
+            if (!detectedByP2(lIce) || !detectedByP2(rIce)) return;
+            ready = scene;
+        }
+        introLeft -= 1;
+        return;
+    }
+
+    stepScene();
+}
+
+// Each scene retains its own result bank. The active scene supplies the
+// completion flag (214) and starting HP + shields (226) for both tests.
+function observe() {
+    SetDeaths(P8, SetTo, tick,            200);
+    SetDeaths(P8, SetTo, scene,           201);
+    SetDeaths(P8, SetTo, ready,           202);
+    if (scene == 1) {
+        SetDeaths(P8, SetTo, leftIce,       203);
+        SetDeaths(P8, SetTo, rightIce,      204);
+        SetDeaths(P8, SetTo, leftWiped,     205);
+        SetDeaths(P8, SetTo, rightKept,     206);
+        SetDeaths(P8, SetTo, leftGaveUp,    207);
+        SetDeaths(P8, SetTo, merged,        208);
+        SetDeaths(P8, SetTo, iceEaten,      209);
+        SetDeaths(P8, SetTo, invincible,    210);
+        SetDeaths(P8, SetTo, shells,        211);
+        SetDeaths(P8, SetTo, damage,        212);
+        SetDeaths(P8, SetTo, leftIntact,    213);
+    } else {
+        SetDeaths(P8, SetTo, leftIce,       215);
+        SetDeaths(P8, SetTo, rightIce,      216);
+        SetDeaths(P8, SetTo, leftWiped,     217);
+        SetDeaths(P8, SetTo, rightKept,     218);
+        SetDeaths(P8, SetTo, leftGaveUp,    219);
+        SetDeaths(P8, SetTo, merged,        220);
+        SetDeaths(P8, SetTo, iceEaten,      221);
+        SetDeaths(P8, SetTo, invincible,    222);
+        SetDeaths(P8, SetTo, shells,        223);
+        SetDeaths(P8, SetTo, damage,        224);
+        SetDeaths(P8, SetTo, leftIntact,    225);
+    }
+    SetDeaths(P8, SetTo, done,            214);
+    SetDeaths(P8, SetTo, baseLife >> 8,   226);
+    SetDeaths(P8, SetTo, errors,          227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (phase == 0) {
+        hud.printAt(9, "\x03LEFT Vanilla: \x04walking to merge   |   \x07RIGHT Patched: \x04walking to merge");
+    } else if (phase == 1) {
+        hud.printAt(9, "\x03LEFT Vanilla: \x04target lost   |   \x07RIGHT Patched: \x04twin walks into the ice!");
+    } else if (phase == 2) {
+        if (scene == 1) {
+            hud.printAt(9, "\x03LEFT Vanilla: \x04aborts   |   \x07RIGHT Patched: \x04Archon inherits Stasis!");
+        } else {
+            hud.printAt(9, "\x03LEFT Vanilla: \x04aborts   |   \x07RIGHT Patched: \x04Dark Archon inherits Stasis!");
+        }
+    } else {
+        hud.printfAt(9, "\x03LEFT Vanilla: \x04aborts | \x07RIGHT Patched: \x04Nearby Shells {}  \x07Archon Damage: {}", shells, damage);
+    }
+    if (scene == 1) {
+        hud.printAt(10, "\x07[J] High Templar -> Archon   \x04[K] Dark Templar -> Dark Archon   \x04[L] Reset");
+    } else {
+        hud.printAt(10, "\x04[J] High Templar -> Archon   \x07[K] Dark Templar -> Dark Archon   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

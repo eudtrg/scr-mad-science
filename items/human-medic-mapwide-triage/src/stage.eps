@@ -1,0 +1,370 @@
+// The same scene twice, on two grass fields split by a black wall. Nobody gives an order.
+//   Left  : three ordinary Medics and three Marines
+//   Right : three Medics made by tech.eps and three Marines
+//   [L]   : reset
+//
+// The left group belongs to a second blue player, so the right Medics never count its Marines as patients.
+// The Zerglings of the two sides belong to two red players, so nobody fights across the wall.
+// Everything else is equal on both sides: positions, 5 of 40 hit points, one Zergling per Marine.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_AIM  = $L("Location 2");
+
+const VK_ARRAY = 0x596A18;
+const KEY_L    = 0x4C;
+
+const UID_MARINE   = 0;
+const UID_SCV      = 7;
+const UID_ZERGLING = 37;
+const UID_REVEALER = 101;
+const ORDER_BURROWED  = 117;
+const ORDER_UNBURROW  = 118;
+
+const TECH_AVAIL  = 0x58CE24;      // 24 bytes per player
+const TECH_DONE   = 0x58CF44;
+const TECH_BURROW = 11;
+
+const N       = 3;
+const HP_FULL = 40 * 256;
+const HP_HURT = 5 * 256;
+const HP_LING = 23 * 256;          // same on both sides, four Marine shots
+
+// Screen (sx, sy) = world - (400, 676). The camera center sits at screen (320, 192).
+const OX = 400;
+const OY = 676;
+const LEFT_X  = OX + 152;
+const RIGHT_X = OX + 488;
+const MEDIC_Y  = OY + 42;
+const MARINE_Y = OY + 220;
+const LING_Y   = MARINE_Y - 56;
+// No Medic stands within 160 pixels of a unit on the other side of the wall.
+const MEDIC_DX  = [-56, 0, 56];
+const MARINE_DX = [-96, 0, 96];
+
+const START_AT = 38;               // all six Medics take their first look on this frame
+
+const medL  = EUDArray(N);
+const medR  = EUDArray(N);
+const marL  = EUDArray(N);
+const marR  = EUDArray(N);
+const lingL = EUDArray(N);
+const lingR = EUDArray(N);
+const sent  = EUDArray(N * 2);     // attack order given to this Zergling
+const hud   = StringBuffer(1024);
+
+var dummy, tick, sTick, runs, errors, camLeft, prevL, resetIn, phase, calm;
+var aliveL, aliveR, medsL, medsR, healedNow, homeNow, lingsR, lingsL;
+var split1, seen2, overlap, strayL, maxHpL, minHpR, lookL, records;
+var fSplit, fHealed, fHome, fAmbush, fLeftDead, fLingsDead, fHealed2, fHome2, done;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, OX + 320, OY + 192, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+// ---------------------------------------------------------------- hit point bars without a click
+// All six Marines get selected on this screen, so their hit point bars show. An off-screen SCV is marked as
+// selected first. When it changes hands, the game drops it and selects the rest of the list properly, so the
+// bars also disappear properly when a Marine dies.
+const CLIENT_SEL   = 0x6284B8;     // units selected on this screen, 12 slots
+const SEL_REFRESH  = 0x59723C;
+const LOCAL_PLAYER = 0x512684;
+const ALLIANCES    = 0x58D634;     // 12 bytes per player
+
+function giveDummy(giver, taker) {
+    boxLoc(LOC_WORK, T.getX(dummy), T.getY(dummy), 2);
+    GiveUnits(1, UID_SCV, giver, LOC_WORK, taker);
+}
+
+function showBars(step) {
+    if (step == 1) {
+        giveDummy(P1, P12);
+        return;
+    }
+    if (step > 3) return;
+    if (bread(LOCAL_PLAYER) == 0) {
+        dwwrite(CLIENT_SEL, dummy);
+        for (var i = 0; i < N; i++) {
+            if (step == 3) {
+                dwwrite(CLIENT_SEL + 4 + i * 4, marL[i]);
+                dwwrite(CLIENT_SEL + 16 + i * 4, marR[i]);
+            } else {
+                dwwrite(CLIENT_SEL + 4 + i * 4, 0);
+                dwwrite(CLIENT_SEL + 16 + i * 4, 0);
+            }
+        }
+        for (var k = 7; k < 12; k++) dwwrite(CLIENT_SEL + k * 4, 0);
+        bwrite(SEL_REFRESH, 1);
+    }
+    if (step == 2) {
+        const cp = getcurpl();
+        setcurpl(P1);
+        if (bread(ALLIANCES + 11) == 0) SetAllianceStatus(P12, Enemy);
+        else SetAllianceStatus(P12, Ally);
+        setcurpl(cp);
+    } else {
+        giveDummy(P12, P1);
+    }
+}
+
+// ---------------------------------------------------------------- scene
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(T.NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(T.NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function spawnLing(owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(T.NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnitWithProperties(1, UID_ZERGLING, LOC_WORK, owner, UnitProperty(burrowed=True));
+    if (dwread(T.NEXT_UNIT) == u) { errors += 1; return 0; }
+    dwwrite(u + 0x08, HP_LING);
+    return u;
+}
+
+function clearStage() {
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P3);
+    setloc(LOC_WORK, OX - 32, OY, OX + 672, OY + 260);
+    RemoveUnitAt(All, T.UID_MEDIC, LOC_WORK, P1);
+    RemoveUnit(T.UID_MEDIC, P3);
+    RemoveUnit(UID_ZERGLING, P2);
+    RemoveUnit(UID_ZERGLING, P4);
+}
+
+function holdMedics() {
+    for (var i = 0; i < N; i++) {
+        bwrite(medL[i] + 0x85, 3);
+        bwrite(medR[i] + 0x85, 3);
+    }
+}
+
+function startRun() {
+    sTick = 0; phase = 0; calm = 0; camLeft = 4; done = 0;
+    split1 = 0; seen2 = 0; overlap = 0; strayL = 0; maxHpL = 0; minHpR = HP_FULL; lookL = 0; records = 0;
+    fSplit = 0; fHealed = 0; fHome = 0; fAmbush = 0; fLeftDead = 0; fLingsDead = 0; fHealed2 = 0; fHome2 = 0;
+    for (var i = 0; i < N; i++) {
+        medL[i] = spawnU(T.UID_MEDIC, P3, LEFT_X + MEDIC_DX[i], MEDIC_Y);
+        boxLoc(LOC_WORK, RIGHT_X + MEDIC_DX[i], MEDIC_Y, 4);
+        medR[i] = T.createOnCall(P1, LOC_WORK);          // the whole technique, part one
+        if (medR[i] == 0) errors += 1;
+        marL[i] = spawnU(UID_MARINE, P3, LEFT_X + MARINE_DX[i], MARINE_Y);
+        marR[i] = spawnU(UID_MARINE, P1, RIGHT_X + MARINE_DX[i], MARINE_Y);
+        dwwrite(marL[i] + 0x08, HP_HURT);
+        dwwrite(marR[i] + 0x08, HP_HURT);
+        lingL[i] = spawnLing(P2, LEFT_X + MARINE_DX[i], LING_Y);
+        lingR[i] = spawnLing(P4, RIGHT_X + MARINE_DX[i], LING_Y);
+        sent[i] = 0;
+        sent[i + N] = 0;
+    }
+    if (T.raiseTriage(P1, LOC_WORK) == 0) errors += 1;
+    holdMedics();
+    runs += 1;
+    aimCamera();
+}
+
+function popUp(u) {
+    if (T.isAlive(u) == 0) return;
+    bwrite(u + 0x4D, ORDER_UNBURROW);
+    bwrite(u + 0x4E, 0);
+}
+
+// As soon as a Zergling is out of the ground it goes for the Marine in front of it.
+function sendLing(slot, u, owner, x) {
+    if (sent[slot] != 0) return;
+    if (T.isAlive(u) == 0) return;
+    const ord = T.getOrder(u);
+    if (ord == ORDER_BURROWED || ord == ORDER_UNBURROW) return;
+    boxLoc(LOC_WORK, T.getX(u), T.getY(u), 6);
+    boxLoc(LOC_AIM, x, MARINE_Y, 4);
+    Order(UID_ZERGLING, owner, LOC_WORK, Attack, LOC_AIM);
+    sent[slot] = 1;
+}
+
+function near(u, x, y, r) {
+    const ux = T.getX(u);
+    const uy = T.getY(u);
+    if (ux + r >= x && ux <= x + r && uy + r >= y && uy <= y + r) return 1;
+    return 0;
+}
+
+function measure() {
+    var al = 0; var ar = 0; var ml = 0; var mr = 0; var hl = 0; var hm = 0; var gl = 0; var gr = 0;
+    var mask = 0; var look = 0;
+    for (var i = 0; i < N; i++) {
+        var a = marL[i];
+        if (T.isAlive(a)) {
+            al += 1;
+            var ha = dwread(a + 0x08);
+            if (ha > maxHpL) maxHpL = ha;
+        }
+        var b = marR[i];
+        if (T.isAlive(b)) {
+            ar += 1;
+            var hb = dwread(b + 0x08);
+            if (hb >= HP_FULL) hl += 1;
+            if (fAmbush != 0 && hb < minHpR) minHpR = hb;
+        }
+        var c = medL[i];
+        if (T.isAlive(c)) {
+            ml += 1;
+            if (T.getOrder(c) == T.ORDER_LOOKOUT) look += 1;
+            if (T.isDutyOrder(c)) errors += 1;
+            if (near(c, LEFT_X + MEDIC_DX[i], MEDIC_Y, 6) == 0) strayL = 1;
+        }
+        var d = medR[i];
+        if (T.isAlive(d)) {
+            mr += 1;
+            if (T.isDutyOrder(d)) records |= 1 << i;
+            if (near(d, RIGHT_X + MEDIC_DX[i], MEDIC_Y, 6)) hm += 1;
+            if (T.getOrder(d) == T.ORDER_HEAL) {
+                var goal = T.getTarget(d);
+                for (var k = 0; k < N; k++) {
+                    if (marR[k] == goal) {
+                        if ((mask & (1 << k)) != 0) overlap = 1;
+                        mask |= 1 << k;
+                    }
+                }
+            }
+        }
+        if (T.isAlive(lingL[i])) gl += 1;
+        if (T.isAlive(lingR[i])) gr += 1;
+    }
+    aliveL = al; aliveR = ar; medsL = ml; medsR = mr; healedNow = hl; homeNow = hm; lingsL = gl; lingsR = gr;
+    if (look > lookL) lookL = look;
+
+    if (fAmbush == 0) {
+        if (mask == 7 && fSplit == 0) { fSplit = sTick; split1 = 1; }
+        if (hl == N && fHealed == 0 && sTick > START_AT) fHealed = sTick;
+        if (fHealed != 0 && hm == N && fHome == 0) fHome = sTick;
+    } else {
+        seen2 |= mask;
+        if (al == 0 && fLeftDead == 0) fLeftDead = sTick;
+        if (gr == 0 && fLingsDead == 0) fLingsDead = sTick;
+        if (fLingsDead != 0 && hl == ar && fHealed2 == 0) fHealed2 = sTick;
+        if (fHealed2 != 0 && hm == N && fHome2 == 0) fHome2 = sTick;
+    }
+}
+
+function initStage() {
+    for (var p = 0; p < 4; p++) bwrite(T.PLAYER_KIND + 36 * p, 2);
+    setcurpl(P1); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Ally);  SetAllianceStatus(P4, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P3, Enemy); SetAllianceStatus(P4, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P2, Enemy); SetAllianceStatus(P4, Ally);
+    setcurpl(P4); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Ally);
+    // Zerglings only start in the ground when their owner has Burrowing.
+    bwrite(TECH_AVAIL + 24 + TECH_BURROW, 1);
+    bwrite(TECH_DONE  + 24 + TECH_BURROW, 1);
+    bwrite(TECH_AVAIL + 72 + TECH_BURROW, 1);
+    bwrite(TECH_DONE  + 72 + TECH_BURROW, 1);
+    boxLoc(LOC_WORK, 128, 96, 24);
+    if (T.openTriage(P1, LOC_WORK) == 0) errors += 1;    // the whole technique, part zero
+    dummy = spawnU(UID_SCV, P1, 176, 96);
+    for (var i = 0; i < 3; i++) {
+        var x = OX + 64 + 256 * i;
+        boxLoc(LOC_WORK, x, OY - 40, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P3);
+        boxLoc(LOC_WORK, x, OY + 312, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P3);
+    }
+    startRun();
+}
+
+function stepStage() {
+    tick += 1;
+    if (resetIn > 0) {
+        resetIn -= 1;
+        if (resetIn == 0) startRun();
+        return;
+    }
+    sTick += 1;
+    if (getuserplayerid() == 0) {
+        var l = 0;
+        if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+        if (l != 0 && prevL == 0 && sTick > 8) {
+            clearStage();
+            resetIn = 3;
+        }
+        prevL = l;
+        if (resetIn != 0) return;
+    }
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick <= 3) showBars(sTick);
+    if (sTick < START_AT) holdMedics();
+
+    for (var i = 0; i < N; i++) T.keepOnCall(medR[i]);   // the whole technique, part two
+    measure();
+
+    if (phase == 0) {
+        if (fHome != 0) calm += 1;
+        if (calm >= 22) {
+            phase = 1;
+            fAmbush = sTick;
+            for (var k = 0; k < N; k++) { popUp(lingL[k]); popUp(lingR[k]); }
+        }
+    } else {
+        if (sTick > fAmbush + 1) {
+            for (var n = 0; n < N; n++) {
+                sendLing(n, lingL[n], P2, LEFT_X + MARINE_DX[n]);
+                sendLing(n + N, lingR[n], P4, RIGHT_X + MARINE_DX[n]);
+            }
+        }
+        if (fHome2 != 0 && fLeftDead != 0 && sTick >= fHome2 + 36) done = 1;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,         200);
+    SetDeaths(P8, SetTo, runs,         201);
+    SetDeaths(P8, SetTo, records,      202);
+    SetDeaths(P8, SetTo, sTick,        203);
+    SetDeaths(P8, SetTo, aliveL,       204);
+    SetDeaths(P8, SetTo, aliveR,       205);
+    SetDeaths(P8, SetTo, medsL,        206);
+    SetDeaths(P8, SetTo, medsR,        207);
+    SetDeaths(P8, SetTo, maxHpL / 256, 208);
+    SetDeaths(P8, SetTo, healedNow,    209);
+    SetDeaths(P8, SetTo, split1,       210);
+    SetDeaths(P8, SetTo, overlap,      211);
+    SetDeaths(P8, SetTo, strayL,       212);
+    SetDeaths(P8, SetTo, fSplit,       213);
+    SetDeaths(P8, SetTo, fHealed,      214);
+    SetDeaths(P8, SetTo, fHome,        215);
+    SetDeaths(P8, SetTo, fAmbush,      216);
+    SetDeaths(P8, SetTo, fLeftDead,    217);
+    SetDeaths(P8, SetTo, fLingsDead,   218);
+    SetDeaths(P8, SetTo, lookL,        219);
+    SetDeaths(P8, SetTo, fHealed2,     220);
+    SetDeaths(P8, SetTo, fHome2,       221);
+    SetDeaths(P8, SetTo, done,         222);
+    SetDeaths(P8, SetTo, minHpR / 256, 223);
+    SetDeaths(P8, SetTo, homeNow,      224);
+    SetDeaths(P8, SetTo, bread(T.PLAYER_KIND), 225);
+    SetDeaths(P8, SetTo, seen2,        226);
+    SetDeaths(P8, SetTo, errors,       227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x04Left: ordinary Medics, Marines alive {}/3   \x07Right: on-call Medics, Marines alive {}/3", aliveL, aliveR);
+    hud.printAt(10, "\x03No clicks, no orders. Watch the Medics.   \x07[L] Reset");
+    setcurpl(cp);
+}

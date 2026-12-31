@@ -1,0 +1,294 @@
+// 7-Battery Battlecruiser Broadside: pure technique module.
+//
+// Links hidden Firebat shooters inside a carrier to a Battlecruiser via InBuilding (0x20)
+// and connectedUnit (+0x80). When a hidden shooter attacks, the engine reads the connected
+// host's attack overlay table (terran\battlecr.lox: 17 directions x 7 gunports) using
+// slot = ((shooter_dir + 0x10) >> 5) & 7 and spawns a 16-direction rotating flame sprite
+// at the Battlecruiser's rigid-body hull gunport offset.
+//
+// Safety invariants enforced here:
+//   1. battlecr.lox has 7 slots (0..6); slot 7 (NW, dir 208..239) is out of bounds and
+//      strictly guarded against before any firing tick.
+//   2. Every shooter must be disarmed (InBuilding cleared, connectedUnit restored) before
+//      the host Battlecruiser is killed or removed.
+//   3. Space targets whose InAir bit (0x04) is cleared for ground-weapon targeting must have
+//      bit 0x04 restored before death or removal so the air repulsion grid stays clean.
+
+const UID_FIREBAT    = 32;
+const WPN_FLAME      = 25;
+
+// Logical table addresses (saved once and restored cleanly on reset)
+const UNIT_ELEVATION = 0x663150;  // 1B per unit
+const WPN_MAX_RANGE  = 0x657470;  // 4B per weapon
+const WPN_DAMAGE     = 0x656EB0;  // 2B per weapon
+const WPN_BONUS      = 0x657678;  // 2B per weapon
+const WPN_COOLDOWN   = 0x656FB8;  // 1B per weapon
+const WPN_ANGLE      = 0x656990;  // 1B per weapon
+
+// Flight-snap movement constants (hidden passenger tracks moving host seamlessly)
+const SNAP_SPEED     = 0x10000;
+const SNAP_ACCEL     = 0x7FFF;
+const SNAP_TURN      = 127;
+const HULL_LOCK_PX   = 14;
+
+const FLAG_IN_AIR    = 0x04;
+const FLAG_IN_BLDG   = 0x20;
+const FLAG_IN_TRANS  = 0x40;
+const FLAG_CAN_MOVE  = 0x20000;
+const MASK_NO_AIR    = 0xFFFFFFFB;
+const MASK_NO_BLDG   = 0xFFFFFFDF;
+const MASK_NO_MOVE   = 0xFFFDFFFF;
+
+const ORD_DIE        = 0;
+const ORD_BUNKER_GRD = 5;
+const ORD_NOTHING    = 23;
+
+var tablesSaved  = 0;
+var stockElev    = 0;
+var stockRange   = 0;
+var stockDamage  = 0;
+var stockBonus   = 0;
+var stockCd      = 0;
+var stockAngle   = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == ORD_DIE) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function diffAbs(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+// Saves exact vanilla table values before any modification.
+function saveStockTables() {
+    if (tablesSaved != 0) return;
+    stockElev   = bread(UNIT_ELEVATION + UID_FIREBAT);
+    stockRange  = dwread(WPN_MAX_RANGE + WPN_FLAME * 4);
+    stockDamage = wread(WPN_DAMAGE + WPN_FLAME * 2);
+    stockBonus  = wread(WPN_BONUS + WPN_FLAME * 2);
+    stockCd     = bread(WPN_COOLDOWN + WPN_FLAME);
+    stockAngle  = bread(WPN_ANGLE + WPN_FLAME);
+    tablesSaved = 1;
+}
+
+// Tunes Firebat elevation to match Battlecruiser (16 -> flame draws at 17, on top of hull)
+// and sets Flame Thrower to zero-damage, tight-cone broadside volleys.
+function applyBatteryTables(rangePx, cooldownTicks) {
+    saveStockTables();
+    bwrite(UNIT_ELEVATION + UID_FIREBAT, 16);
+    dwwrite(WPN_MAX_RANGE + WPN_FLAME * 4, rangePx);
+    wwrite(WPN_DAMAGE + WPN_FLAME * 2, 0);
+    wwrite(WPN_BONUS + WPN_FLAME * 2, 0);
+    bwrite(WPN_COOLDOWN + WPN_FLAME, cooldownTicks);
+    bwrite(WPN_ANGLE + WPN_FLAME, 10);
+}
+
+// Restores every modified table entry back to its exact saved stock value.
+function restoreStockTables() {
+    if (tablesSaved == 0) return;
+    bwrite(UNIT_ELEVATION + UID_FIREBAT, stockElev);
+    dwwrite(WPN_MAX_RANGE + WPN_FLAME * 4, stockRange);
+    wwrite(WPN_DAMAGE + WPN_FLAME * 2, stockDamage);
+    wwrite(WPN_BONUS + WPN_FLAME * 2, stockBonus);
+    bwrite(WPN_COOLDOWN + WPN_FLAME, stockCd);
+    bwrite(WPN_ANGLE + WPN_FLAME, stockAngle);
+}
+
+// Returns 1 when every modified table entry equals its exact stock value.
+function isStockRestored() {
+    if (tablesSaved == 0) return 1;
+    if (bread(UNIT_ELEVATION + UID_FIREBAT) != stockElev) return 0;
+    if (dwread(WPN_MAX_RANGE + WPN_FLAME * 4) != stockRange) return 0;
+    if (wread(WPN_DAMAGE + WPN_FLAME * 2) != stockDamage) return 0;
+    if (wread(WPN_BONUS + WPN_FLAME * 2) != stockBonus) return 0;
+    if (bread(WPN_COOLDOWN + WPN_FLAME) != stockCd) return 0;
+    if (bread(WPN_ANGLE + WPN_FLAME) != stockAngle) return 0;
+    return 1;
+}
+
+// Computes the 3-bit overlay slot index (0..7) from a shooter's current direction byte.
+function getOverlaySlot(u) {
+    if (u == 0) return 0;
+    const dir = bread(u + 0x21);
+    return ((dir + 0x10) >> 5) & 7;
+}
+
+// Returns 1 if vector (ux, uy) -> (tx, ty) falls anywhere near the forbidden NW slot-7 wedge.
+function isTargetInForbiddenNW(ux, uy, tx, ty) {
+    if (tx >= ux || ty >= uy) return 0;
+    const adx = ux - tx;
+    const ady = uy - ty;
+    // NW sector spans 292.5..337.5 deg (tan between 0.414 and 2.414).
+    // Guard a wider band (0.33 .. 3.0) for safety margin.
+    if (adx * 3 >= ady && ady * 3 >= adx) return 1;
+    return 0;
+}
+
+// Returns 1 when shooter u is armed with InBuilding (0x20) and linked to host.
+function isShooterArmedFor(u, host) {
+    if (!isAlive(u) || !isAlive(host)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_BLDG) == 0) return 0;
+    if (dwread(u + 0x80) != host) return 0;
+    return 1;
+}
+
+// Links an already-loaded hidden Firebat shooter to a Battlecruiser host and enables
+// Bunker Guard firing with flight-snap hull tracking.
+function armBatteryShooter(u, host, target, initCooldown) {
+    if (!isAlive(u) || !isAlive(host)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_TRANS) == 0) return 0;
+
+    dwwrite(u + 0x80, host);
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) | FLAG_IN_BLDG) & MASK_NO_MOVE);
+
+    bwrite(u + 0x4D, ORD_BUNKER_GRD);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x97, 7);
+    bwrite(u + 0x27, 1);
+    bwrite(u + 0x22, SNAP_TURN);
+    dwwrite(u + 0x34, SNAP_SPEED);
+    dwwrite(u + 0x38, SNAP_SPEED);
+    dwwrite(u + 0x3C, SNAP_SPEED);
+    wwrite(u + 0x48, SNAP_ACCEL);
+
+    if (isAlive(target)) {
+        dwwrite(u + 0x5C, target);
+        wwrite(u + 0x58, wread(target + 0x28));
+        wwrite(u + 0x5A, wread(target + 0x2A));
+    } else {
+        dwwrite(u + 0x5C, 0);
+    }
+    bwrite(u + 0x55, initCooldown);
+    bwrite(u + 0x56, initCooldown);
+    return 1;
+}
+
+// Per-tick maintenance for one armed battery shooter.
+// Returns: 0 = inactive/unarmed, 1 = active & locked on hull, 2 = NW slot-7 guard held fire.
+function syncBatteryShooter(u, host, target) {
+    if (!isAlive(u) || !isAlive(host)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_TRANS) == 0) return 0;
+
+    // Keep link and flight-snap state locked to host
+    if (dwread(u + 0x80) != host) dwwrite(u + 0x80, host);
+    const st = dwread(u + 0xDC);
+    if ((st & FLAG_IN_BLDG) == 0 || (st & FLAG_CAN_MOVE) != 0) {
+        dwwrite(u + 0xDC, (st | FLAG_IN_BLDG) & MASK_NO_MOVE);
+    }
+    if (bread(u + 0x4D) != ORD_BUNKER_GRD) bwrite(u + 0x4D, ORD_BUNKER_GRD);
+    if (bread(u + 0x97) != 7) bwrite(u + 0x97, 7);
+    if (bread(u + 0x27) != 1) bwrite(u + 0x27, 1);
+    bwrite(u + 0x85, 0);
+
+    const hx = wread(host + 0x28);
+    const hy = wread(host + 0x2A);
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    const dx = diffAbs(hx, ux);
+    const dy = diffAbs(hy, uy);
+
+    var guarded = 0;
+    if (isAlive(target)) {
+        const tx = wread(target + 0x28);
+        const ty = wread(target + 0x2A);
+        if (isTargetInForbiddenNW(ux, uy, tx, ty) != 0) {
+            // Target drifted into forbidden NW wedge -> suppress firing
+            dwwrite(u + 0x5C, 0);
+            if (bread(u + 0x55) < 3) bwrite(u + 0x55, 3);
+            guarded = 1;
+        } else {
+            dwwrite(u + 0x5C, target);
+            wwrite(u + 0x58, tx);
+            wwrite(u + 0x5A, ty);
+            wwrite(u + 0x1C, tx);
+            wwrite(u + 0x1E, ty);
+        }
+    } else {
+        dwwrite(u + 0x5C, 0);
+        if (bread(u + 0x55) < 3) bwrite(u + 0x55, 3);
+    }
+
+    // Hard boundary guard: never allow firing if currentDirection1 is inside slot 7 (208..239).
+    // Keep cooldown at 1 (not 2+) so aim-hold below still runs and turns the shooter cleanly
+    // out of the NW sector toward its valid target on the very next tick.
+    const dir = bread(u + 0x21);
+    var nwDir = 0;
+    if (dir >= 204 && dir <= 242) {
+        if (bread(u + 0x55) < 1) bwrite(u + 0x55, 1);
+        nwDir = 1;
+    }
+
+    // Hold fire while traveling from boarding pad to Battlecruiser hull (set cd=3 > aim threshold 1)
+    if (dx > HULL_LOCK_PX || dy > HULL_LOCK_PX) {
+        if (bread(u + 0x55) < 3) bwrite(u + 0x55, 3);
+        wwrite(u + 0x10, hx);
+        wwrite(u + 0x12, hy);
+        wwrite(u + 0x18, hx);
+        wwrite(u + 0x1A, hy);
+        dwwrite(u + 0x38, SNAP_SPEED);
+        dwwrite(u + 0x3C, SNAP_SPEED);
+        if (guarded != 0 || nwDir != 0) return 2;
+        return 1;
+    }
+
+    // When locked on hull and ready to fire (cooldown <= 1), hold coordinates 1-2 ticks so
+    // instant turn completes directly toward the assigned sector target before firing.
+    if (
+        guarded == 0
+        && dwread(u + 0x5C) != 0
+        && bread(u + 0x55) <= 1
+        && (bread(u + 0x20) & 8) == 0
+    ) {
+        wwrite(u + 0x10, ux);
+        wwrite(u + 0x12, uy);
+        wwrite(u + 0x18, ux);
+        wwrite(u + 0x1A, uy);
+    } else {
+        wwrite(u + 0x10, hx);
+        wwrite(u + 0x12, hy);
+        wwrite(u + 0x18, hx);
+        wwrite(u + 0x1A, hy);
+        dwwrite(u + 0x38, SNAP_SPEED);
+        dwwrite(u + 0x3C, SNAP_SPEED);
+    }
+
+    if (guarded != 0 || nwDir != 0) return 2;
+    return 1;
+}
+
+// Safely detaches shooter from Battlecruiser before host death, scene switch, or reset.
+function disarmBatteryShooter(u, restoreCarrier) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & MASK_NO_BLDG);
+    dwwrite(u + 0x80, restoreCarrier);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x55, 30);
+    bwrite(u + 0x56, 30);
+    bwrite(u + 0x27, 2);
+    bwrite(u + 0x22, 40);
+    dwwrite(u + 0x34, 1);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    wwrite(u + 0x48, 1);
+}
+
+// Clears InAir (0x04) on a hovering space target so ground Flame Thrower attacks engage it.
+function clearTargetInAir(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & MASK_NO_AIR);
+}
+
+// Restores InAir (0x04) before target death or removal to keep the air repulsion grid clean.
+function restoreTargetInAir(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_IN_AIR);
+}

@@ -1,0 +1,132 @@
+// Pure reusable technique: Addon-bit Probe Hologram Decoy Warp (5 bytes total, 1-shot DAT write).
+//
+// Two fields on Protoss Pylon (#156) are patched once and can be cleanly restored:
+//   1) units.dat Special Ability Flags (0x664080 + 156*4, 1B change): |= 0x02 (Addon flag)
+//   2) units.dat Addon Placement XY    (0x6626E0 + (156-106)*4, 4B) : X = 192 px (6 tiles), Y = 0
+//
+// Because Pylon now carries the Addon flag, selecting Build Pylon on a Probe enters the
+// dual-placement preview:
+//   - Slot 1 (right, at cursor)  : Pylon 2x2 green placement grid
+//   - Slot 0 (6 tiles to the left): Currently selected Probe as a 50% translucent decoy hologram
+// Since a Probe's placement box is 23x23 (0x0 tiles), the left decoy never turns red.
+// Left-clicking the right green 2x2 grid forwards ((tx - 6)*32 + 11, ty*32 + 11) to
+// PlaceProtossBuilding (Order 31), sending the Probe 6 tiles left to warp a real Pylon
+// +11px off-grid while leaving the clicked right zone completely empty.
+
+const UID_PROBE           = 64;
+const UID_PYLON           = 156;
+const ADDON_BASE_UID      = 106;
+
+const ADDR_PYLON_FLAGS    = 0x664080 + UID_PYLON * 4;
+const ADDR_PYLON_ADDONPOS = 0x6626E0 + (UID_PYLON - ADDON_BASE_UID) * 4;
+
+const FLAG_ADDON          = 0x00000002;
+const FLAG_COMPLETED      = 0x00000001;
+const DECOY_OFFSET_X      = 192; // 6 tiles (6 * 32 px), Y = 0 -> 0x000000C0
+
+var saved        = 0;
+var active       = 0;
+var origFlags    = 0;
+var origAddonPos = 0;
+
+function initOriginals() {
+    if (saved != 0) return;
+    origFlags    = dwread(ADDR_PYLON_FLAGS);
+    origAddonPos = dwread(ADDR_PYLON_ADDONPOS);
+    saved = 1;
+}
+
+function enablePylonDecoyWarp() {
+    initOriginals();
+    dwwrite(ADDR_PYLON_FLAGS, origFlags | FLAG_ADDON);
+    dwwrite(ADDR_PYLON_ADDONPOS, DECOY_OFFSET_X);
+    active = 1;
+}
+
+function restorePylonDecoyWarp() {
+    if (saved == 0) return;
+    dwwrite(ADDR_PYLON_FLAGS, origFlags);
+    dwwrite(ADDR_PYLON_ADDONPOS, origAddonPos);
+    active = 0;
+}
+
+function isActive() {
+    return active;
+}
+
+function readPylonFlagsLow() {
+    return dwread(ADDR_PYLON_FLAGS) & 0xFFFF;
+}
+
+function readAddonPosX() {
+    return wread(ADDR_PYLON_ADDONPOS);
+}
+
+function readAddonPosY() {
+    return wread(ADDR_PYLON_ADDONPOS + 2);
+}
+
+function checkPatchReadback() {
+    if (saved == 0 || active == 0) return 0;
+    if ((dwread(ADDR_PYLON_FLAGS) & FLAG_ADDON) == 0) return 0;
+    if (wread(ADDR_PYLON_ADDONPOS) != DECOY_OFFSET_X) return 0;
+    if (wread(ADDR_PYLON_ADDONPOS + 2) != 0) return 0;
+    return 1;
+}
+
+function checkVanillaReadback() {
+    if (saved == 0 || active != 0) return 0;
+    if ((dwread(ADDR_PYLON_FLAGS) & FLAG_ADDON) != 0) return 0;
+    if (dwread(ADDR_PYLON_ADDONPOS) != origAddonPos) return 0;
+    return 1;
+}
+
+// Read-only unit inspection helpers
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUnitId(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return wread(u + 0x64);
+}
+
+function getOwner(u) {
+    if (isAliveUnit(u) == 0) return 255;
+    return bread(u + 0x4C);
+}
+
+function getOrder(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function getX(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+function getOrderTargetX(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return wread(u + 0x58);
+}
+
+function getOrderTargetY(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return wread(u + 0x5A);
+}
+
+function isCompleted(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_COMPLETED) != 0) return 1;
+    return 0;
+}

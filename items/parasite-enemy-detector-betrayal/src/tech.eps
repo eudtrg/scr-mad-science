@@ -1,0 +1,94 @@
+// Pure read-only observer for vanilla Parasite enemy detector betrayal (EUD 0B).
+//
+// Zero bytes of game rules, DAT tables, or unit memory are modified.
+// All mechanics run purely under stock StarCraft: Remastered engine rules:
+//   1) Every ~31 frames, each cloaked or burrowed unit updates its per-player
+//      visibility/detection mask by scanning nearby detectors within 352 px
+//      (and within each detector's sight radius, 288 px for a stock Overlord).
+//   2) When a detector scans a cloaked/burrowed unit visible to the detector's
+//      owner (including the detector's OWN burrowed allies), the engine ORs the
+//      detector's parasiteFlags into the target's per-player detection mask.
+//   3) Casting Parasite solely on an enemy Overlord hovering over burrowed
+//      enemy Lurkers forces that Overlord to expose all of its own Lurkers
+//      to the Parasite caster's army within <= 31 frames — with zero friendly
+//      detectors anywhere on the map.
+
+const UID_MARINE   = 0;   // Terran Marine
+const UID_OVERLORD = 42;  // Zerg Overlord
+const UID_QUEEN    = 45;  // Zerg Queen
+const UID_REVEALER = 101; // Map Revealer
+const UID_LURKER   = 103; // Zerg Lurker
+const UID_DEPOT    = 109; // Terran Supply Depot
+
+const ORD_HOLD          = 107; // Hold Position
+const ORD_BURROWED      = 117; // Burrowed
+const ORD_CAST_PARASITE = 120; // Cast Parasite
+
+const STATUS_BURROWED = 0x00000010;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAliveOfType(u, uid) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getHpWhole(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function getEnergyWhole(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0xA2) / 256;
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getGroundCooldown(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x55);
+}
+
+function getAirCooldown(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x56);
+}
+
+function isBurrowed(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_BURROWED) != 0) return 1;
+    return 0;
+}
+
+function isDetectedByPlayerBit(u, playerBit) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xE4) & playerBit) != 0) return 1;
+    return 0;
+}
+
+function hasParasiteFromPlayerBit(u, playerBit) {
+    if (!isAlive(u)) return 0;
+    if ((bread(u + 0x121) & playerBit) != 0) return 1;
+    return 0;
+}

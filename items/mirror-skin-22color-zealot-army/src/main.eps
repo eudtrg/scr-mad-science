@@ -1,0 +1,15 @@
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.stepStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(P1);
+    SetMemory(0x6509A0, SetTo, 0);
+}

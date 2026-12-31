@@ -1,0 +1,258 @@
+// Pure DAT Restoration: 1997 Beta Combat Queen Attack, 16-Direction Parasite Projectile, & Unused Green Burst
+//
+// Combines three unused assets still embedded inside retail StarCraft: Remastered:
+//   1) Queen's intact attack animation handlers (GndAttkInit / AirAttkInit / GndAttkRpt / AirAttkRpt)
+//      with the unheard 1997 attack sound (Bullet\ZQuFir00.wav) and attackwith(1) trigger.
+//   2) Image 516 (bullet\parasite.grp, 17 directional 4K frames) locked to North (frame 0) in retail
+//      by a single 0 byte in images.dat[516].GfxTurns -> setting GfxTurns=1 unlocks 360-deg rotation.
+//   3) Image 425 (thingy\explo2.grp, 10 frames, iscript 277) unused hollow emerald-green bio-acid ring
+//      burst wired onto sprite 365 (spawned by Parasite projectile death).
+//
+// All DAT fields are saved on init() and cleanly restored by restoreStock().
+// Note: standard Attack Unit (order 10) and Hold Position (order 107) share a hardcoded Queen/Matriarch
+// infestation-only branch that rejects non-Command-Center targets before reading units.dat weapons.
+// Issuing Interceptor Attack (order 64) directly in state 3 bypasses that branch on genuine Queen
+// units (uid 45), driving Queen's intact GndAttkInit / AirAttkInit routines (ZQuFir00.wav + attackwith 1)
+// while preserving native Ensnare and Spawn Broodlings spells. Tuning Queen flingy[13] hover speed
+// keeps Queens stationed at 6-8 tile standoff range so projectiles glide clearly across the arena.
+
+const UNIT_GND_WEAP   = 0x6636B8; // units.dat Ground Weapon (1B x 228)
+const UNIT_GND_HITS   = 0x6645E0; // units.dat Max Ground Hits (1B x 228)
+const UNIT_AIR_WEAP   = 0x6616E0; // units.dat Air Weapon (1B x 228)
+const UNIT_AIR_HITS   = 0x65FC18; // units.dat Max Air Hits (1B x 228)
+const UNIT_ATK_ORD    = 0x663320; // units.dat Attack Unit Order (1B x 228)
+const UNIT_RCLICK     = 0x662098; // units.dat Right-Click Action (1B x 228)
+
+const ORD_INTERCEPT   = 64;       // Interceptor Attack (bypasses hardcoded Queen-only target gate)
+const ORD_RETURN_CAR  = 69;       // Return to Carrier (rescued immediately on carrierless Queens)
+const ORD_HOLD_SAFE   = 107;      // Safe Hold Position fallback when no target remains
+
+const WEAP_FLINGY     = 0x656CA8; // weapons.dat Graphics / Flingy ID (4B x 130)
+const WEAP_TGT_FLAGS  = 0x657998; // weapons.dat Target Flags (2B x 130)
+const WEAP_MAX_RANGE  = 0x657470; // weapons.dat Maximum Range (4B x 130)
+const WEAP_BEHAVIOR   = 0x656670; // weapons.dat Behavior (1B x 130)
+const WEAP_EXPLOSION  = 0x6566F8; // weapons.dat Explosion Type (1B x 130)
+const WEAP_DAMAGE     = 0x656EB0; // weapons.dat Damage Amount (2B x 130)
+const WEAP_COOLDOWN   = 0x656FB8; // weapons.dat Cooldown (1B x 130)
+
+const FLINGY_SPEED    = 0x6C9EF8; // flingy.dat Top Speed (4B x 209)
+
+const SPR_IMAGE       = 0x666160; // sprites.dat Image File (2B x 517, valid < 999)
+const IMG_TURNS       = 0x66E860; // images.dat Graphics Turns (1B x 999)
+
+const UID_QUEEN       = 45;
+const FLINGY_QUEEN    = 13;       // Queen movement flingy (Movement Control = 0, flingy.dat-driven)
+const WEAP_ACID_SPRAY = 45;       // Unused Acid Spray weapon slot
+const FLINGY_PARASITE = 167;      // Parasite homing projectile (spr 360 -> img 516)
+const SPR_PARASITE    = 360;
+const SPR_IMPACT      = 365;      // Spawned by parasite projectile Death (stock img 512 -> 425)
+const IMG_PARASITE    = 516;      // bullet\parasite.grp (17 directional 4K frames)
+const IMG_GREEN_RING  = 425;      // thingy\explo2.grp (10f hollow emerald-green acid ring burst)
+
+// Tuning parameters:
+//   - MaxRange=256 (8 tiles), Cooldown=14, Parasite TopSpeed=1400 (~5.5 px/tick) -> 10-20 winged
+//     Parasites visibly gliding in mid-air across the snow on every frame.
+//   - Queen hover TopSpeed=16 (~0.06 px/tick) keeps order 64 Queens smoothly turning in place at
+//     6-8 tile standoff range without crowding over targets or drifting out of formation.
+const BETA_MAX_RANGE      = 256;
+const BETA_DAMAGE         = 30;
+const BETA_COOLDOWN       = 14;
+const PARASITE_SHOW_SPEED = 1400;
+const QUEEN_HOVER_SPEED   = 16;
+
+var saved           = 0;
+var active          = 0;
+var turnsEnabled    = 0;
+
+var origGndWeap     = 130;
+var origGndHits     = 0;
+var origAirWeap     = 130;
+var origAirHits     = 0;
+var origAtkOrd      = 27;
+var origRClick      = 2;
+
+var origWpnFl       = 172;
+var origWpnTgt      = 3;
+var origWpnRange    = 64;
+var origWpnBehav    = 2;
+var origWpnExpl     = 1;
+var origWpnDmg      = 30;
+var origWpnCd       = 22;
+
+var origFl13Spd     = 1707;
+var origFl167Spd    = 8533;
+var origSpr365Img   = 512;
+var origImg516Turns = 0;
+
+function init() {
+    if (saved != 0) return;
+
+    origGndWeap     = bread(UNIT_GND_WEAP + UID_QUEEN);
+    origGndHits     = bread(UNIT_GND_HITS + UID_QUEEN);
+    origAirWeap     = bread(UNIT_AIR_WEAP + UID_QUEEN);
+    origAirHits     = bread(UNIT_AIR_HITS + UID_QUEEN);
+    origAtkOrd      = bread(UNIT_ATK_ORD + UID_QUEEN);
+    origRClick      = bread(UNIT_RCLICK + UID_QUEEN);
+
+    origWpnFl       = dwread(WEAP_FLINGY + WEAP_ACID_SPRAY * 4);
+    origWpnTgt      = wread(WEAP_TGT_FLAGS + WEAP_ACID_SPRAY * 2);
+    origWpnRange    = dwread(WEAP_MAX_RANGE + WEAP_ACID_SPRAY * 4);
+    origWpnBehav    = bread(WEAP_BEHAVIOR + WEAP_ACID_SPRAY);
+    origWpnExpl     = bread(WEAP_EXPLOSION + WEAP_ACID_SPRAY);
+    origWpnDmg      = wread(WEAP_DAMAGE + WEAP_ACID_SPRAY * 2);
+    origWpnCd       = bread(WEAP_COOLDOWN + WEAP_ACID_SPRAY);
+
+    origFl13Spd     = dwread(FLINGY_SPEED + FLINGY_QUEEN * 4);
+    origFl167Spd    = dwread(FLINGY_SPEED + FLINGY_PARASITE * 4);
+    origSpr365Img   = wread(SPR_IMAGE + SPR_IMPACT * 2);
+    origImg516Turns = bread(IMG_TURNS + IMG_PARASITE);
+
+    saved        = 1;
+    active       = 0;
+    turnsEnabled = origImg516Turns;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Drives a genuine Queen (uid 45) to fire its restored 1997 ground/air weapon via order 64 state 3,
+// bypassing the hardcoded Queen infestation-only check while capping hover speed for 6-8 tile standoff.
+function orderQueenAttack(u, target) {
+    if (!isAlive(u) || !isAlive(target)) return;
+    dwwrite(u + 0x34, QUEEN_HOVER_SPEED);
+    dwwrite(u + 0x38, 0);
+    wwrite(u + 0x58, wread(target + 0x28));
+    wwrite(u + 0x5A, wread(target + 0x2A));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 3);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_INTERCEPT);
+}
+
+// Keeps an attacking Queen pinned in order 64 state 3 (firing state) so HaltDistance never stalls
+// her in non-firing orbit states (4/5), and rescues order 69 upon target death.
+function guardCarrierlessQueen(u) {
+    if (!isAlive(u)) return;
+    var ord = bread(u + 0x4D);
+    if (ord == ORD_RETURN_CAR) {
+        dwwrite(u + 0x5C, 0);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x54, 0);
+        bwrite(u + 0x4D, ORD_HOLD_SAFE);
+    } else if (ord == ORD_INTERCEPT) {
+        dwwrite(u + 0x34, QUEEN_HOVER_SPEED);
+        if (bread(u + 0x4E) != 3) {
+            bwrite(u + 0x4E, 3);
+        }
+    }
+}
+
+// Live toggle of the single GfxTurns byte on bullet\parasite.grp (0 = locked North, 1 = 16-dir turning).
+function setParasiteTurns(enable) {
+    if (saved == 0) init();
+    var v = (enable != 0) ? 1 : 0;
+    bwrite(IMG_TURNS + IMG_PARASITE, v);
+    turnsEnabled = v;
+}
+
+function applyBetaQueen(enableTurns) {
+    if (saved == 0) init();
+
+    // Wire unused Acid Spray weapon (45) to homing Parasite projectile (flingy 167), 8-tile range.
+    dwwrite(WEAP_FLINGY + WEAP_ACID_SPRAY * 4, FLINGY_PARASITE);
+    wwrite(WEAP_TGT_FLAGS + WEAP_ACID_SPRAY * 2, 0x0003);
+    dwwrite(WEAP_MAX_RANGE + WEAP_ACID_SPRAY * 4, BETA_MAX_RANGE);
+    bwrite(WEAP_BEHAVIOR + WEAP_ACID_SPRAY, 1);
+    bwrite(WEAP_EXPLOSION + WEAP_ACID_SPRAY, 1);
+    wwrite(WEAP_DAMAGE + WEAP_ACID_SPRAY * 2, BETA_DAMAGE);
+    bwrite(WEAP_COOLDOWN + WEAP_ACID_SPRAY, BETA_COOLDOWN);
+
+    // Tune Queen hover speed & Parasite flight speed for long-range mid-air visibility.
+    dwwrite(FLINGY_SPEED + FLINGY_QUEEN * 4, QUEEN_HOVER_SPEED);
+    dwwrite(FLINGY_SPEED + FLINGY_PARASITE * 4, PARASITE_SHOW_SPEED);
+
+    // Grant Queen (45) ground + air combat weapons and normal attack/right-click orders.
+    bwrite(UNIT_GND_WEAP + UID_QUEEN, WEAP_ACID_SPRAY);
+    bwrite(UNIT_GND_HITS + UID_QUEEN, 1);
+    bwrite(UNIT_AIR_WEAP + UID_QUEEN, WEAP_ACID_SPRAY);
+    bwrite(UNIT_AIR_HITS + UID_QUEEN, 1);
+    bwrite(UNIT_ATK_ORD + UID_QUEEN, 10);
+    bwrite(UNIT_RCLICK + UID_QUEEN, 1);
+
+    // Wire impact sprite 365 to unused hollow emerald-green bio-acid ring explosion (image 425).
+    wwrite(SPR_IMAGE + SPR_IMPACT * 2, IMG_GREEN_RING);
+
+    // Set 16-direction turning flag on image 516.
+    setParasiteTurns(enableTurns);
+
+    active = 1;
+}
+
+function restoreStock() {
+    if (saved == 0) init();
+
+    bwrite(UNIT_GND_WEAP + UID_QUEEN, origGndWeap);
+    bwrite(UNIT_GND_HITS + UID_QUEEN, origGndHits);
+    bwrite(UNIT_AIR_WEAP + UID_QUEEN, origAirWeap);
+    bwrite(UNIT_AIR_HITS + UID_QUEEN, origAirHits);
+    bwrite(UNIT_ATK_ORD + UID_QUEEN, origAtkOrd);
+    bwrite(UNIT_RCLICK + UID_QUEEN, origRClick);
+
+    dwwrite(WEAP_FLINGY + WEAP_ACID_SPRAY * 4, origWpnFl);
+    wwrite(WEAP_TGT_FLAGS + WEAP_ACID_SPRAY * 2, origWpnTgt);
+    dwwrite(WEAP_MAX_RANGE + WEAP_ACID_SPRAY * 4, origWpnRange);
+    bwrite(WEAP_BEHAVIOR + WEAP_ACID_SPRAY, origWpnBehav);
+    bwrite(WEAP_EXPLOSION + WEAP_ACID_SPRAY, origWpnExpl);
+    wwrite(WEAP_DAMAGE + WEAP_ACID_SPRAY * 2, origWpnDmg);
+    bwrite(WEAP_COOLDOWN + WEAP_ACID_SPRAY, origWpnCd);
+
+    dwwrite(FLINGY_SPEED + FLINGY_QUEEN * 4, origFl13Spd);
+    dwwrite(FLINGY_SPEED + FLINGY_PARASITE * 4, origFl167Spd);
+    wwrite(SPR_IMAGE + SPR_IMPACT * 2, origSpr365Img);
+    bwrite(IMG_TURNS + IMG_PARASITE, origImg516Turns);
+
+    active       = 0;
+    turnsEnabled = origImg516Turns;
+}
+
+function getParasiteTurns() {
+    return bread(IMG_TURNS + IMG_PARASITE);
+}
+
+function isBetaApplied() {
+    if (saved == 0) return 0;
+    if (bread(UNIT_GND_WEAP + UID_QUEEN) != WEAP_ACID_SPRAY) return 0;
+    if (bread(UNIT_AIR_WEAP + UID_QUEEN) != WEAP_ACID_SPRAY) return 0;
+    if (bread(UNIT_GND_HITS + UID_QUEEN) != 1 || bread(UNIT_AIR_HITS + UID_QUEEN) != 1) return 0;
+    if (bread(UNIT_ATK_ORD + UID_QUEEN) != 10 || bread(UNIT_RCLICK + UID_QUEEN) != 1) return 0;
+    if (dwread(WEAP_FLINGY + WEAP_ACID_SPRAY * 4) != FLINGY_PARASITE) return 0;
+    if (wread(WEAP_TGT_FLAGS + WEAP_ACID_SPRAY * 2) != 0x0003) return 0;
+    if (dwread(WEAP_MAX_RANGE + WEAP_ACID_SPRAY * 4) != BETA_MAX_RANGE) return 0;
+    if (bread(WEAP_BEHAVIOR + WEAP_ACID_SPRAY) != 1) return 0;
+    if (bread(WEAP_COOLDOWN + WEAP_ACID_SPRAY) != BETA_COOLDOWN) return 0;
+    if (dwread(FLINGY_SPEED + FLINGY_QUEEN * 4) != QUEEN_HOVER_SPEED) return 0;
+    if (dwread(FLINGY_SPEED + FLINGY_PARASITE * 4) != PARASITE_SHOW_SPEED) return 0;
+    if (wread(SPR_IMAGE + SPR_IMPACT * 2) != IMG_GREEN_RING) return 0;
+    return 1;
+}
+
+function isStockRestored() {
+    if (saved == 0) return 0;
+    if (bread(UNIT_GND_WEAP + UID_QUEEN) != origGndWeap) return 0;
+    if (bread(UNIT_AIR_WEAP + UID_QUEEN) != origAirWeap) return 0;
+    if (bread(UNIT_GND_HITS + UID_QUEEN) != origGndHits || bread(UNIT_AIR_HITS + UID_QUEEN) != origAirHits) return 0;
+    if (bread(UNIT_ATK_ORD + UID_QUEEN) != origAtkOrd || bread(UNIT_RCLICK + UID_QUEEN) != origRClick) return 0;
+    if (dwread(WEAP_FLINGY + WEAP_ACID_SPRAY * 4) != origWpnFl) return 0;
+    if (dwread(WEAP_MAX_RANGE + WEAP_ACID_SPRAY * 4) != origWpnRange) return 0;
+    if (bread(WEAP_BEHAVIOR + WEAP_ACID_SPRAY) != origWpnBehav) return 0;
+    if (bread(WEAP_COOLDOWN + WEAP_ACID_SPRAY) != origWpnCd) return 0;
+    if (dwread(FLINGY_SPEED + FLINGY_QUEEN * 4) != origFl13Spd) return 0;
+    if (dwread(FLINGY_SPEED + FLINGY_PARASITE * 4) != origFl167Spd) return 0;
+    if (wread(SPR_IMAGE + SPR_IMPACT * 2) != origSpr365Img) return 0;
+    if (bread(IMG_TURNS + IMG_PARASITE) != origImg516Turns) return 0;
+    return 1;
+}

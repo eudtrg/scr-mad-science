@@ -1,0 +1,810 @@
+// Space Platform showcase for pylon psi-provider list head decapitation (clean 2-zone linear defense):
+//   - Left isolated island across a 2-tile void chasm: 1 fragile Blue fuse pylon (P6) chewed by 4 Red Zerglings.
+//   - Right bright metal deck, Top lane (y=896): 5 Photon Cannons in a crisp line directly above 4 invincible
+//     old Blue pylons (P1..P4, y=960).
+//   - Right bright metal deck, Bottom lane (y=1056, dy=160 from top lane): 3 Photon Cannons in a crisp line
+//     beside open bright deck where a waiting Blue Probe warps in 1 new pylon (P7) in Act 3.
+//
+//   Act 1 (0..3.2s)  : All 8 cannons fire continuous blue plasma volleys, wiping enemy waves at the east edge
+//                      with zero cannon damage while the isolated fuse pylon burns down across the chasm.
+//   Act 2 (3.2..7.8s): The instant P6 explodes, all 8 cannons go dark and silent (0 shots, 0 enemy kills);
+//                      Red attackers walk unopposed past the 4 glowing old pylons and batter silent cannons.
+//   Act 3 (7.8..14.5s): Probe warps P7 on the bright lower deck -> only the 3 bottom cannons light back up
+//                      and annihilate bottom-lane waves, while the 5 top cannons beside the 4 old pylons stay
+//                      permanently dark and explode one after another without firing a single shot.
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+
+// Camera centered so tx=[22..41], ty=[27..33] sit cleanly inside video_y=[42..378].
+const CAM_X = 1024;
+const CAM_Y = 1028;
+
+// Unit IDs
+const ZERGLING_UID = 37;
+const PROBE_UID    = 64;
+const ZEALOT_UID   = 65;
+const REVEALER_UID = 101;
+const DEPOT_UID    = 109;
+const NEXUS_UID    = 154;
+const PYLON_UID    = 156;
+const CANNON_UID   = 162;
+
+// Orders
+const ORD_ATTACK_UNIT = 10;
+const ORD_ATTACK_MOVE = 14;
+const ORD_BUILD_PROBE = 31;
+const ORD_HOLD_POS    = 107;
+
+// Flags & engine logical addresses
+const INVINCIBLE  = 0x04000000;
+const NEXT_UNIT   = 0x628438;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8; // Player struct +0x08 (stride 36 bytes): 1=Computer, 2=Human
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT     = 0;
+const PHASE_SETUP    = 1;
+const PHASE_EARLY    = 2;
+const PHASE_BLACKOUT = 3;
+const PHASE_REBUILD  = 4;
+const PHASE_CONTRAST = 5;
+const PHASE_DONE     = 6;
+const PHASE_STANDBY  = 7;
+
+// Timing (Fastest 24fps): ~3.2s Act 1 + ~4.6s Act 2 (1.75s shock + ~2.85s warp-in) + ~6.25s Act 3 = ~14.5s
+const BLACKOUT_HOLD_FRAMES = 42;  // 1.75s pure shock before Probe starts ~2.85s bright warp-in
+const CONTRAST_HOLD_FRAMES = 150; // 6.25s climax: bottom 3 cannons blast waves vs top 5 dark cannons explode
+const FAST_PYLON_BUILD     = 14;  // fast warp-in for P7
+
+// Left isolated island fuse pylon (tx=23..24, ty=28..29)
+const FUSE_X = 768;
+const FUSE_Y = 928;
+const FUSE_SHIELD_RAW = 23040; // 90 shield
+const FUSE_HP_RAW     = 24320; // 95 HP -> ~3.45s (~83f) destruction by 4 Zerglings
+
+// 4 invincible old fortress pylons directly below top cannon line (y=960)
+// P4 is created just before P6 so the global pylon list head is exactly P6 -> P4 -> P3 -> P2 -> P1.
+const OLD_PYLON_X = [1152, 1056, 960, 896];
+const OLD_PYLON_Y = [ 960,  960, 960, 960];
+
+// Top-lane linear defense: 5 oldZone Photon Cannons (y=896 -> |dy|=160 from P7 -> 100% permanently dark!)
+const OLD_CANNON_X = [896, 960, 1024, 1088, 1152];
+const OLD_CANNON_Y = [896, 896,  896,  896,  896];
+
+// Bottom-lane linear defense: P7 on open bright metal deck (2 full tiles east of void chasm!) + 3 Photon Cannons
+// Wide 5-tile (160px) east killzone lets blue plasma bolts streak vividly across the right side of screen!
+const NEW_PYLON_X  = 960;
+const NEW_PYLON_Y  = 1056;
+const PROBE_WAIT_X = 912;
+const PROBE_WAIT_Y = 1056;
+
+const NEW_CANNON_X = [1024, 1088, 1152];
+const NEW_CANNON_Y = [1056, 1056, 1056];
+
+// Left island fuse attacker spawn points (P3, Red)
+const FUSE_LING_X = [720, 720, 720, 768];
+const FUSE_LING_Y = [912, 932, 952, 976];
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Arena unit handles
+const oldPylons = EUDArray(4);
+const newZone   = EUDArray(3);
+const oldZone   = EUDArray(5);
+const fuseLings = EUDArray(4);
+
+const MAX_WAVE_UNITS = 64;
+const waveUnits = EUDArray(64);
+const waveOwner = EUDArray(64);
+const waveUid   = EUDArray(64);
+var waveUnitCount = 0;
+
+// Pre-spawned Act 1 east-edge skirmishers (3 staggered pairs along lane centerlines -> all 6 wiped by t~60f, well before fuse pops at t~81f!).
+const act1Top = EUDArray(3);
+const act1Bot = EUDArray(3);
+const ACT1_WAIT_X = [1436, 1460, 1484];
+
+var fusePylon = 0;
+var probeUnit = 0;
+var newPylon  = 0;
+
+// State & telemetry
+var tick = 0;
+var phase = 0;
+var phaseAge = 0;
+var age = 0;
+var autoRun = 1;
+var ready = 0;
+var request = 0;
+var setupTimer = 0;
+var setupStage = 0;
+var runCount = 0;
+var resetCount = 0;
+
+var fuseHeadOk = 0;
+var oldPylonsAlive = 0;
+var fuseAlive = 0;
+var fortressPowered = 0;
+var fortressUnpowered = 0;
+var earlyFortressPowered = 0;
+var earlyKills = 0;
+var blackoutUnpowered = 0;
+var blackoutPowered = 0;
+var fuseDeathAge = 0;
+var newPylonBuilt = 0;
+var newZonePowered = 0;
+var oldZoneStillUnpowered = 0;
+var oldZonePowered = 0;
+var contrastKills = 0;
+var blackoutSnapDone = 0;
+var contrastSnapDone = 0;
+var postP7NewPowered = 0;
+var postP7OldUnpowered = 0;
+var earlyCannonDamage = 0;
+var blackoutEnemyKills = 0;
+var oldCannonsDestroyed = 0;
+var errors = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    return T.isAliveUnit(u);
+}
+
+function isOwnedUnit(u, uid, owner) {
+    if (!alive(u)) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    if (bread(u + 0x4C) != owner) return 0;
+    return 1;
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function issueAttackUnit(u, target) {
+    if (!alive(u) || !alive(target)) return;
+    dwwrite(u + 0x58, dwread(target + 0x28));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_ATTACK_UNIT);
+}
+
+function issueAttackMove(u, tx, ty) {
+    if (!alive(u)) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_ATTACK_MOVE);
+}
+
+function issueProbeBuildPylon(probe, bx, by) {
+    if (!alive(probe)) return;
+    var slot = bread(probe + 0xA4);
+    if (slot >= 5) {
+        slot = 0;
+        bwrite(probe + 0xA4, 0);
+    }
+    wwrite(probe + 0x98 + slot * 2, PYLON_UID);
+    wwrite(probe + 0x58, bx);
+    wwrite(probe + 0x5A, by);
+    dwwrite(probe + 0x5C, 0);
+    bwrite(probe + 0x4E, 0);
+    bwrite(probe + 0x4D, ORD_BUILD_PROBE);
+}
+
+function holdUnit(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_HOLD_POS);
+}
+
+function preSpawnP2Zealot(x, y, hpRaw) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, ZEALOT_UID, LOC_SRC, P2);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != ZEALOT_UID) return 0;
+    dwwrite(u + 0x60, 0); // 0 shield -> crisp 1-shot by 20-dmg plasma volley at east edge
+    if (hpRaw != 0) dwwrite(u + 0x08, hpRaw);
+    holdUnit(u);
+    if (waveUnitCount < MAX_WAVE_UNITS) {
+        waveUnits[waveUnitCount] = u;
+        waveOwner[waveUnitCount] = 1; // P2
+        waveUid[waveUnitCount]   = ZEALOT_UID;
+        waveUnitCount += 1;
+    }
+    return u;
+}
+
+function spawnP2Ling(x, y, tx, ty, hpRaw) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, ZERGLING_UID, LOC_SRC, P2);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != ZERGLING_UID) return 0;
+    if (hpRaw != 0) dwwrite(u + 0x08, hpRaw);
+    if (waveUnitCount < MAX_WAVE_UNITS) {
+        waveUnits[waveUnitCount] = u;
+        waveOwner[waveUnitCount] = 1; // P2
+        waveUid[waveUnitCount]   = ZERGLING_UID;
+        waveUnitCount += 1;
+    }
+    issueAttackMove(u, tx, ty);
+    return u;
+}
+
+function spawnP4Zealot(x, y, tx, ty) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, ZEALOT_UID, LOC_SRC, P4);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != ZEALOT_UID) return 0;
+    if (waveUnitCount < MAX_WAVE_UNITS) {
+        waveUnits[waveUnitCount] = u;
+        waveOwner[waveUnitCount] = 3; // P4
+        waveUid[waveUnitCount]   = ZEALOT_UID;
+        waveUnitCount += 1;
+    }
+    issueAttackMove(u, tx, ty);
+    return u;
+}
+
+// Sync key request via unused P7/P8 alliance bits in P1's alliance row.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    T.restorePylonBuildTime();
+
+    RemoveUnit(ZERGLING_UID, P2);
+    RemoveUnit(ZEALOT_UID,   P2);
+    RemoveUnit(ZERGLING_UID, P3);
+    RemoveUnit(ZEALOT_UID,   P4);
+    RemoveUnit(PROBE_UID,    P1);
+    RemoveUnit(CANNON_UID,   P1);
+    RemoveUnit(PYLON_UID,    P1);
+
+    for (var i = 0; i < 4; i++) oldPylons[i] = 0;
+    for (var j = 0; j < 3; j++) newZone[j]   = 0;
+    for (var k = 0; k < 5; k++) oldZone[k]   = 0;
+    for (var m = 0; m < 4; m++) fuseLings[m] = 0;
+    for (var a = 0; a < 3; a++) {
+        act1Top[a] = 0;
+        act1Bot[a] = 0;
+    }
+    for (var w = 0; w < MAX_WAVE_UNITS; w++) {
+        waveUnits[w] = 0;
+        waveOwner[w] = 0;
+        waveUid[w]   = 0;
+    }
+
+    waveUnitCount = 0;
+    fusePylon = 0;
+    probeUnit = 0;
+    newPylon  = 0;
+}
+
+function resetMetrics() {
+    ready = 0;
+    age = 0;
+    phaseAge = 0;
+    fuseHeadOk = 0;
+    oldPylonsAlive = 0;
+    fuseAlive = 0;
+    fortressPowered = 0;
+    fortressUnpowered = 0;
+    earlyFortressPowered = 0;
+    earlyKills = 0;
+    blackoutUnpowered = 0;
+    blackoutPowered = 0;
+    fuseDeathAge = 0;
+    newPylonBuilt = 0;
+    newZonePowered = 0;
+    oldZoneStillUnpowered = 0;
+    oldZonePowered = 0;
+    contrastKills = 0;
+    blackoutSnapDone = 0;
+    contrastSnapDone = 0;
+    postP7NewPowered = 0;
+    postP7OldUnpowered = 0;
+    earlyCannonDamage = 0;
+    blackoutEnemyKills = 0;
+    oldCannonsDestroyed = 0;
+}
+
+function startScene(runAuto) {
+    autoRun = runAuto;
+    if (runAuto) runCount += 1;
+    else resetCount += 1;
+    clearArena();
+    resetMetrics();
+    SetResources(P1, SetTo, 2000, Ore);
+    phase = PHASE_SETUP;
+    setupStage = 1;
+    setupTimer = 2;
+    aimCamera();
+}
+
+// Staged deterministic setup guarantees exact global pylon list order:
+//   Stage 1: P1..P3 + all 8 defense cannons (5 top + 3 bottom) + waiting Probe
+//   Stage 2 (+2f): P4 (prepended directly ahead of P1..P3)
+//   Stage 3 (+2f): P6 isolated fuse pylon (prepended as exact head: P6 -> P4 -> P3 -> P2 -> P1)
+//   Stage 4 (+2f): Verify P6+0xF8 == 0 && P6+0xFC == P4, then execute one-time 8-byte sever!
+function stepSetup() {
+    if (setupTimer > 0) {
+        setupTimer -= 1;
+        return;
+    }
+
+    if (setupStage == 1) {
+        for (var i = 0; i < 3; i++) {
+            var p = spawn(PYLON_UID, P1, OLD_PYLON_X[i], OLD_PYLON_Y[i]);
+            oldPylons[i] = p;
+            if (alive(p)) dwwrite(p + 0xDC, dwread(p + 0xDC) | INVINCIBLE);
+        }
+        for (var j = 0; j < 3; j++) {
+            newZone[j] = spawn(CANNON_UID, P1, NEW_CANNON_X[j], NEW_CANNON_Y[j]);
+        }
+        for (var k = 0; k < 5; k++) {
+            oldZone[k] = spawn(CANNON_UID, P1, OLD_CANNON_X[k], OLD_CANNON_Y[k]);
+        }
+        probeUnit = spawn(PROBE_UID, P1, PROBE_WAIT_X, PROBE_WAIT_Y);
+        if (alive(probeUnit)) dwwrite(probeUnit + 0xDC, dwread(probeUnit + 0xDC) | INVINCIBLE);
+
+        setupStage = 2;
+        setupTimer = 4;
+        return;
+    }
+
+    if (setupStage == 2) {
+        var p4 = spawn(PYLON_UID, P1, OLD_PYLON_X[3], OLD_PYLON_Y[3]);
+        oldPylons[3] = p4;
+        if (alive(p4)) dwwrite(p4 + 0xDC, dwread(p4 + 0xDC) | INVINCIBLE);
+
+        setupStage = 3;
+        setupTimer = 4;
+        return;
+    }
+
+    if (setupStage == 3) {
+        // Pre-spawn all Act 1 attackers BEFORE severing P6->P4 so zero CreateUnit calls occur during Act 1
+        // (CreateUnit triggers an engine psi refresh; deferring sever until after Act 1 pre-spawn keeps all 8 cannons online!).
+        fusePylon = spawn(PYLON_UID, P1, FUSE_X, FUSE_Y);
+        if (alive(fusePylon)) {
+            dwwrite(fusePylon + 0x60, FUSE_SHIELD_RAW);
+            dwwrite(fusePylon + 0x08, FUSE_HP_RAW);
+        }
+        for (var m = 0; m < 4; m++) {
+            var fl = spawn(ZERGLING_UID, P3, FUSE_LING_X[m], FUSE_LING_Y[m]);
+            fuseLings[m] = fl;
+            holdUnit(fl);
+        }
+        // Act 1 staggered east skirmishers (3 top + 3 bottom Red Zealots) held cleanly outside cannon range
+        for (var a = 0; a < 3; a++) {
+            act1Top[a] = preSpawnP2Zealot(ACT1_WAIT_X[a],  896, 2560);
+            act1Bot[a] = preSpawnP2Zealot(ACT1_WAIT_X[a], 1056, 2560);
+        }
+
+        setupStage = 4;
+        setupTimer = 8; // wait until P6 finishes order 164 AND engine's psi refresh completes cleanly!
+        return;
+    }
+
+    var nextPylon = oldPylons[3];
+    if (T.severFuseHead(fusePylon, nextPylon) && T.isFuseSevered(fusePylon, nextPylon)) {
+        fuseHeadOk = 1;
+    } else {
+        errors += 1;
+    }
+
+    ready = 1;
+    age = 0;
+    phaseAge = 0;
+    if (autoRun != 0) {
+        phase = PHASE_EARLY;
+        for (var m2 = 0; m2 < 4; m2++) {
+            issueAttackUnit(fuseLings[m2], fusePylon);
+        }
+    } else {
+        phase = PHASE_STANDBY;
+    }
+}
+
+// Act 1: Release pre-spawned skirmishers in crisp staggered pairs (0 CreateUnit calls, 0 cannon damage!)
+function releaseAct1Pair(idx) {
+    issueAttackMove(act1Top[idx], 1024,  896);
+    issueAttackMove(act1Bot[idx], 1024, 1056);
+}
+
+// Act 2 (Blackout): Silent cannons fire 0 shots as Red Zealots (top) and 1 Red Zergling (bottom) walk right in!
+function spawnAct2BlackoutAssault() {
+    // Top lane (P4 Red Zealots): march past the 4 glowing old pylons and slice silent top cannons
+    spawnP4Zealot(1308,  880,  896,  896);
+    spawnP4Zealot(1324,  896,  896,  896);
+    spawnP4Zealot(1308,  912,  896,  896);
+    // Bottom lane (1 Red Zergling): chews CN3 shields visibly while all 3 bottom cannons stay full HP to revive!
+    spawnP2Ling(1308, 1056, 1024, 1056, 2560);
+}
+
+// Act 3 (Contrast): Bottom 3 cannons revive and annihilate continuous east waves; top 5 dark cannons explode one by one!
+function spawnAct3TopAssaultA() {
+    spawnP4Zealot(1308,  876,  896,  896);
+    spawnP4Zealot(1324,  892,  896,  896);
+    spawnP4Zealot(1308,  908,  896,  896);
+    spawnP4Zealot(1332,  896,  896,  896);
+}
+
+function spawnAct3TopAssaultB() {
+    spawnP4Zealot(1316,  884,  896,  896);
+    spawnP4Zealot(1316,  908,  896,  896);
+}
+
+function spawnAct3BottomPair() {
+    // 2 Red Zerglings enter cleanly from the east edge every ~1.25s -> shredded mid-deck by all 3 revived cannons!
+    spawnP2Ling(1336, 1044, 1024, 1056, 2560);
+    spawnP2Ling(1336, 1068, 1024, 1056, 2560);
+}
+
+function refreshMetrics() {
+    // 1) Track enemy deaths per phase (guard against CUnit slot reuse!)
+    for (var w = 0; w < waveUnitCount; w++) {
+        var u = waveUnits[w];
+        if (u != 0 && !isOwnedUnit(u, waveUid[w], waveOwner[w])) {
+            waveUnits[w] = 0;
+            if (phase == PHASE_EARLY) earlyKills += 1;
+            else if (phase == PHASE_BLACKOUT || phase == PHASE_REBUILD) blackoutEnemyKills += 1;
+            else if (phase == PHASE_CONTRAST || phase == PHASE_DONE) contrastKills += 1;
+        }
+    }
+
+    // 2) Count surviving old pylons & fuse status
+    var pAl = 0;
+    for (var i = 0; i < 4; i++) {
+        var op = oldPylons[i];
+        if (op != 0 && isOwnedUnit(op, PYLON_UID, P1)) pAl += 1;
+        else oldPylons[i] = 0;
+    }
+    oldPylonsAlive = pAl;
+
+    if (fusePylon != 0 && isOwnedUnit(fusePylon, PYLON_UID, P1)) {
+        fuseAlive = 1;
+    } else {
+        fusePylon = 0;
+        fuseAlive = 0;
+    }
+
+    // 3) Count powered vs unpowered across bottom newZone (3) and top oldZone (5)
+    var nPow = 0;
+    var nUnp = 0;
+    var oPow = 0;
+    var oUnp = 0;
+    var dmgNow = 0;
+
+    for (var j = 0; j < 3; j++) {
+        var nb = newZone[j];
+        if (nb != 0 && isOwnedUnit(nb, CANNON_UID, P1)) {
+            if (T.isPowered(nb)) nPow += 1;
+            else nUnp += 1;
+            if (dwread(nb + 0x08) < 25600 || dwread(nb + 0x60) < 25600) dmgNow += 1;
+        } else {
+            newZone[j] = 0;
+        }
+    }
+    for (var k = 0; k < 5; k++) {
+        var ob = oldZone[k];
+        if (ob != 0 && isOwnedUnit(ob, CANNON_UID, P1)) {
+            if (T.isPowered(ob)) oPow += 1;
+            else oUnp += 1;
+            if (dwread(ob + 0x08) < 25600 || dwread(ob + 0x60) < 25600) dmgNow += 1;
+        } else {
+            oldZone[k] = 0;
+        }
+    }
+
+    newZonePowered        = nPow;
+    oldZonePowered        = oPow;
+    oldZoneStillUnpowered = oUnp;
+    oldCannonsDestroyed   = 5 - (oPow + oUnp);
+    fortressPowered       = nPow + oPow;
+    fortressUnpowered     = nUnp + oUnp;
+
+    if (phase == PHASE_EARLY) {
+        if (fortressPowered > earlyFortressPowered) earlyFortressPowered = fortressPowered;
+        if (dmgNow > earlyCannonDamage) earlyCannonDamage = dmgNow;
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 6 && phase == PHASE_BOOT) {
+        startScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1);
+        else startScene(0);
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    if (phase == PHASE_SETUP) {
+        stepSetup();
+        refreshMetrics();
+        return;
+    }
+
+    age += 1;
+    phaseAge += 1;
+
+    if (phase == PHASE_STANDBY) {
+        refreshMetrics();
+        return;
+    }
+
+    if (phase == PHASE_EARLY) {
+        if (alive(fusePylon)) {
+            for (var m = 0; m < 4; m++) {
+                var fl = fuseLings[m];
+                if (alive(fl) && bread(fl + 0x4D) != ORD_ATTACK_UNIT) {
+                    issueAttackUnit(fl, fusePylon);
+                }
+            }
+        }
+
+        if (phaseAge == 1)  releaseAct1Pair(0);
+        if (phaseAge == 11) releaseAct1Pair(1);
+        if (phaseAge == 21) releaseAct1Pair(2);
+
+        refreshMetrics();
+
+        if (fuseAlive == 0) {
+            for (var h = 0; h < 3; h++) {
+                if (alive(act1Top[h]) && wread(act1Top[h] + 0x28) > 1344) holdUnit(act1Top[h]);
+                if (alive(act1Bot[h]) && wread(act1Bot[h] + 0x28) > 1344) holdUnit(act1Bot[h]);
+            }
+            fuseDeathAge = age;
+            phase = PHASE_BLACKOUT;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_BLACKOUT) {
+        refreshMetrics();
+
+        if (phaseAge == 2 && blackoutSnapDone == 0) {
+            blackoutUnpowered = fortressUnpowered;
+            blackoutPowered   = fortressPowered;
+            blackoutSnapDone  = 1;
+        }
+
+        if (phaseAge == 3) spawnAct2BlackoutAssault();
+
+        if (phaseAge >= BLACKOUT_HOLD_FRAMES) {
+            T.setPylonBuildTime(FAST_PYLON_BUILD);
+            SetResources(P1, SetTo, 2000, Ore);
+            issueProbeBuildPylon(probeUnit, NEW_PYLON_X, NEW_PYLON_Y);
+            phase = PHASE_REBUILD;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_REBUILD) {
+        if (newPylon == 0 && alive(probeUnit)) {
+            var tgt = dwread(probeUnit + 0x5C);
+            if (alive(tgt) && wread(tgt + 0x64) == PYLON_UID) {
+                newPylon = tgt;
+                dwwrite(newPylon + 0xDC, dwread(newPylon + 0xDC) | INVINCIBLE);
+            } else if (phaseAge % 6 == 0 && bread(probeUnit + 0x4D) != ORD_BUILD_PROBE) {
+                SetResources(P1, SetTo, 2000, Ore);
+                issueProbeBuildPylon(probeUnit, NEW_PYLON_X, NEW_PYLON_Y);
+            }
+        }
+
+        if (newPylon != 0 && T.isCompletedPylon(newPylon)) {
+            T.restorePylonBuildTime();
+            newPylonBuilt = 1;
+            phase = PHASE_CONTRAST;
+            phaseAge = 0;
+        }
+
+        refreshMetrics();
+        return;
+    }
+
+    if (phase == PHASE_CONTRAST) {
+        refreshMetrics();
+
+        if (phaseAge == 3 && contrastSnapDone == 0) {
+            postP7NewPowered   = newZonePowered;
+            postP7OldUnpowered = oldZoneStillUnpowered;
+            contrastSnapDone   = 1;
+        }
+
+        if (phaseAge == 6)   { spawnAct3TopAssaultA(); spawnAct3BottomPair(); }
+        if (phaseAge == 36)  spawnAct3BottomPair();
+        if (phaseAge == 62)  { spawnAct3TopAssaultB(); spawnAct3BottomPair(); }
+        if (phaseAge == 92)  spawnAct3BottomPair();
+        if (phaseAge == 122) spawnAct3BottomPair();
+
+        if (phaseAge >= CONTRAST_HOLD_FRAMES) {
+            phase = PHASE_DONE;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    refreshMetrics();
+}
+
+function initStage() {
+    T.savePylonBuildTime();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+
+    // Human player type for P2..P4 prevents Computer AI from overriding explicit lane orders.
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+    bwrite(PLAYER_TYPE + 2 * 36, 2);
+    bwrite(PLAYER_TYPE + 3 * 36, 2);
+
+    // Alliances:
+    //   P1 <-> P2: mutual Enemy (Act 1 both lanes + Act 2/3 bottom lane)
+    //   P3 -> P1 : Enemy, P1 -> P3: Ally (isolated left-island fuse attackers)
+    //   P4 -> P1 : Enemy, P1 -> P4: Ally (Act 2/3 top-lane dark-cannon attackers; zero bottom-lane interference)
+    //   P2/P3/P4 : mutually allied
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy); SetAllianceStatus(P3, Ally);  SetAllianceStatus(P4, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P3, Ally);  SetAllianceStatus(P4, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P4, Ally);
+    setcurpl(P4); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Ally);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Off-arena revealers for full vision across the chasm without obstructing buildings.
+    for (var p = 0; p < 4; p++) {
+        setBox(LOC_SRC,  672,  960, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+        setBox(LOC_SRC, 1024,  704, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+        setBox(LOC_SRC, 1392,  960, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+    }
+
+    // Off-screen invincible anchors prevent victory/defeat during resets.
+    // P1 uses a Nexus (never a Pylon!) so no off-screen pylon enters the global provider list.
+    var a1 = make(NEXUS_UID, P1, 160, 160);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | INVINCIBLE);
+    var a2 = make(DEPOT_UID, P2, 288, 160);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | INVINCIBLE);
+    var a3 = make(DEPOT_UID, P3, 416, 160);
+    if (a3 != 0) dwwrite(a3 + 0xDC, dwread(a3 + 0xDC) | INVINCIBLE);
+    var a4 = make(DEPOT_UID, P4, 544, 160);
+    if (a4 != 0) dwwrite(a4 + 0xDC, dwread(a4 + 0xDC) | INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                  200);
+    SetDeaths(P8, SetTo, phase,                 201);
+    SetDeaths(P8, SetTo, ready,                 202);
+    SetDeaths(P8, SetTo, runCount,              203);
+    SetDeaths(P8, SetTo, resetCount,            204);
+    SetDeaths(P8, SetTo, fuseHeadOk,            205);
+    SetDeaths(P8, SetTo, oldPylonsAlive,        206);
+    SetDeaths(P8, SetTo, fuseAlive,             207);
+    SetDeaths(P8, SetTo, fortressPowered,       208);
+    SetDeaths(P8, SetTo, fortressUnpowered,     209);
+    SetDeaths(P8, SetTo, earlyFortressPowered,  210);
+    SetDeaths(P8, SetTo, earlyKills,            211);
+    SetDeaths(P8, SetTo, blackoutUnpowered,     212);
+    SetDeaths(P8, SetTo, blackoutPowered,       213);
+    SetDeaths(P8, SetTo, fuseDeathAge,          214);
+    SetDeaths(P8, SetTo, newPylonBuilt,         215);
+    SetDeaths(P8, SetTo, newZonePowered,        216);
+    SetDeaths(P8, SetTo, oldZoneStillUnpowered, 217);
+    SetDeaths(P8, SetTo, oldZonePowered,        218);
+    SetDeaths(P8, SetTo, contrastKills,         219);
+    SetDeaths(P8, SetTo, blackoutSnapDone,      220);
+    SetDeaths(P8, SetTo, contrastSnapDone,      221);
+    SetDeaths(P8, SetTo, postP7NewPowered,      222);
+    SetDeaths(P8, SetTo, postP7OldUnpowered,    223);
+    SetDeaths(P8, SetTo, errors,                224);
+    SetDeaths(P8, SetTo, age,                   225);
+    SetDeaths(P8, SetTo, earlyCannonDamage,     226);
+    SetDeaths(P8, SetTo, blackoutEnemyKills,    227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_SETUP || phase == PHASE_STANDBY) {
+        hud.printfAt(9, "\x03Standby: \x07{} Cannons Online\x04 | 4 Fortress Pylons + 1 Isolated Fuse Pylon",
+            fortressPowered);
+    } else if (phase == PHASE_EARLY) {
+        hud.printfAt(9, "\x03Grid Online: \x07{} Cannons Firing\x04 | 4 Fortress Pylons | Fuse Under Attack",
+            fortressPowered);
+    } else if (phase == PHASE_BLACKOUT) {
+        hud.printfAt(9, "\x03Fuse Destroyed: \x07{} Cannons Silent\x04 | All 4 Fortress Pylons Still Intact!",
+            fortressUnpowered);
+    } else if (phase == PHASE_REBUILD) {
+        hud.printAt(9, "\x03Warping New Pylon: \x04Probe Deploying Replacement on Lower Deck...");
+    } else {
+        hud.printfAt(9, "\x03Partial Restore: \x07{} Bottom Revived\x04 | \x03{} Top Still Dark\x04 Beside 4 Old Pylons",
+            newZonePowered, oldZoneStillUnpowered);
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Replay   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Replay   \x07[L] Reset");
+    setcurpl(cp);
+}

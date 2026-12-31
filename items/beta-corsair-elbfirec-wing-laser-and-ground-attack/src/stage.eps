@@ -1,0 +1,664 @@
+// Dark Space Platform Deck Stage for Restored 1998 Beta 4K Corsair Twin Wing Lasers & Ground Attack:
+//   - Clean dark metallic Space Platform deck (ERA 1, alternating 0x0080/0x0091) gives electric
+//     neon contrast to the blazing additive cyan 68-frame twin wing lasers (elbFireC.grp).
+//   - 100% Mechanical & Protoss enemies (Dragoons, Siege Tanks, Battlecruisers, Scouts, Pylons,
+//     Photon Cannons, Nexus) -> zero organic blood splatter, only crisp shield flashes and clean
+//     mechanical explosions.
+//   - Three clean single-concept scenes switched via synchronized [H] / [J] / [K] keys (~14s):
+//       [H] Stock vs Beta Long-Range Ground Bombardment: 5 Corsairs on the west hold 7-8 tiles
+//           from 6 ground armor (3 Dragoons + 3 Siege Tanks). 1.5s stock baseline (0 shots, hold
+//           formation) -> Beta ON -> 2-3 glowing cyan rows of slow twin wing lasers stream across
+//           the open metal deck and wipe the entire armor line.
+//       [J] 360-Degree 17-Direction Radial Showcase: 6 central Corsairs unleash slow-cruising twin
+//           cyan wing lasers outward in every compass direction at a 12-unit mixed ring of ground
+//           armor (Dragoons, Siege Tanks) and air vessels (Battlecruisers, Scouts).
+//       [K] 8-Tile Crescent Broadside Base Siege Finale: 8 Corsairs arrayed in a wide west crescent
+//           deliver 25-30 simultaneous slow cyan twin wing lasers across 7-8 tiles to shatter a
+//           fortified Protoss Photon Cannon, Pylon, and Nexus outpost cleanly with zero whiteout.
+import tech as T;
+
+const WORK = $L("Location 1");
+const CAM  = $L("Location 2");
+
+// Viewport center: screen_x = wx - 704, screen_y = wy - 800.
+// Safe 960x384 crop band: video_y [42..380] -> screen_y [28..253] -> world_y [828..1053].
+const CAM_X = 1024;
+const CAM_Y = 992;
+
+// Mechanical & Protoss Unit IDs (0% organic blood)
+const UID_TANK      = 5;
+const UID_BC        = 12;
+const UID_CORSAIR   = 60;
+const UID_DRAGOON   = 66;
+const UID_SCOUT     = 70;
+const UID_REVEALER  = 101;
+const UID_DEPOT     = 109;
+const UID_NEXUS     = 154;
+const UID_PYLON     = 156;
+const UID_CANNON    = 162;
+
+// Orders & flags
+const ORD_ATTACK = 10;
+const ORD_HOLD   = 107;
+const INVINCIBLE = 0x04000000;
+
+// Standard memory addresses
+const ALLIES             = 0x58D634;           // Player Alliances (P1 row)
+const KEYS               = 0x596A18;           // Local virtual key state array
+const NEXT_UNIT          = 0x628438;           // Next CUnit allocation pointer
+const SPRITE_POOL_ID_EPD = EPD(0x629D98 + 8);  // CSprite+0x08 (spriteId low 16b), stride 9 dwords
+const SPRITE_STRIDE_EPD  = 9;
+const SPRITE_POOL_COUNT  = 2500;
+
+// Scene IDs & timing
+const SCENE_HOOK   = 1; // [H] 1.5s Stock baseline -> Beta 7-8 tile ground bombardment
+const SCENE_RADIAL = 2; // [J] 360-degree 17-direction radial showcase (ground + air)
+const SCENE_FINALE = 3; // [K] 8-tile crescent broadside vs Protoss base finale
+const STOCK_HOLD_TICKS = 36; // 1.50s at 24fps Fastest
+
+// Synchronized key virtual codes: [H]=0x48, [J]=0x4A, [K]=0x4B
+const KEY_VKS = [0x48, 0x4A, 0x4B];
+const INPUT   = Db(8);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Active actor pools
+const MAX_CORSAIRS = 8;
+const MAX_ENEMIES  = 12;
+
+const corsairs   = EUDArray(MAX_CORSAIRS);
+const enemies    = EUDArray(MAX_ENEMIES);
+const enemyIsAir = EUDArray(MAX_ENEMIES);
+const enemyIsBld = EUDArray(MAX_ENEMIES);
+const enemyPrevH = EUDArray(MAX_ENEMIES);
+const enemyDead  = EUDArray(MAX_ENEMIES);
+
+// Scene 1 [H]: 5 Corsairs on west (wx 848..872) vs 3 Dragoons (wx 1072) + 3 Siege Tanks (wx 1112).
+// Center-to-center = 200..264px (6.25..8.25 tiles), all <= 256px edge-to-edge -> zero forward rush!
+const S1_COR_CNT = 5;
+const S1_COR_X = [848, 862, 872, 862, 848];
+const S1_COR_Y = [876, 908, 940, 972, 1004];
+
+const S1_EN_CNT = 6;
+const S1_EN_UID = [66, 66, 66,  5, 5, 5];
+const S1_EN_X   = [1072, 1072, 1072,  1112, 1112, 1112];
+const S1_EN_Y   = [876,  940,  1004,  892,  940,  988];
+
+// Scene 2 [J]: 6 Corsairs in central hex (wx 1006..1042, wy 922..958) vs 12 surrounding targets
+// (3 Dragoons + 3 Siege Tanks ground, 2 Battlecruisers + 4 Scouts air) across all compass angles.
+// Paired so Corsair k fires cleanly outward at e[2k] then e[2k+1] (full 17-direction sunburst).
+const S2_COR_CNT = 6;
+const S2_COR_X = [1024, 1042, 1042, 1024, 1006, 1006];
+const S2_COR_Y = [922,  932,  948,  958,  948,  932];
+
+const S2_EN_CNT = 12;
+// Pairs: (c0: N-NE Dragoon, N-NW Scout), (c1: E BC, NE Scout), (c2: SE Tank, E-NE Dragoon),
+//        (c3: S-SE Scout, S-SW Dragoon), (c4: W BC, SW Scout), (c5: NW Tank, W-SW Tank)
+const S2_EN_UID = [
+    66, 70,
+    12, 70,
+    5,  66,
+    70, 66,
+    12, 70,
+    5,  5
+];
+const S2_EN_X = [
+    1088, 960,
+    1256, 1176,
+    1184, 1236,
+    1088, 960,
+    792,  872,
+    864,  812
+];
+const S2_EN_Y = [
+    846,  846,
+    940,  862,
+    1020, 888,
+    1034, 1034,
+    940,  1020,
+    862,  992
+];
+
+// Scene 3 [K]: 8 Corsairs in sweeping west crescent (wx 864..892) vs fortified Protoss base
+// (2 Pylons + 1 Nexus + 5 Photon Cannons, exact tile-aligned, 0 overlap, all inside 8-tile range).
+const S3_COR_CNT = 8;
+const S3_COR_X = [892, 876, 868, 864, 864, 868, 876, 892];
+const S3_COR_Y = [852, 876, 902, 928, 954, 980, 1004, 1028];
+
+const S3_EN_CNT = 8;
+// Spawn Pylons first (slots 0..1) to power all 5 Photon Cannons immediately!
+// 0..1 Pylons (2x2), 2 Nexus (4x3), 3..7 Photon Cannons (2x2)
+const S3_EN_UID = [156, 156,  154,  162, 162, 162, 162, 162];
+const S3_EN_X   = [
+    1088, 1088,
+    1120,
+    1024, 1024, 1024, 1152, 1152
+];
+const S3_EN_Y   = [
+    864,  1024,
+    944,
+    864,  928,  992,  864,  1024
+];
+// Initial target index per Corsair in Scene 3 so crescent tips clear rear cannons & all 8 lanes blaze!
+const S3_INIT_TGT = [6, 0, 3, 4, 5, 2, 1, 7];
+
+// Stage state & telemetry (exported to P8 Deaths 200..223)
+var tick              = 0;
+var scene             = 0;
+var sceneAge          = 0;
+var ready             = 0;
+var request           = 0;
+var pendingScene      = 0;
+var betaOn            = 0;
+
+var corsairCount      = 0;
+var corsairsAlive     = 0;
+var enemyTotal        = 0;
+var enemiesAlive      = 0;
+
+var stockGndDmg       = 0;
+var betaGndDmg        = 0;
+var gndKills          = 0;
+var airKills          = 0;
+var bldKills          = 0;
+var totalKills        = 0;
+
+var spr507Now         = 0;
+var spr507Peak        = 0;
+var spr507Ticks       = 0;
+var stockSpr507Peak   = 0;
+
+var maxCorsairX       = 0;
+var spr507Sum         = 0;
+var sceneSwitches     = 0;
+var errors            = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(CAM, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(CAM);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function setFacingHold(u, dir256) {
+    if (!T.isAlive(u)) return;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function issueAttack(u, target) {
+    if (!T.isAlive(u) || !T.isAlive(target)) return;
+    wwrite(u + 0x58, wread(target + 0x28));
+    wwrite(u + 0x5A, wread(target + 0x2A));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ATTACK);
+}
+
+// Synchronized key relay via unused P7/P8 alliance bits ([H]=1, [J]=2, [K]=3).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + KEY_VKS[k]) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+// Scan live CSprite pool for sprite 507 (4K 68-frame twin wing laser projectiles).
+function pollWingLaserSprites() {
+    var cnt = 0;
+    var epd = SPRITE_POOL_ID_EPD;
+    for (var s = 0; s < SPRITE_POOL_COUNT; s++) {
+        if (MemoryXEPD(epd, Exactly, T.SPR_WING_LASER, 0xFFFF)) {
+            cnt += 1;
+        }
+        epd += SPRITE_STRIDE_EPD;
+    }
+    spr507Now = cnt;
+    if (cnt > spr507Peak) spr507Peak = cnt;
+    if (cnt > 0) {
+        spr507Ticks += 1;
+        spr507Sum += cnt;
+    }
+    if (betaOn == 0 && cnt > stockSpr507Peak) stockSpr507Peak = cnt;
+}
+
+function clearScene() {
+    RemoveUnit(UID_CORSAIR, P1);
+    RemoveUnit(UID_DRAGOON, P2);
+    RemoveUnit(UID_TANK,    P2);
+    RemoveUnit(UID_BC,      P2);
+    RemoveUnit(UID_SCOUT,   P2);
+    RemoveUnit(UID_PYLON,   P2);
+    RemoveUnit(UID_CANNON,  P2);
+    RemoveUnit(UID_NEXUS,   P2);
+
+    for (var i = 0; i < MAX_CORSAIRS; i++) corsairs[i] = 0;
+    for (var e = 0; e < MAX_ENEMIES; e++) {
+        enemies[e]    = 0;
+        enemyIsAir[e] = 0;
+        enemyIsBld[e] = 0;
+        enemyPrevH[e] = 0;
+        enemyDead[e]  = 0;
+    }
+
+    corsairCount    = 0;
+    corsairsAlive   = 0;
+    enemyTotal      = 0;
+    enemiesAlive    = 0;
+    stockGndDmg     = 0;
+    betaGndDmg      = 0;
+    gndKills        = 0;
+    airKills        = 0;
+    bldKills        = 0;
+    totalKills      = 0;
+    spr507Now       = 0;
+    spr507Peak      = 0;
+    spr507Ticks     = 0;
+    stockSpr507Peak = 0;
+    maxCorsairX     = 0;
+    spr507Sum       = 0;
+}
+
+function registerEnemy(slot, uid, x, y, hpOverride, shOverride, facing) {
+    var u = spawnUnit(uid, P2, x, y, 4);
+    enemies[slot] = u;
+    if (u == 0) return;
+
+    if (hpOverride > 0) dwwrite(u + 0x08, hpOverride * 256);
+    if (shOverride >= 0) dwwrite(u + 0x60, shOverride * 256);
+
+    // Silence enemy counter-fire so the dark metal arena showcases pure cyan twin wing lasers.
+    bwrite(u + 0x55, 25);
+    bwrite(u + 0x56, 25);
+
+    var isAir = (uid == UID_BC || uid == UID_SCOUT) ? 1 : 0;
+    var isBld = (uid == UID_PYLON || uid == UID_CANNON || uid == UID_NEXUS) ? 1 : 0;
+    enemyIsAir[slot] = isAir;
+    enemyIsBld[slot] = isBld;
+    enemyPrevH[slot] = (dwread(u + 0x08) + dwread(u + 0x60)) / 256;
+    enemyDead[slot]  = 0;
+
+    if (isBld == 0) {
+        setFacingHold(u, facing);
+    }
+}
+
+function beginScene(n) {
+    scene = n;
+    sceneAge = 0;
+    sceneSwitches += 1;
+    clearScene();
+    pendingScene = n;
+    aimCamera();
+}
+
+function buildPendingScene() {
+    var n = pendingScene;
+    pendingScene = 0;
+
+    if (n == SCENE_HOOK) {
+        // Scene 1 [H]: pure Stock DAT baseline -> Corsairs hold formation, 0 ground attacks.
+        T.restoreStock();
+        betaOn = 0;
+
+        corsairCount = S1_COR_CNT;
+        for (var i = 0; i < S1_COR_CNT; i++) {
+            var c = spawnUnit(UID_CORSAIR, P1, S1_COR_X[i], S1_COR_Y[i], 4);
+            corsairs[i] = c;
+            if (c != 0) {
+                dwwrite(c + 0xDC, dwread(c + 0xDC) | INVINCIBLE);
+                setFacingHold(c, 64);
+            }
+        }
+
+        enemyTotal = S1_EN_CNT;
+        for (var e = 0; e < S1_EN_CNT; e++) {
+            var euid = S1_EN_UID[e];
+            // Tuned for ~3.0s sustained 7-8 tile cyan laser barrage after Beta ON at 1.5s.
+            if (euid == UID_DRAGOON) {
+                registerEnemy(e, euid, S1_EN_X[e], S1_EN_Y[e], 12, 10, 192);
+            } else {
+                registerEnemy(e, euid, S1_EN_X[e], S1_EN_Y[e], 18, -1, 192);
+            }
+        }
+    } else if (n == SCENE_RADIAL) {
+        // Scene 2 [J]: Beta ON -> 6 central Corsairs fire 360-deg slow cyan twin lasers outward.
+        T.applyBetaCorsair();
+        betaOn = 1;
+
+        corsairCount = S2_COR_CNT;
+        for (var i = 0; i < S2_COR_CNT; i++) {
+            var c = spawnUnit(UID_CORSAIR, P1, S2_COR_X[i], S2_COR_Y[i], 4);
+            corsairs[i] = c;
+            if (c != 0) {
+                dwwrite(c + 0xDC, dwread(c + 0xDC) | INVINCIBLE);
+                setFacingHold(c, (i * 42) & 255);
+            }
+        }
+
+        enemyTotal = S2_EN_CNT;
+        for (var e = 0; e < S2_EN_CNT; e++) {
+            var euid = S2_EN_UID[e];
+            if (euid == UID_DRAGOON) {
+                registerEnemy(e, euid, S2_EN_X[e], S2_EN_Y[e], 12, 12, 192);
+            } else if (euid == UID_SCOUT) {
+                registerEnemy(e, euid, S2_EN_X[e], S2_EN_Y[e], 12, 12, 192);
+            } else if (euid == UID_TANK) {
+                registerEnemy(e, euid, S2_EN_X[e], S2_EN_Y[e], 18, -1, 192);
+            } else {
+                // Battlecruiser has 3 armor -> 2 dmg/hit, 14 HP = 7 crisp hits to giant explosion.
+                registerEnemy(e, euid, S2_EN_X[e], S2_EN_Y[e], 14, -1, (e == 2) ? 192 : 64);
+            }
+        }
+    } else {
+        // Scene 3 [K]: Beta ON -> 8 Corsairs in west crescent unleash 8-tile Protoss base barrage.
+        T.applyBetaCorsair();
+        betaOn = 1;
+
+        corsairCount = S3_COR_CNT;
+        for (var i = 0; i < S3_COR_CNT; i++) {
+            var c = spawnUnit(UID_CORSAIR, P1, S3_COR_X[i], S3_COR_Y[i], 4);
+            corsairs[i] = c;
+            if (c != 0) {
+                dwwrite(c + 0xDC, dwread(c + 0xDC) | INVINCIBLE);
+                setFacingHold(c, 64);
+            }
+        }
+
+        enemyTotal = S3_EN_CNT;
+        for (var e = 0; e < S3_EN_CNT; e++) {
+            var euid = S3_EN_UID[e];
+            if (euid == UID_NEXUS) {
+                registerEnemy(e, euid, S3_EN_X[e], S3_EN_Y[e], 34, 34, 192);
+            } else if (euid == UID_PYLON) {
+                registerEnemy(e, euid, S3_EN_X[e], S3_EN_Y[e], 18, 18, 192);
+            } else {
+                registerEnemy(e, euid, S3_EN_X[e], S3_EN_Y[e], 15, 15, 192);
+            }
+        }
+    }
+
+    aimCamera();
+}
+
+function findEnemyForCorsair(cIdx) {
+    if (enemyTotal == 0) return 0;
+
+    if (scene == SCENE_RADIAL) {
+        // First shoot outward at each Corsair's assigned 2-unit compass sector.
+        var p0 = cIdx * 2;
+        var p1 = p0 + 1;
+        if (p0 < enemyTotal && enemyDead[p0] == 0 && T.isAlive(enemies[p0]) != 0) return enemies[p0];
+        if (p1 < enemyTotal && enemyDead[p1] == 0 && T.isAlive(enemies[p1]) != 0) return enemies[p1];
+    } else if (scene == SCENE_FINALE) {
+        var pref = S3_INIT_TGT[cIdx];
+        if (pref < enemyTotal && enemyDead[pref] == 0 && T.isAlive(enemies[pref]) != 0) return enemies[pref];
+    }
+
+    var start = cIdx % enemyTotal;
+    for (var step = 0; step < enemyTotal; step++) {
+        var idx = (start + step) % enemyTotal;
+        if (enemyDead[idx] == 0 && T.isAlive(enemies[idx]) != 0) {
+            return enemies[idx];
+        }
+    }
+    return 0;
+}
+
+function stepCombatAI() {
+    // Hold mobile enemies in formation and suppress enemy counter-projectiles for visual clarity.
+    for (var e = 0; e < enemyTotal; e++) {
+        var eu = enemies[e];
+        if (enemyDead[e] != 0 || T.isAlive(eu) == 0) continue;
+        bwrite(eu + 0x55, 25);
+        bwrite(eu + 0x56, 25);
+        if (enemyIsBld[e] == 0 && bread(eu + 0x4D) != ORD_HOLD) {
+            bwrite(eu + 0x4D, ORD_HOLD);
+        }
+    }
+
+    // Scene 1 [H] Stock Baseline: keep Corsairs cleanly in Hold Position (stock has no ground weapon,
+    // so they cannot fire at ground targets and stay cleanly parked 7-8 tiles west with zero rush).
+    if (scene == SCENE_HOOK && betaOn == 0) {
+        for (var i = 0; i < corsairCount; i++) {
+            var cu = corsairs[i];
+            if (T.isAlive(cu) != 0 && bread(cu + 0x4D) != ORD_HOLD) {
+                setFacingHold(cu, 64);
+            }
+        }
+        return;
+    }
+
+    // Beta Active: assign clean targets inside 256px max range so Corsairs hold formation & fire!
+    for (var c = 0; c < corsairCount; c++) {
+        var cu = corsairs[c];
+        if (T.isAlive(cu) == 0) continue;
+
+        var curOrd = bread(cu + 0x4D);
+        var curTgt = dwread(cu + 0x5C);
+        if (curOrd != ORD_ATTACK || T.isAlive(curTgt) == 0) {
+            var nt = findEnemyForCorsair(c);
+            if (nt != 0) issueAttack(cu, nt);
+        }
+    }
+}
+
+function sampleTelemetry() {
+    var ca = 0;
+    for (var i = 0; i < corsairCount; i++) {
+        var cu = corsairs[i];
+        if (T.isAlive(cu) != 0) {
+            ca += 1;
+            var cx = wread(cu + 0x28);
+            if (cx > maxCorsairX) maxCorsairX = cx;
+        }
+    }
+    corsairsAlive = ca;
+
+    var ea = 0;
+    for (var e = 0; e < enemyTotal; e++) {
+        if (enemyDead[e] != 0) continue;
+        var eu = enemies[e];
+        if (T.isAlive(eu) == 0) {
+            var lost = enemyPrevH[e];
+            enemyPrevH[e] = 0;
+            enemyDead[e]  = 1;
+            totalKills += 1;
+            if (enemyIsAir[e] != 0) {
+                airKills += 1;
+            } else {
+                gndKills += 1;
+                if (enemyIsBld[e] != 0) bldKills += 1;
+                if (betaOn == 0) stockGndDmg += lost;
+                else betaGndDmg += lost;
+            }
+            continue;
+        }
+        ea += 1;
+        var curH = (dwread(eu + 0x08) + dwread(eu + 0x60)) / 256;
+        if (curH < enemyPrevH[e]) {
+            var diff = enemyPrevH[e] - curH;
+            enemyPrevH[e] = curH;
+            if (enemyIsAir[e] == 0) {
+                if (betaOn == 0) stockGndDmg += diff;
+                else betaGndDmg += diff;
+            }
+        }
+    }
+    enemiesAlive = ea;
+}
+
+function initStage() {
+    T.init();
+    T.restoreStock();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible Supply Depots prevent victory/defeat across all scene clears.
+    var a1 = spawnUnit(UID_DEPOT, P1, 160, 160, 8);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | INVINCIBLE);
+    var a2 = spawnUnit(UID_DEPOT, P2, 288, 160, 8);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | INVINCIBLE);
+
+    // Off-stage Map Revealers grant full battlefield visibility with zero building collision.
+    spawnUnit(UID_REVEALER, P1, 640,  960,  16);
+    spawnUnit(UID_REVEALER, P1, 1408, 960,  16);
+    spawnUnit(UID_REVEALER, P1, 1024, 672,  16);
+    spawnUnit(UID_REVEALER, P1, 1024, 1280, 16);
+
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+    pollWingLaserSprites();
+    readInput();
+
+    if (tick == 2) {
+        beginScene(SCENE_HOOK);
+        ready = 1;
+    }
+    if (scene == 0) return;
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        beginScene(r);
+        return;
+    }
+
+    if (pendingScene != 0) {
+        buildPendingScene();
+        sampleTelemetry();
+        return;
+    }
+
+    sceneAge += 1;
+
+    // Scene 1 [H]: unlock Beta 4K Twin Wing Lasers & Ground Attack right after 1.5s Stock window.
+    if (scene == SCENE_HOOK && betaOn == 0 && sceneAge == STOCK_HOLD_TICKS) {
+        T.applyBetaCorsair();
+        betaOn = 1;
+        for (var i = 0; i < corsairCount; i++) {
+            var tgt = findEnemyForCorsair(i);
+            if (tgt != 0) issueAttack(corsairs[i], tgt);
+        }
+    }
+
+    stepCombatAI();
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                200);
+    SetDeaths(P8, SetTo, scene,               201);
+    SetDeaths(P8, SetTo, ready,               202);
+    SetDeaths(P8, SetTo, betaOn,              203);
+    SetDeaths(P8, SetTo, T.isBetaApplied(),   204);
+    SetDeaths(P8, SetTo, T.isStockRestored(), 205);
+    SetDeaths(P8, SetTo, corsairsAlive,       206);
+    SetDeaths(P8, SetTo, enemiesAlive,        207);
+    SetDeaths(P8, SetTo, stockGndDmg,         208);
+    SetDeaths(P8, SetTo, betaGndDmg,          209);
+    SetDeaths(P8, SetTo, gndKills,            210);
+    SetDeaths(P8, SetTo, airKills,            211);
+    SetDeaths(P8, SetTo, bldKills,            212);
+    SetDeaths(P8, SetTo, totalKills,          213);
+    SetDeaths(P8, SetTo, spr507Now,           214);
+    SetDeaths(P8, SetTo, spr507Peak,          215);
+    SetDeaths(P8, SetTo, spr507Ticks,         216);
+    SetDeaths(P8, SetTo, stockSpr507Peak,     217);
+    SetDeaths(P8, SetTo, maxCorsairX,         218);
+    SetDeaths(P8, SetTo, spr507Sum,           219);
+    SetDeaths(P8, SetTo, sceneSwitches,       221);
+    SetDeaths(P8, SetTo, sceneAge,            222);
+    SetDeaths(P8, SetTo, errors,              223);
+}
+
+function drawHud() {
+    observe();
+    if (scene == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == SCENE_HOOK) {
+        if (betaOn == 0) {
+            hud.printfAt(9, "\x03Beta Corsair: \x07Stock (Air Only, 0 Ground Shots) \x04| Armor Destroyed: {}/6", gndKills);
+        } else {
+            hud.printfAt(9, "\x03Beta Corsair: \x07Restored Twin Wing Lasers (8-Tile) \x04| Armor Destroyed: {}/6", gndKills);
+        }
+        hud.printAt(10, "\x07[H] Stock vs Beta   \x04[J] 360 Radial Salvo   \x04[K] Base Siege Finale");
+    } else if (scene == SCENE_RADIAL) {
+        hud.printfAt(9, "\x03Beta Corsair: \x07360 Radial Wing Lasers (Ground + Air) \x04| Destroyed: {}/12", totalKills);
+        hud.printAt(10, "\x04[H] Stock vs Beta   \x07[J] 360 Radial Salvo   \x04[K] Base Siege Finale");
+    } else {
+        hud.printfAt(9, "\x03Beta Corsair: \x078-Tile Crescent Base Broadside \x04| Structures Destroyed: {}/8", bldKills);
+        hud.printAt(10, "\x04[H] Stock vs Beta   \x04[J] 360 Radial Salvo   \x07[K] Base Siege Finale");
+    }
+
+    setcurpl(cp);
+}

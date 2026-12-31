@@ -1,0 +1,79 @@
+// Illusions that cast Hallucination from their own command card.
+// Every illusion the game makes gets the same shared command card, number 244. One button added to
+// that card is therefore inherited by every later generation, and nothing has to run per frame.
+//
+//   A  shared card 244 gets a sixth button: the regular Hallucination button
+//   B  its "show me" test is "always", because the regular test hides it from illusions
+//   C  openCheck(1): the order stops naming a technology, so the game checks the order's own
+//      requirement list instead of the technology test that refuses every illusion
+//   D  that requirement list is the one the game already ships for order 0: it allows illusions
+//   E  the spell costs no energy, because an illusion always has zero
+//
+// n selected illusions make two each, so n becomes 3n. Aim at a unit outside the selection: a caster
+// that is told to copy itself is skipped.
+//
+// Call enable() once, from the third frame on. Side effects: card 244 is also shown for mixed
+// groups, and Hallucination becomes free for High Templar too.
+
+const CARD_TABLE = 0x5187E8;      // command card per number: button count, buttons, link
+const CARD       = 244;           // illusions and mixed groups
+const CARD_ROW   = CARD_TABLE + CARD * 12;
+const CARD_STOCK = 0x515D68;      // its five regular buttons
+const CARD_SPACE = 0x5166F8;      // room for 9 buttons, belongs to an unused hero
+const CARD_SHOWN = 0x68C14C;      // card on screen, 0xFFFF draws it again
+
+const SHOW_ALWAYS = 0x4282D0;     // regular button test: always
+const CAST_SPELL  = 0x423F70;     // regular button action: pick a target for a spell
+const TECH_HALLU  = 20;
+const TECH_NONE   = 44;
+const ORDER_HALLU = 148;
+const BUTTON_POS  = 7;
+const BUTTON_ICON = 277;
+const TEXT_ON     = 401;
+const TEXT_OFF    = 406;
+
+const ORDER_TECH  = 0x664E00 + ORDER_HALLU;       // technology the order asks for
+const ORDER_NEEDS = 0x665580 + ORDER_HALLU * 2;   // where its requirement list starts
+const TECH_ENERGY = 0x656380 + TECH_HALLU * 2;    // energy cost
+const LIST_ILLUSION_OK = 2;
+
+const ST_ILLUSION = 0x40000000;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isIllusion(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & ST_ILLUSION) == 0) return 0;
+    return 1;
+}
+
+function getCard(u) { return wread(u + 0x94); }
+
+// C. 1: illusions may cast. 0: the regular technology test, which refuses them.
+function openCheck(on) {
+    if (on != 0) bwrite(ORDER_TECH, TECH_NONE);
+    else bwrite(ORDER_TECH, TECH_HALLU);
+}
+
+// A, B, D, E.
+function enable() {
+    for (var i = 0; i < 25; i++) dwwrite(CARD_SPACE + i * 4, dwread(CARD_STOCK + i * 4));
+    const b = CARD_SPACE + 100;
+    dwwrite(b,        BUTTON_POS + BUTTON_ICON * 65536);
+    dwwrite(b + 0x04, SHOW_ALWAYS);
+    dwwrite(b + 0x08, CAST_SPELL);
+    dwwrite(b + 0x0C, TECH_HALLU * 65536);
+    dwwrite(b + 0x10, TEXT_ON + TEXT_OFF * 65536);
+    dwwrite(CARD_ROW + 4, CARD_SPACE);
+    dwwrite(CARD_ROW, 6);
+
+    wwrite(ORDER_NEEDS, LIST_ILLUSION_OK);
+    wwrite(TECH_ENERGY, 0);
+    SetMemoryX(CARD_SHOWN, SetTo, 0xFFFF, 0xFFFF);
+}

@@ -1,0 +1,636 @@
+// Ice snowfield + purple Zerg creep stage for Tri-Race 0px Resource Depot Hug.
+//   - Three side-by-side 4x3 purple-creep mineral bays over crisp white snow:
+//       * Left   (tx 24..27, ty 28..30): Airborne Terran CC + 4 minerals (0px top/bot) + 6 SCVs
+//       * Center (tx 30..33, ty 28..30): Protoss Probe builder + 4 minerals (0px top/bot) + 6 Probes
+//       * Right  (tx 36..39, ty 28..30): Zerg Drone builder + 4 minerals (0px top/bot) + 7 Drones
+//   - [H] Toggle Terran CC 1-bit | [J] Toggle Protoss Nexus 1-bit | [K] Toggle Zerg Hatchery 1-bit | [L] Reset
+//   - 100% genuine player landing/warping/morphing and stock worker harvesting (zero fake resource triggers).
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+// Camera centered at (1024, 1008):
+//   screen_x = world_x - 704   (visible tx 22..41)
+//   screen_y = world_y - 816   (safe blind-crop video_y 42..380 -> screen_y 28..253 -> world_y 844..1069)
+const CAM_X = 1024;
+const CAM_Y = 1008;
+
+// Unit IDs
+const UID_SCV       = 7;
+const UID_LARVA     = 35;
+const UID_EGG       = 36;
+const UID_DRONE     = 41;
+const UID_OVERLORD  = 42;
+const UID_PROBE     = 64;
+const UID_REVEALER  = 101;
+const UID_CC        = 106;
+const UID_DEPOT     = 109;
+const UID_HATCHERY  = 131;
+const UID_CREEP_COL = 143;
+const UID_NEXUS     = 154;
+const UID_PYLON     = 156;
+const UID_MINERAL1  = 176;
+const UID_MINERAL2  = 177;
+const UID_MINERAL3  = 178;
+
+// Worker harvest orders
+const ORD_MOVE_TO_MINERALS = 85;
+const ORD_WAIT_MINERALS    = 86;
+const ORD_MINING_MINERALS  = 87;
+const ORD_RETURN_MINERALS  = 90;
+
+// Logical engine addresses
+const STATUS_INVINCIBLE = 0x04000000;
+const PLAYER_TYPE       = 0x57EEE8;
+const P1_MINERALS       = 0x57F0F0;
+const ALLIES            = 0x58D634;
+const KEYS              = 0x596A18;
+const P1_UNIT_HEAD      = 0x6283F8;
+const P2_UNIT_HEAD      = 0x6283FC;
+const NEXT_UNIT         = 0x628438;
+
+const VK_H = 0x48;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+
+// Building centers & airborne CC hover position (y = ground_y - 42 for crisp vertical drop)
+const CC_X     = 832;
+const CC_AIR_Y = 902;
+
+// 12 Mineral target coordinates matching CHK UNIT pre-placement (0..3 CC, 4..7 Nexus, 8..11 Hatchery)
+const MIN_X = [800, 864,  800,  864, 992, 1056,  992, 1056, 1184, 1248, 1184, 1248];
+const MIN_Y = [880, 880, 1008, 1008, 880,  880, 1008, 1008,  880,  880, 1008, 1008];
+
+// 6 SCVs parked strictly outside CC pad (tx 24..27 -> x 768..896)
+const SCV_X       = [748, 748, 748, 914, 914, 914];
+const SCV_Y       = [892, 944, 996, 892, 944, 996];
+const SCV_MIN_IDX = [  0,   0,   2,   1,   3,   3];
+
+// 6 Probes parked strictly outside Nexus pad (tx 30..33 -> x 960..1088)
+// Probe 0 at (942, 944 -> screen 238, 128) is the solo builder Probe right beside Nexus left edge!
+const PROBE_X       = [942, 942, 942, 1106, 1106, 1106];
+const PROBE_Y       = [944, 892, 996,  892,  944,  996];
+const PROBE_MIN_IDX = [  4,   4,   6,    5,    7,    7];
+
+// 7 Drones parked strictly outside Hatchery pad (tx 36..39 -> x 1152..1280)
+// Drone 0 at (1134, 944 -> screen 430, 128) morphs into the Hatchery, leaving 6 Drones (1..6) to mine!
+const DRONE_X       = [1134, 1134, 1134, 1298, 1298, 1298, 1298];
+const DRONE_Y       = [ 944,  892,  996,  892,  930,  966, 1002];
+const DRONE_MIN_IDX = [   8,    8,   10,    9,    9,   11,   11];
+
+const VKS     = [VK_H, VK_J, VK_K, VK_L];
+const INPUT   = Db(8);
+const keyDown = EUDArray(4); // 0:H, 1:J, 2:K, 3:L
+const hud     = StringBuffer(1024);
+
+// Pre-placed mineral references (12 neutral patches)
+const mineralUnits = EUDArray(12);
+
+// Dynamic round unit handles
+var uCC    = 0;
+var uNexus = 0;
+var uHatch = 0;
+
+const scvUnits   = EUDArray(6);
+const probeUnits = EUDArray(6);
+const droneUnits = EUDArray(7);
+
+const scvPrevOrd   = EUDArray(6);
+const probePrevOrd = EUDArray(6);
+const dronePrevOrd = EUDArray(7);
+
+// Stage state & P8 Deaths telemetry (200..227)
+var tick, ready, roundNum, request, pendingReset, lastFocus;
+var ccCreepBit, nexusCreepBit, hatchCreepBit;
+var ccAirborne, ccGrounded, ccLandX, ccLandY;
+var nexusStarted, nexusCompleted, nexusX, nexusY;
+var hatchStarted, hatchCompleted, hatchX, hatchY;
+var scvDispatched, probeDispatched, droneDispatched;
+var scvDeposits, probeDeposits, droneDeposits, totalDeposits;
+var prevMineralsP1, totalMinHarvested, mineralsP1;
+var activeMiners, d0Order, errors;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors |= 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors |= 2;
+        return 0;
+    }
+    return u;
+}
+
+function spawnAirCC(x, y) {
+    // Spawn airborne over clean off-screen snow, then MoveUnit onto hover coordinates above the mineral bay
+    boxLoc(LOC_SRC, 288, 448, 32);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors |= 4;
+        return 0;
+    }
+    CreateUnitWithProperties(1, UID_CC, LOC_SRC, P1, UnitProperty(intransit=True));
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != UID_CC) {
+        errors |= 8;
+        return 0;
+    }
+    boxLoc(LOC_DST, x, y, 16);
+    MoveUnit(1, UID_CC, P1, LOC_SRC, LOC_DST);
+    return u;
+}
+
+// Synchronized [H]/[J]/[K]/[L] key bridge via unused P7/P8/P9 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7 && p != 8) {
+            links |= (bread(ALLIES + p) & 3) << (p * 2);
+        }
+    }
+    links |= (n & 1) << 12;
+    links |= ((n >> 1) & 1) << 14;
+    links |= ((n >> 2) & 1) << 16;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 4; k++) {
+            if (bread(KEYS + VKS[k]) != 0) {
+                if (!keyDown[k]) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1)
+          + ((bread(ALLIES + 7) & 1) * 2)
+          + ((bread(ALLIES + 8) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        bwrite(ALLIES + 8, 0);
+        request = n;
+    }
+}
+
+function issueHarvest(u, targetUnit) {
+    if (!T.isAlive(u) || !T.isAlive(targetUnit)) return;
+    dwwrite(u + 0x58, dwread(targetUnit + 0x28));
+    dwwrite(u + 0x5C, targetUnit);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_MOVE_TO_MINERALS);
+}
+
+// Bind 12 pre-placed neutral Mineral Patches and lock P2 Creep Colonies invincible.
+function bindPreplacedWorld() {
+    for (var i = 0; i < 12; i++) mineralUnits[i] = 0;
+
+    var u2 = dwread(P2_UNIT_HEAD);
+    var g2 = 0;
+    while (u2 != 0 && g2 < 64) {
+        g2 += 1;
+        if (T.isAlive(u2) && wread(u2 + 0x64) == UID_CREEP_COL) {
+            dwwrite(u2 + 0xDC, dwread(u2 + 0xDC) | STATUS_INVINCIBLE);
+        }
+        u2 = dwread(u2 + 0x6C);
+    }
+
+    var u12 = dwread(P1_UNIT_HEAD + 11 * 4);
+    var g12 = 0;
+    while (u12 != 0 && g12 < 64) {
+        g12 += 1;
+        if (T.isAlive(u12)) {
+            var uid = wread(u12 + 0x64);
+            if (uid == UID_MINERAL1 || uid == UID_MINERAL2 || uid == UID_MINERAL3) {
+                var mx = wread(u12 + 0x28);
+                var my = wread(u12 + 0x2A);
+                wwrite(u12 + 0xD0, 5000);
+                for (var mi = 0; mi < 12; mi++) {
+                    if (mx == MIN_X[mi] && my == MIN_Y[mi]) {
+                        mineralUnits[mi] = u12;
+                    }
+                }
+            }
+        }
+        u12 = dwread(u12 + 0x6C);
+    }
+
+    for (var ck = 0; ck < 12; ck++) {
+        if (mineralUnits[ck] == 0) errors |= 32;
+    }
+}
+
+function clearDynamicArena() {
+    RemoveUnit(UID_CC,       P1);
+    RemoveUnit(UID_NEXUS,    P1);
+    RemoveUnit(UID_HATCHERY, P1);
+    RemoveUnit(UID_SCV,      P1);
+    RemoveUnit(UID_PROBE,    P1);
+    RemoveUnit(UID_DRONE,    P1);
+    RemoveUnit(UID_LARVA,    P1);
+    RemoveUnit(UID_EGG,      P1);
+
+    uCC    = 0;
+    uNexus = 0;
+    uHatch = 0;
+    for (var i = 0; i < 6; i++) {
+        scvUnits[i]     = 0;
+        probeUnits[i]   = 0;
+        scvPrevOrd[i]   = 0;
+        probePrevOrd[i] = 0;
+    }
+    for (var j = 0; j < 7; j++) {
+        droneUnits[j]   = 0;
+        dronePrevOrd[j] = 0;
+    }
+}
+
+function resetMetrics() {
+    lastFocus         = 0;
+    ccAirborne        = 0;
+    ccGrounded        = 0;
+    ccLandX           = 0;
+    ccLandY           = 0;
+    nexusStarted      = 0;
+    nexusCompleted    = 0;
+    nexusX            = 0;
+    nexusY            = 0;
+    hatchStarted      = 0;
+    hatchCompleted    = 0;
+    hatchX            = 0;
+    hatchY            = 0;
+    scvDispatched     = 0;
+    probeDispatched   = 0;
+    droneDispatched   = 0;
+    scvDeposits       = 0;
+    probeDeposits     = 0;
+    droneDeposits     = 0;
+    totalDeposits     = 0;
+    totalMinHarvested = 0;
+    activeMiners      = 0;
+    d0Order           = 0;
+}
+
+function setupRound() {
+    T.restoreAllStock();
+    clearDynamicArena();
+    resetMetrics();
+    roundNum += 1;
+
+    // Starting bank = 800 minerals (400 Nexus + 300 Hatchery with 100 cushion)
+    SetResources(P1, SetTo, 800, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+    prevMineralsP1 = 800;
+
+    // 1) Left Terran airborne Command Center + 6 SCVs
+    uCC = spawnAirCC(CC_X, CC_AIR_Y);
+    for (var s = 0; s < 6; s++) {
+        scvUnits[s] = spawnUnit(UID_SCV, P1, SCV_X[s], SCV_Y[s]);
+    }
+
+    // 2) Center Protoss 6 Probes (Probe 0 is the builder Probe)
+    for (var p = 0; p < 6; p++) {
+        probeUnits[p] = spawnUnit(UID_PROBE, P1, PROBE_X[p], PROBE_Y[p]);
+    }
+
+    // 3) Right Zerg 7 Drones (Drone 0 morphs into Hatchery, leaving 6 Drones to mine!)
+    for (var d = 0; d < 7; d++) {
+        droneUnits[d] = spawnUnit(UID_DRONE, P1, DRONE_X[d], DRONE_Y[d]);
+    }
+
+    ready = 1;
+    aimCamera();
+}
+
+function beginReset() {
+    ready = 0;
+    T.restoreAllStock();
+    clearDynamicArena();
+    pendingReset = 3;
+    aimCamera();
+}
+
+function dispatchSCVs() {
+    scvDispatched = 1;
+    for (var s = 0; s < 6; s++) {
+        var mi = SCV_MIN_IDX[s];
+        issueHarvest(scvUnits[s], mineralUnits[mi]);
+    }
+}
+
+function dispatchProbes() {
+    probeDispatched = 1;
+    for (var p = 0; p < 6; p++) {
+        var mi = PROBE_MIN_IDX[p];
+        issueHarvest(probeUnits[p], mineralUnits[mi]);
+    }
+}
+
+function dispatchDrones() {
+    droneDispatched = 1;
+    for (var d = 0; d < 7; d++) {
+        var du = droneUnits[d];
+        if (!T.isAlive(du) || wread(du + 0x64) != UID_DRONE) continue;
+        var mi = DRONE_MIN_IDX[d];
+        issueHarvest(du, mineralUnits[mi]);
+    }
+}
+
+function isMiningOrder(ord) {
+    if (ord == ORD_MOVE_TO_MINERALS || ord == ORD_WAIT_MINERALS || ord == ORD_MINING_MINERALS || ord == ORD_RETURN_MINERALS) return 1;
+    return 0;
+}
+
+function refreshMetrics() {
+    ccCreepBit    = T.hasCCCreep();
+    nexusCreepBit = T.hasNexusCreep();
+    hatchCreepBit = T.hasHatcheryCreep();
+
+    // Keep all 12 mineral patches topped up so they never deplete
+    for (var m = 0; m < 12; m++) {
+        var mu = mineralUnits[m];
+        if (T.isAlive(mu) && wread(mu + 0xD0) < 2000) wwrite(mu + 0xD0, 5000);
+    }
+
+    // Track genuine positive mineral deltas (ignores -400 Nexus / -300 Hatchery spend)
+    mineralsP1 = dwread(P1_MINERALS);
+    if (ready != 0 && mineralsP1 > prevMineralsP1) {
+        totalMinHarvested += (mineralsP1 - prevMineralsP1);
+    }
+    prevMineralsP1 = mineralsP1;
+
+    // 1) Track Terran Command Center landing
+    ccAirborne = T.isAirborne(uCC);
+    ccGrounded = T.isGrounded(uCC);
+    if (ccGrounded != 0) {
+        ccLandX = wread(uCC + 0x28);
+        ccLandY = wread(uCC + 0x2A);
+        if (scvDispatched == 0) {
+            dispatchSCVs();
+        }
+    }
+
+    // 2) Scan P1 unit list to bind newly warped Nexus (154) and morphed Hatchery (131)
+    var pu = dwread(P1_UNIT_HEAD);
+    var guard = 0;
+    while (pu != 0 && guard < 96) {
+        guard += 1;
+        if (T.isAlive(pu)) {
+            var uid = wread(pu + 0x64);
+            if (uid == UID_NEXUS) {
+                uNexus = pu;
+                nexusStarted = 1;
+                nexusX = wread(pu + 0x28);
+                nexusY = wread(pu + 0x2A);
+                if (T.isCompleted(pu) != 0) {
+                    nexusCompleted = 1;
+                }
+            } else if (uid == UID_HATCHERY) {
+                uHatch = pu;
+                hatchStarted = 1;
+                hatchX = wread(pu + 0x28);
+                hatchY = wread(pu + 0x2A);
+                if (T.isCompleted(pu) != 0) {
+                    hatchCompleted = 1;
+                }
+            }
+        }
+        pu = dwread(pu + 0x6C);
+    }
+
+    if (nexusCompleted != 0 && probeDispatched == 0) {
+        dispatchProbes();
+    }
+    if (hatchCompleted != 0 && droneDispatched == 0) {
+        dispatchDrones();
+    }
+
+    // 3) Count per-race deposits & active miners
+    var nActive = 0;
+
+    for (var s = 0; s < 6; s++) {
+        var su = scvUnits[s];
+        if (!T.isAlive(su)) continue;
+        var ord = bread(su + 0x4D);
+        if (isMiningOrder(ord)) nActive += 1;
+        if (scvPrevOrd[s] == ORD_RETURN_MINERALS && ord != ORD_RETURN_MINERALS) {
+            if (ord == ORD_MOVE_TO_MINERALS || ord == ORD_WAIT_MINERALS || ord == ORD_MINING_MINERALS) {
+                scvDeposits += 1;
+            }
+        }
+        scvPrevOrd[s] = ord;
+    }
+
+    for (var p = 0; p < 6; p++) {
+        var pru = probeUnits[p];
+        if (!T.isAlive(pru)) continue;
+        var pord = bread(pru + 0x4D);
+        if (isMiningOrder(pord)) nActive += 1;
+        if (probePrevOrd[p] == ORD_RETURN_MINERALS && pord != ORD_RETURN_MINERALS) {
+            if (pord == ORD_MOVE_TO_MINERALS || pord == ORD_WAIT_MINERALS || pord == ORD_MINING_MINERALS) {
+                probeDeposits += 1;
+            }
+        }
+        probePrevOrd[p] = pord;
+    }
+
+    for (var d = 0; d < 7; d++) {
+        var du = droneUnits[d];
+        if (!T.isAlive(du) || wread(du + 0x64) != UID_DRONE) continue;
+        var dord = bread(du + 0x4D);
+        if (isMiningOrder(dord)) nActive += 1;
+        if (dronePrevOrd[d] == ORD_RETURN_MINERALS && dord != ORD_RETURN_MINERALS) {
+            if (dord == ORD_MOVE_TO_MINERALS || dord == ORD_WAIT_MINERALS || dord == ORD_MINING_MINERALS) {
+                droneDeposits += 1;
+            }
+        }
+        dronePrevOrd[d] = dord;
+    }
+
+    totalDeposits = scvDeposits + probeDeposits + droneDeposits;
+    activeMiners  = nActive;
+
+    var d0 = droneUnits[0];
+    if (T.isAlive(d0)) d0Order = bread(d0 + 0x4D);
+    else               d0Order = 0;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            // [H] Toggle Terran CC RequiresCreep bit LIVE
+            if (T.hasCCCreep() == 0) T.setCCCreep(1);
+            else                     T.setCCCreep(0);
+            lastFocus = 1;
+        } else if (r == 2) {
+            // [J] Toggle Protoss Nexus RequiresCreep bit LIVE
+            if (T.hasNexusCreep() == 0) T.setNexusCreep(1);
+            else                        T.setNexusCreep(0);
+            lastFocus = 2;
+        } else if (r == 3) {
+            // [K] Toggle Zerg Hatchery RequiresCreep bit LIVE
+            if (T.hasHatcheryCreep() == 0) T.setHatcheryCreep(1);
+            else                           T.setHatcheryCreep(0);
+            lastFocus = 3;
+        } else if (r == 4) {
+            // [L] Full Stock Reset
+            beginReset();
+            refreshMetrics();
+            return;
+        }
+    }
+
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) setupRound();
+        refreshMetrics();
+        return;
+    }
+
+    refreshMetrics();
+}
+
+function initStage() {
+    T.saveStockFlags();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    // Switch P2..P6 to Human (2) so Computer AI never interferes with P2 Creep Colonies
+    for (var pt = 1; pt < 6; pt++) {
+        bwrite(PLAYER_TYPE + pt * 36, 2);
+    }
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+    bwrite(ALLIES + 8, 0);
+
+    // Full daylight vision strictly outside arena building/mineral footprints
+    boxLoc(LOC_SRC,  768,  704, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC, 1024,  704, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC, 1280,  704, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC,  768, 1152, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC, 1024, 1152, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    boxLoc(LOC_SRC, 1280, 1152, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+
+    // Off-screen invincible non-depot supply & defeat-prevention anchors (zero off-screen depots!)
+    var aDep = spawnUnit(UID_DEPOT,    P1, 160, 160);
+    if (aDep != 0) dwwrite(aDep + 0xDC, dwread(aDep + 0xDC) | STATUS_INVINCIBLE);
+    var aPyl = spawnUnit(UID_PYLON,    P1, 256, 160);
+    if (aPyl != 0) dwwrite(aPyl + 0xDC, dwread(aPyl + 0xDC) | STATUS_INVINCIBLE);
+    var aOvl = spawnUnit(UID_OVERLORD, P1, 352, 160);
+    if (aOvl != 0) dwwrite(aOvl + 0xDC, dwread(aOvl + 0xDC) | STATUS_INVINCIBLE);
+    var aP2  = spawnUnit(UID_PYLON,    P2, 448, 160);
+    if (aP2 != 0) dwwrite(aP2 + 0xDC, dwread(aP2 + 0xDC) | STATUS_INVINCIBLE);
+
+    bindPreplacedWorld();
+    setupRound();
+    refreshMetrics();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, ready,             201);
+    SetDeaths(P8, SetTo, roundNum,          202);
+    SetDeaths(P8, SetTo, ccCreepBit,        203);
+    SetDeaths(P8, SetTo, nexusCreepBit,     204);
+    SetDeaths(P8, SetTo, hatchCreepBit,     205);
+    SetDeaths(P8, SetTo, ccAirborne,        206);
+    SetDeaths(P8, SetTo, ccGrounded,        207);
+    SetDeaths(P8, SetTo, ccLandX,           208);
+    SetDeaths(P8, SetTo, ccLandY,           209);
+    SetDeaths(P8, SetTo, nexusStarted,      210);
+    SetDeaths(P8, SetTo, nexusCompleted,    211);
+    SetDeaths(P8, SetTo, nexusX,            212);
+    SetDeaths(P8, SetTo, nexusY,            213);
+    SetDeaths(P8, SetTo, hatchStarted,      214);
+    SetDeaths(P8, SetTo, hatchCompleted,    215);
+    SetDeaths(P8, SetTo, hatchX,            216);
+    SetDeaths(P8, SetTo, hatchY,            217);
+    SetDeaths(P8, SetTo, scvDeposits,       218);
+    SetDeaths(P8, SetTo, probeDeposits,     219);
+    SetDeaths(P8, SetTo, droneDeposits,     220);
+    SetDeaths(P8, SetTo, totalDeposits,     221);
+    SetDeaths(P8, SetTo, totalMinHarvested, 222);
+    SetDeaths(P8, SetTo, mineralsP1,        223);
+    SetDeaths(P8, SetTo, d0Order,           225);
+    SetDeaths(P8, SetTo, activeMiners,      226);
+    SetDeaths(P8, SetTo, errors,            227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    var nOn = ccCreepBit + nexusCreepBit + hatchCreepBit;
+    if (nOn == 0) {
+        hud.printfAt(9, "\x03Stock 3-Tile Block: \x04CC OFF  Nexus OFF  Hatch OFF | \x07+{}m Mined",
+            totalMinHarvested);
+    } else if (ccCreepBit != 0 && nexusCreepBit == 0 && hatchCreepBit == 0) {
+        hud.printfAt(9, "\x03Creep 1-Bit Active: \x07CC ON  \x04Nexus OFF  Hatch OFF | \x07+{}m Mined",
+            totalMinHarvested);
+    } else if (ccCreepBit != 0 && nexusCreepBit != 0 && hatchCreepBit == 0) {
+        hud.printfAt(9, "\x03Creep 1-Bit Active: \x07CC ON  Nexus ON  \x04Hatch OFF | \x07+{}m Mined",
+            totalMinHarvested);
+    } else if (nOn == 3) {
+        hud.printfAt(9, "\x03Tri-Race 0px Hug: \x07CC + Nexus + Hatchery ON \x04| \x07+{}m Mined ({} Trips)",
+            totalMinHarvested, totalDeposits);
+    } else {
+        hud.printfAt(9, "\x03Creep 1-Bit Active: \x07{}/3 Depots Unlocked \x04| \x07+{}m Mined",
+            nOn, totalMinHarvested);
+    }
+
+    if (ccGrounded != 0 && nexusCompleted != 0 && hatchCompleted != 0) {
+        hud.printAt(10, "\x07[H] Terran CC   [J] Protoss Nexus   [K] Zerg Hatchery   \x04[L] Reset");
+    } else if (lastFocus == 1) {
+        hud.printAt(10, "\x07[H] Terran CC   \x04[J] Protoss Nexus   [K] Zerg Hatchery   [L] Reset");
+    } else if (lastFocus == 2) {
+        hud.printAt(10, "\x04[H] Terran CC   \x07[J] Protoss Nexus   \x04[K] Zerg Hatchery   [L] Reset");
+    } else if (lastFocus == 3) {
+        hud.printAt(10, "\x04[H] Terran CC   [J] Protoss Nexus   \x07[K] Zerg Hatchery   \x04[L] Reset");
+    } else {
+        hud.printAt(10, "\x04[H] Terran CC   [J] Protoss Nexus   [K] Zerg Hatchery   [L] Reset");
+    }
+
+    setcurpl(cp);
+}

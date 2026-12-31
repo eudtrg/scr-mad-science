@@ -1,0 +1,70 @@
+// Portal Gun: the spot a bullet hits becomes a Recall exit for the army waiting at the map corner.
+//
+//   1) The bullet's explosion type is 17, so it leaves a Disruption Web where it lands.
+//   2) The web belongs to P12. One GiveUnits line hands it to P1, and the engine then gives it the
+//      human idle order of its type, which is set to Recall (137).
+//   3) An idle order carries no coordinates, so Recall aims at (0,0). Its energy cost is set to 0.
+//   4) Every P1 unit touching the 64-pixel box around (0,0) is moved next to the web.
+//   5) A moved unit takes the return-to-idle order of its type. For the Siege Tank that is Siege Mode.
+//      The web itself returns to Recall again, so the portal repeats until the web expires.
+
+const UID_TANK   = 5;
+const UID_SIEGED = 30;
+const UID_WEB    = 105;
+const WPN_PORTAL = 66;          // Phase Disruptor (Dragoon)
+const ORD_RECALL = 137;
+const ORD_SIEGE  = 98;
+
+const WPN_EXPLOSION = 0x6566F8; // 1 byte per weapon
+const HUMAN_IDLE    = 0x662268; // 1 byte per unit type
+const RETURN_IDLE   = 0x664898; // 1 byte per unit type
+const RECALL_COST   = 0x6563AA; // energy cost of Recall, 2 bytes
+const WEB_BOX       = 0x661B10; // left, up, right, down of the web, 2 bytes each
+
+var saved, sExp, sHuman, sReturn, sCost, sTank, sBoxA, sBoxB;
+
+function arm() {
+    if (saved == 0) {
+        sExp    = bread(WPN_EXPLOSION + WPN_PORTAL);
+        sHuman  = bread(HUMAN_IDLE + UID_WEB);
+        sReturn = bread(RETURN_IDLE + UID_WEB);
+        sCost   = wread(RECALL_COST);
+        sTank   = bread(RETURN_IDLE + UID_TANK);
+        sBoxA   = dwread(WEB_BOX);
+        sBoxB   = dwread(WEB_BOX + 4);
+        saved = 1;
+    }
+    bwrite(WPN_EXPLOSION + WPN_PORTAL, 17);
+    bwrite(HUMAN_IDLE + UID_WEB, ORD_RECALL);
+    bwrite(RETURN_IDLE + UID_WEB, ORD_RECALL);
+    wwrite(RECALL_COST, 0);
+    bwrite(RETURN_IDLE + UID_TANK, ORD_SIEGE);
+    dwwrite(WEB_BOX, 0);        // 1x1 pixel
+    dwwrite(WEB_BOX + 4, 0);
+}
+
+function restoreAll() {
+    if (saved == 0) return;
+    bwrite(WPN_EXPLOSION + WPN_PORTAL, sExp);
+    bwrite(HUMAN_IDLE + UID_WEB, sHuman);
+    bwrite(RETURN_IDLE + UID_WEB, sReturn);
+    wwrite(RECALL_COST, sCost);
+    bwrite(RETURN_IDLE + UID_TANK, sTank);
+    dwwrite(WEB_BOX, sBoxA);
+    dwwrite(WEB_BOX + 4, sBoxB);
+}
+
+function isStock() {
+    if (bread(WPN_EXPLOSION + WPN_PORTAL) != 1) return 0;
+    if (bread(HUMAN_IDLE + UID_WEB) != 23) return 0;
+    if (bread(RETURN_IDLE + UID_WEB) != 23) return 0;
+    if (wread(RECALL_COST) != 150) return 0;
+    if (bread(RETURN_IDLE + UID_TANK) != 2) return 0;
+    if (wread(WEB_BOX) != 60 || wread(WEB_BOX + 6) != 39) return 0;
+    return 1;
+}
+
+// The only trigger of the technique. Run it every frame.
+function claimPortals() {
+    GiveUnits(All, UID_WEB, P12, $L("Anywhere"), P1);
+}

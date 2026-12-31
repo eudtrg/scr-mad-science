@@ -1,0 +1,445 @@
+// Zero-Building Golden Desert Arena for Living Unit Self-Research:
+//   - Player 1 owns ZERO buildings on the entire map (verified every frame).
+//   - Three iconic tri-race units start with Psionic Storm (19), Tank Siege Mode (5),
+//     and Lurker Aspect (32) unresearched (skill/morph buttons locked grey):
+//       Left  : High Templar (67) -> self-researches Psionic Storm -> fries 3 Blue Marines!
+//       Center: Siege Tank (5)    -> self-researches Siege Mode    -> deploys & 1-shots 3 Blue Marines!
+//       Right : Hydralisk (38)    -> self-researches Lurker Aspect -> cocoons, hatches Lurker & burrows!
+//   - [L] Reset stage cleanly (re-locks techs, respawns units, re-enables patch).
+//   - [O] Toggle Self-Research patch OFF/ON (verifies full vanilla restoration).
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_AREA = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+
+const KEY_L = 0x4C;
+const KEY_O = 0x4F;
+
+// Camera center (1024, 1024) -> OX = 704, OY = 832 (sx = wx - 704, sy = wy - 832)
+// Safe stage y = [40..235] (wx [764..1284], wy [872..1067])
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Map Revealers strictly outside visible viewport (NOT buildings: traitFlags=4 Flyer only)
+const REV_X = [768, 1280, 768, 1280];
+const REV_Y = [736,  736, 1312, 1312];
+
+const hud = StringBuffer(1024);
+
+var tick     = 0;
+var ready    = 0;
+var errors   = 0;
+var keyLPrev = 0;
+var keyOPrev = 0;
+
+// Tracked actors
+var uTemplar = 0;
+var uTank    = 0;
+var uHydra   = 0;
+
+const squadA = EUDArray(3);
+const squadB = EUDArray(3);
+
+// High Templar WalkingToIdle recovery state
+var htPrevOrder  = 23;
+var htRecPending = 0;
+
+// Telemetry (exported to P8 Deaths 196..227)
+var htBodyRecovered  = 0; // 196 (target >= 2)
+var hydraTookDamage  = 0; // 197 (target == 0)
+var hydraMinHp       = 80; // 198 (target == 80)
+var lurkerBurrowed   = 0; // 199 (target == 1)
+var p1BuildingMax    = 0; // 203 (target == 0)
+var initTechAllZero  = 0; // 204 (target == 1)
+var htSawOrd75       = 0; // 205
+var htSawGaugeTech   = 0; // 206
+var tech19Done       = 0; // 207
+var htCastStorm      = 0; // 208
+var squadAKilled     = 0; // 209 (target == 3)
+var tankSawOrd75     = 0; // 210
+var tankSawGaugeTech = 0; // 211
+var tech5Done        = 0; // 212
+var tankSieged       = 0; // 213
+var squadBKilled     = 0; // 214 (target == 3)
+var hydraSawOrd75    = 0; // 215
+var hydraSawGauge    = 0; // 216
+var tech32Done       = 0; // 217
+var sawLurkerEgg     = 0; // 218 (target == 1)
+var lurkerHatched    = 0; // 219 (target == 1)
+var goindolCount     = 0; // 220 (target == 0)
+var restoreVerified  = 0; // 221
+var htOrderNow       = 0; // 222
+var tankUidNow       = 0; // 223
+var hydraUidNow      = 0; // 224
+var selUid           = 999; // 225
+var p1BuildingNow    = 0; // 226
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cx, cy) {
+    boxLoc(LOC_WORK, cx, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + T.OFF_UNIT_ID) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function pollKey(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2;
+        return 1;
+    }
+    return 0;
+}
+
+function resetStage() {
+    // Clear arena units only (keep offscreen Map Revealers & Overlord supply intact)
+    setloc(LOC_AREA, 672, 800, 1376, 1216);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P2);
+
+    // Ensure self-research patch is active and P1 tech state is clean
+    T.enableSelfResearch();
+    T.resetPlayerTechState(0);
+    SetResources(P1, SetTo, 1000, Ore);
+    SetResources(P1, SetTo, 1000, Gas);
+
+    // Reset recovery & telemetry
+    htPrevOrder      = T.ORD_NOTHING;
+    htRecPending     = 0;
+    p1BuildingMax    = 0;
+    initTechAllZero  = 0;
+    htSawOrd75       = 0;
+    htSawGaugeTech   = 0;
+    tech19Done       = 0;
+    htCastStorm      = 0;
+    squadAKilled     = 0;
+    tankSawOrd75     = 0;
+    tankSawGaugeTech = 0;
+    tech5Done        = 0;
+    tankSieged       = 0;
+    squadBKilled     = 0;
+    hydraSawOrd75    = 0;
+    hydraSawGauge    = 0;
+    tech32Done       = 0;
+    sawLurkerEgg     = 0;
+    lurkerHatched    = 0;
+    goindolCount     = 0;
+    restoreVerified  = 0;
+    htBodyRecovered  = 0;
+    hydraTookDamage  = 0;
+    hydraMinHp       = 80;
+    lurkerBurrowed   = 0;
+
+    if (T.isTechResearched(0, T.TECH_STORM) == 0 &&
+        T.isTechResearched(0, T.TECH_SIEGE) == 0 &&
+        T.isTechResearched(0, T.TECH_LURKER) == 0) {
+        initTechAllZero = 1;
+    }
+
+    // --- Beat 1 (Left): High Templar (67) + Upper-Left Enemy Marine Squad (3) ---
+    // High Templar at (sx = 120, sy = 220) -> (wx = 824, wy = 1052)
+    uTemplar = spawnUnit(T.UID_TEMPLAR, P1, 824, 1052);
+    if (uTemplar != 0) {
+        T.initLivingResearcher(uTemplar);
+        wwrite(uTemplar + T.OFF_ENERGY, 200 * 256); // Ready for Psionic Storm (75 energy)
+        bwrite(uTemplar + T.OFF_ORDER, T.ORD_NOTHING);
+    }
+
+    // Squad A (3 P2 Marines, non-overlapping dx=22 line at sx = 98, 120, 142; sy = 56)
+    // Dist to HT = 164px (> 148px Marine range, well inside 288px Storm range).
+    squadA[0] = spawnUnit(T.UID_MARINE, P2, 824, 888); // sx 120, sy 56
+    squadA[1] = spawnUnit(T.UID_MARINE, P2, 802, 888); // sx  98, sy 56
+    squadA[2] = spawnUnit(T.UID_MARINE, P2, 846, 888); // sx 142, sy 56
+    for (var a = 0; a < 3; a++) {
+        if (squadA[a] != 0) bwrite(squadA[a] + T.OFF_ORDER, T.ORD_NOTHING);
+    }
+    boxLoc(LOC_WORK, 824, 888, 48);
+    ModifyUnitHitPoints(All, T.UID_MARINE, P2, LOC_WORK, 60);
+
+    // --- Beat 2 (Center): Siege Tank (5) + Upper-Center-Right Enemy Marine Squad (3) ---
+    // Siege Tank at (sx = 300, sy = 220) -> (wx = 1004, wy = 1052)
+    uTank = spawnUnit(T.UID_TANK, P1, 1004, 1052);
+    if (uTank != 0) {
+        T.initLivingResearcher(uTank);
+        bwrite(uTank + T.OFF_ORDER, T.ORD_NOTHING);
+    }
+
+    // Squad B (3 P2 Marines, non-overlapping dx=22 line at sx = 378, 400, 422; sy = 52)
+    // Dist to Hydralisk (512, 220) = 190px (>> 160px; 0 damage guaranteed!).
+    // 35% HP (14 HP) + 22px spacing ensures 1 single Siege shell wipes all 3/3 cleanly.
+    squadB[0] = spawnUnit(T.UID_MARINE, P2, 1104, 884); // sx 400, sy 52
+    squadB[1] = spawnUnit(T.UID_MARINE, P2, 1082, 884); // sx 378, sy 52
+    squadB[2] = spawnUnit(T.UID_MARINE, P2, 1126, 884); // sx 422, sy 52
+    for (var b = 0; b < 3; b++) {
+        if (squadB[b] != 0) bwrite(squadB[b] + T.OFF_ORDER, T.ORD_NOTHING);
+    }
+    boxLoc(LOC_WORK, 1104, 884, 48);
+    ModifyUnitHitPoints(All, T.UID_MARINE, P2, LOC_WORK, 35);
+
+    // --- Beat 3 (Right): Hydralisk (38) at full 80/80 HP -> Lurker Aspect -> Lurker + Burrow ---
+    // Hydralisk at (sx = 512, sy = 220) -> (wx = 1216, wy = 1052)
+    uHydra = spawnUnit(T.UID_HYDRALISK, P1, 1216, 1052);
+    if (uHydra != 0) {
+        T.initLivingResearcher(uHydra);
+        bwrite(uHydra + T.OFF_ORDER, T.ORD_NOTHING);
+    }
+
+    aimCamera(CAM_X, CAM_Y);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // Off-screen Map Revealers + 1 off-screen Overlord for Zerg supply (0 buildings on entire map!)
+    for (var r = 0; r < 4; r++) {
+        boxLoc(LOC_WORK, REV_X[r], REV_Y[r], 16);
+        CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+        CreateUnit(1, T.UID_REVEALER, LOC_WORK, P2);
+    }
+    spawnUnit(T.UID_OVERLORD, P1, 160, 160);
+
+    resetStage();
+    ready = 1;
+}
+
+function maintainArenaDiscipline() {
+    // Keep target Marine squads strictly in formation (never flee out of Storm or shoot Hydralisk)
+    for (var a = 0; a < 3; a++) {
+        if (T.isAlive(squadA[a]) && T.getOrder(squadA[a]) != T.ORD_NOTHING) {
+            bwrite(squadA[a] + T.OFF_ORDER, T.ORD_NOTHING);
+        }
+    }
+    for (var b = 0; b < 3; b++) {
+        if (T.isAlive(squadB[b]) && T.getOrder(squadB[b]) != T.ORD_NOTHING) {
+            bwrite(squadB[b] + T.OFF_ORDER, T.ORD_NOTHING);
+        }
+    }
+    // Keep untransformed Siege Tank (uid 5) from auto-firing in Tank Mode right after Order 75
+    if (T.isAlive(uTank) && T.getUnitId(uTank) == T.UID_TANK && T.getOrder(uTank) == T.ORD_GUARD) {
+        bwrite(uTank + T.OFF_ORDER, T.ORD_NOTHING);
+    }
+}
+
+function scanTelemetry() {
+    // 1) Verify Player 1 building count == 0 & zero Goindol/sprite faults
+    var bldNow = 0;
+    var gnd = 0;
+    var u = dwread(T.P1_UNIT_HEAD);
+    for (var g = 0; g < 64; g++) {
+        if (u == 0) break;
+        if (T.isAlive(u)) {
+            var uid = T.getUnitId(u);
+            if (T.isBuildingType(uid)) bldNow += 1;
+            if (dwread(u + T.OFF_SPRITE) == 0) gnd += 1;
+        }
+        u = dwread(u + T.OFF_PLAYER_NEXT);
+    }
+    p1BuildingNow = bldNow;
+    if (bldNow > p1BuildingMax) p1BuildingMax = bldNow;
+    if (T.isPatchActive() != 0 && T.isSafeIscriptGuardActive() == 0) gnd += 1;
+    goindolCount = gnd;
+
+    // 2) Tech researched flags
+    tech19Done = T.isTechResearched(0, T.TECH_STORM);
+    tech5Done  = T.isTechResearched(0, T.TECH_SIEGE);
+    tech32Done = T.isTechResearched(0, T.TECH_LURKER);
+
+    // 3) Beat 1: High Templar -> Psionic Storm (19) -> WalkingToIdle body recovery -> 3 Marine kills
+    if (T.isAlive(uTemplar)) {
+        htOrderNow = T.getOrder(uTemplar);
+        if (htRecPending != 0 && T.pollWalkingToIdleDone(uTemplar) != 0) {
+            htRecPending = 0;
+            htBodyRecovered += 1;
+        }
+        if ((htPrevOrder != T.ORD_RESEARCH && htOrderNow == T.ORD_RESEARCH) ||
+            (htPrevOrder == T.ORD_RESEARCH && htOrderNow != T.ORD_RESEARCH)) {
+            if (T.triggerWalkingToIdle(uTemplar) != 0) {
+                htRecPending = 1;
+            }
+        }
+        htPrevOrder = htOrderNow;
+
+        if (htOrderNow == T.ORD_RESEARCH) {
+            htSawOrd75 = 1;
+            if (T.readActiveResearchTech(uTemplar) == T.TECH_STORM) {
+                htSawGaugeTech = 1;
+            }
+        }
+        if (htOrderNow == T.ORD_STORM || T.getEnergyWhole(uTemplar) <= 130) {
+            htCastStorm = 1;
+        }
+    } else {
+        htOrderNow = 0;
+    }
+
+    var deadA = 0;
+    for (var a = 0; a < 3; a++) {
+        if (!T.isAlive(squadA[a])) deadA += 1;
+    }
+    squadAKilled = deadA;
+
+    // 4) Beat 2: Siege Tank -> Siege Mode (uid 30) -> Squad B 1-shot wipe
+    if (T.isAlive(uTank)) {
+        tankUidNow = T.getUnitId(uTank);
+        var tOrd = T.getOrder(uTank);
+        if (tOrd == T.ORD_RESEARCH) {
+            tankSawOrd75 = 1;
+            if (T.readActiveResearchTech(uTank) == T.TECH_SIEGE) {
+                tankSawGaugeTech = 1;
+            }
+        }
+        if (tankUidNow == T.UID_SIEGE) {
+            tankSieged = 1;
+        }
+    } else {
+        tankUidNow = 0;
+    }
+
+    var deadB = 0;
+    for (var b = 0; b < 3; b++) {
+        if (!T.isAlive(squadB[b])) deadB += 1;
+    }
+    squadBKilled = deadB;
+
+    // 5) Beat 3: Hydralisk (80/80 untouched) -> Lurker Aspect (32) -> Egg (97) -> Lurker (103) -> Burrow
+    if (T.isAlive(uHydra)) {
+        hydraUidNow = T.getUnitId(uHydra);
+        if (hydraUidNow == T.UID_HYDRALISK) {
+            var hHp = T.getHpWhole(uHydra);
+            if (hHp < hydraMinHp) hydraMinHp = hHp;
+            if (hHp < 80) hydraTookDamage = 1;
+        }
+        var hOrd = T.getOrder(uHydra);
+        if (hOrd == T.ORD_RESEARCH) {
+            hydraSawOrd75 = 1;
+            if (T.readActiveResearchTech(uHydra) == T.TECH_LURKER) {
+                hydraSawGauge = 1;
+            }
+        }
+        if (hydraUidNow == T.UID_LURKER_EGG) sawLurkerEgg = 1;
+        if (hydraUidNow == T.UID_LURKER) {
+            if (hOrd != T.ORD_ZERG_BIRTH && (dwread(uHydra + T.OFF_STATUS) & T.STATUS_COMPLETED) != 0) {
+                lurkerHatched = 1;
+            }
+            if (T.isBurrowed(uHydra) != 0) lurkerBurrowed = 1;
+        }
+    } else {
+        hydraUidNow = 0;
+    }
+
+    // 6) Selection & Restore state
+    selUid = T.getSelectedUnitId();
+    restoreVerified = T.isPatchRestored();
+}
+
+function stepStage() {
+    tick += 1;
+    if (ready == 0) return;
+
+    T.maintainSelfResearch();
+    maintainArenaDiscipline();
+
+    var kl = pollKey(KEY_L, keyLPrev);
+    if (kl == 2) {
+        keyLPrev = 1;
+        resetStage();
+        return;
+    } else if (kl == 0) {
+        keyLPrev = 0;
+    }
+
+    var ko = pollKey(KEY_O, keyOPrev);
+    if (ko == 2) {
+        keyOPrev = 1;
+        if (T.isPatchActive() != 0) T.disableSelfResearch();
+        else                        T.enableSelfResearch();
+    } else if (ko == 0) {
+        keyOPrev = 0;
+    }
+
+    scanTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, htBodyRecovered,   196);
+    SetDeaths(P8, SetTo, hydraTookDamage,   197);
+    SetDeaths(P8, SetTo, hydraMinHp,        198);
+    SetDeaths(P8, SetTo, lurkerBurrowed,    199);
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, T.isPatchActive(), 201);
+    SetDeaths(P8, SetTo, ready,             202);
+    SetDeaths(P8, SetTo, p1BuildingMax,     203);
+    SetDeaths(P8, SetTo, initTechAllZero,   204);
+    SetDeaths(P8, SetTo, htSawOrd75,        205);
+    SetDeaths(P8, SetTo, htSawGaugeTech,    206);
+    SetDeaths(P8, SetTo, tech19Done,        207);
+    SetDeaths(P8, SetTo, htCastStorm,       208);
+    SetDeaths(P8, SetTo, squadAKilled,      209);
+    SetDeaths(P8, SetTo, tankSawOrd75,      210);
+    SetDeaths(P8, SetTo, tankSawGaugeTech,  211);
+    SetDeaths(P8, SetTo, tech5Done,         212);
+    SetDeaths(P8, SetTo, tankSieged,        213);
+    SetDeaths(P8, SetTo, squadBKilled,      214);
+    SetDeaths(P8, SetTo, hydraSawOrd75,     215);
+    SetDeaths(P8, SetTo, hydraSawGauge,     216);
+    SetDeaths(P8, SetTo, tech32Done,        217);
+    SetDeaths(P8, SetTo, sawLurkerEgg,      218);
+    SetDeaths(P8, SetTo, lurkerHatched,     219);
+    SetDeaths(P8, SetTo, goindolCount,      220);
+    SetDeaths(P8, SetTo, restoreVerified,   221);
+    SetDeaths(P8, SetTo, htOrderNow,        222);
+    SetDeaths(P8, SetTo, tankUidNow,        223);
+    SetDeaths(P8, SetTo, hydraUidNow,       224);
+    SetDeaths(P8, SetTo, selUid,            225);
+    SetDeaths(P8, SetTo, p1BuildingNow,     226);
+    SetDeaths(P8, SetTo, errors,            227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (T.isPatchActive() == 0) {
+        hud.printAt(9, "\x03Living Unit Self-Research: \x08Restored to Stock Cards & HUD");
+        hud.printAt(10, "\x04[O] Enable Self-Research   \x04[L] Reset Stage");
+    } else {
+        var totalDone = tech19Done + tech5Done + tech32Done;
+        if (htOrderNow == T.ORD_RESEARCH) {
+            hud.printAt(9, "\x03Zero Buildings (0): \x07High Templar self-researching Psionic Storm...");
+        } else if (T.isAlive(uTank) && T.getOrder(uTank) == T.ORD_RESEARCH) {
+            hud.printAt(9, "\x03Zero Buildings (0): \x07Siege Tank self-researching Siege Mode...");
+        } else if (T.isAlive(uHydra) && T.getOrder(uHydra) == T.ORD_RESEARCH) {
+            hud.printAt(9, "\x03Zero Buildings (0): \x07Hydralisk self-researching Lurker Aspect...");
+        } else {
+            hud.printfAt(9, "\x03Zero Buildings (0): \x04Self-Researched \x07{}/3  \x04Storm \x07{}  \x04Siege \x07{}  \x04Lurker \x07{}",
+                totalDone, tech19Done, tech5Done, tech32Done);
+        }
+        hud.printAt(10, "\x07Select Unit -> Research -> Activate   \x04[L] Reset   \x04[O] Restore");
+    }
+
+    setcurpl(cp);
+}

@@ -1,0 +1,13 @@
+import stage as S;
+
+function onPluginStart() {
+    S.setup();
+}
+function beforeTriggerExec() {
+    S.tick();
+}
+function afterTriggerExec() {
+    S.draw();
+    setcurpl(P1);
+    SetMemory(0x6509A0, SetTo, 0);
+}

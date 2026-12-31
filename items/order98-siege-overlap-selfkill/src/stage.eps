@@ -1,0 +1,706 @@
+// Side-by-side arena for the burrowed siege overlap self-kill mine.
+//   Left lane  : 3 stock burrowed P2 Zerglings (control).
+//   Right lane : 3 armed burrowed P2 Zerglings (one-time flag setup, zero per-frame loop).
+// Both lanes field 3 P1 Siege Tanks shielded with real Defensive Matrix by 2 overhead Science
+// Vessels and then marked invincible. All 6 tanks drive onto the burrowed Zerglings, park,
+// and begin Siege Mode simultaneously: left transforms cleanly, right self-destructs through
+// invincibility and Defensive Matrix, and the 3 right Zerglings unburrow safely at full HP.
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+// Camera and safe playfield bounds (all units stay within world_y in [CAM_Y - 130, CAM_Y + 30]).
+const CAM_X = 1024;
+const CAM_Y = 980;
+
+const VESSEL_Y = 858;
+const TANK_Y   = 892;
+const LING_Y   = 1004;
+
+const LEFT_X   = [800, 864, 928];
+const RIGHT_X  = [1120, 1184, 1248];
+const LVESSEL_X = 976;
+const RVESSEL_X = 1072;
+
+// Unit IDs
+const MARINE_UID   = 0;
+const TANK_UID     = 5;
+const VESSEL_UID   = 9;
+const SIEGE_UID    = 30;
+const ZERGLING_UID = 37;
+const OVERLORD_UID = 42;
+const REVEALER_UID = 101;
+
+// Order IDs
+const ORDER_MOVE     = 6;
+const ORDER_SIEGE    = 98;
+const ORDER_HOLD     = 107;
+const ORDER_BURROW   = 116;
+const ORDER_BURROWED = 117;
+const ORDER_UNBURROW = 118;
+const ORDER_MATRIX   = 141;
+
+// Tech IDs (0..23 table at 0x58CF44, stride 24 bytes per player)
+const TECH_SIEGE   = 5;
+const TECH_MATRIX  = 6;
+const TECH_BURROW  = 11;
+
+// Flags & constants
+const INVINCIBLE     = 0x04000000;
+const MOVE_ACTIVE    = 0x02;
+const FULL_ENERGY    = 51200;   // 200 * 256
+const MATRIX_COST    = 25600;   // 100 * 256
+
+// Logical addresses
+const NEXT_UNIT       = 0x628438;
+const SHARED_VISION   = 0x57F1EC;
+const TECH_RESEARCHED = 0x58CF44;
+const ALLIES          = 0x58D634;
+const KEYS            = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT     = 0;
+const PHASE_SETUP    = 1;
+const PHASE_READY    = 2;
+const PHASE_MARCH    = 3;
+const PHASE_PARKED   = 4;
+const PHASE_SIEGE    = 5;
+const PHASE_UNBURROW = 6;
+const PHASE_DONE     = 7;
+
+const READY_HOLD_FRAMES    = 18;
+const PARKED_HOLD_FRAMES   = 30;
+const SIEGE_HOLD_FRAMES    = 108;
+const UNBURROW_HOLD_FRAMES = 54;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Arena unit handles
+const leftTank       = EUDArray(3);
+const rightTank      = EUDArray(3);
+const leftLing       = EUDArray(3);
+const rightLing      = EUDArray(3);
+const rightArmed     = EUDArray(3);
+const rightHeld      = EUDArray(3);
+const rightLingMaxHp = EUDArray(3);
+
+var leftVessel  = 0;
+var rightVessel = 0;
+
+// State & telemetry
+var tick = 0;
+var phase = 0;
+var phaseAge = 0;
+var age = 0;
+var autoRun = 1;
+var ready = 0;
+var request = 0;
+var pendingSetup = 0;
+var runCount = 0;
+var resetCount = 0;
+var unburrowDoneAge = 0;
+
+var preRightInvMatrix  = 0;
+var preLeftInvMatrix   = 0;
+var rightDead          = 0;
+var leftSieged         = 0;
+var leftAlive          = 0;
+var rightAlive         = 0;
+var rightLingAlive     = 0;
+var leftLingAlive      = 0;
+var rightUnburrowed    = 0;
+var minesArmed         = 0;
+var rightParkedOnMines = 0;
+var leftParkedOnLings  = 0;
+var rightKillLatency   = 0;
+var rightLingFullHp    = 0;
+var errors             = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Sync key request via empty P7/P8 alliance bits in P1's alliance row.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function setHold(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_HOLD);
+}
+
+function issueMoveToUnit(u, target) {
+    if (!alive(u) || !alive(target)) return;
+    var tx = wread(u + 0x28);
+    var ty = wread(u + 0x2A);
+    var zx = wread(target + 0x28);
+    var zy = wread(target + 0x2A);
+    setBox(LOC_SRC, tx, ty, 10);
+    setBox(LOC_DST, zx, zy, 2);
+    Order(TANK_UID, P1, LOC_SRC, Move, LOC_DST);
+}
+
+function clearArena() {
+    // Disarm any armed burrowed mines and clear target references before RemoveUnit.
+    for (var d = 0; d < 3; d++) {
+        var rz = rightLing[d];
+        if (alive(rz)) T.disarmBeforeUnburrow(rz);
+    }
+    setHold(leftVessel);
+    setHold(rightVessel);
+    RemoveUnit(TANK_UID, P1);
+    RemoveUnit(SIEGE_UID, P1);
+    RemoveUnit(VESSEL_UID, P1);
+    RemoveUnit(ZERGLING_UID, P2);
+    for (var i = 0; i < 3; i++) {
+        leftTank[i]       = 0;
+        rightTank[i]      = 0;
+        leftLing[i]       = 0;
+        rightLing[i]      = 0;
+        rightArmed[i]     = 0;
+        rightHeld[i]      = 0;
+        rightLingMaxHp[i] = 0;
+    }
+    leftVessel  = 0;
+    rightVessel = 0;
+}
+
+function resetMetrics() {
+    ready              = 0;
+    age                = 0;
+    phaseAge           = 0;
+    unburrowDoneAge    = 0;
+    preRightInvMatrix  = 0;
+    preLeftInvMatrix   = 0;
+    rightDead          = 0;
+    leftSieged         = 0;
+    leftAlive          = 0;
+    rightAlive         = 0;
+    rightLingAlive     = 0;
+    leftLingAlive      = 0;
+    rightUnburrowed    = 0;
+    minesArmed         = 0;
+    rightParkedOnMines = 0;
+    leftParkedOnLings  = 0;
+    rightKillLatency   = 0;
+    rightLingFullHp    = 0;
+}
+
+function startScene(runAuto) {
+    autoRun = runAuto;
+    if (runAuto) runCount += 1;
+    else resetCount += 1;
+    clearArena();
+    resetMetrics();
+    phase = PHASE_SETUP;
+    pendingSetup = 3;
+    aimCamera();
+}
+
+function buildScene() {
+    pendingSetup = 0;
+
+    // 3 stock burrowed Zerglings on left, 3 mine-target Zerglings on right.
+    for (var i = 0; i < 3; i++) {
+        var lz = spawn(ZERGLING_UID, P2, LEFT_X[i], LING_Y);
+        leftLing[i] = lz;
+        if (alive(lz)) {
+            bwrite(lz + 0x4E, 0);
+            bwrite(lz + 0x4D, ORDER_BURROW);
+            bwrite(lz + 0x85, 0);
+        }
+
+        var rz = spawn(ZERGLING_UID, P2, RIGHT_X[i], LING_Y);
+        rightLing[i] = rz;
+        if (alive(rz)) {
+            rightLingMaxHp[i] = dwread(rz + 0x08);
+            bwrite(rz + 0x4E, 0);
+            bwrite(rz + 0x4D, ORDER_BURROW);
+            bwrite(rz + 0x85, 0);
+        }
+    }
+
+    // 3 P1 Siege Tanks per lane (invincibility applied right after Defensive Matrix lands).
+    for (var k = 0; k < 3; k++) {
+        var lt = spawn(TANK_UID, P1, LEFT_X[k], TANK_Y);
+        leftTank[k] = lt;
+        setHold(lt);
+
+        var rt = spawn(TANK_UID, P1, RIGHT_X[k], TANK_Y);
+        rightTank[k] = rt;
+        setHold(rt);
+    }
+
+    // 2 overhead P1 Science Vessels cast real Defensive Matrix and keep permanent detection.
+    leftVessel = spawn(VESSEL_UID, P1, LVESSEL_X, VESSEL_Y);
+    if (alive(leftVessel)) {
+        dwwrite(leftVessel + 0xDC, dwread(leftVessel + 0xDC) | INVINCIBLE);
+        wwrite(leftVessel + 0xA2, FULL_ENERGY);
+    }
+
+    rightVessel = spawn(VESSEL_UID, P1, RVESSEL_X, VESSEL_Y);
+    if (alive(rightVessel)) {
+        dwwrite(rightVessel + 0xDC, dwread(rightVessel + 0xDC) | INVINCIBLE);
+        wwrite(rightVessel + 0xA2, FULL_ENERGY);
+    }
+}
+
+// Drives one Science Vessel to cast real Defensive Matrix on all 3 tanks in its lane.
+function castLaneMatrix(vessel, isRight) {
+    if (!alive(vessel)) return 0;
+    var nextTarget = 0;
+    for (var i = 0; i < 3; i++) {
+        var t = leftTank[i];
+        if (isRight != 0) t = rightTank[i];
+        if (alive(t) && wread(t + 0x112) == 0) {
+            nextTarget = t;
+            break;
+        }
+    }
+    if (nextTarget == 0) {
+        if (bread(vessel + 0x4D) != ORDER_HOLD) setHold(vessel);
+        return 1;
+    }
+    if (wread(vessel + 0xA2) < MATRIX_COST) wwrite(vessel + 0xA2, FULL_ENERGY);
+    if (bread(vessel + 0x4D) == ORDER_MATRIX && dwread(vessel + 0x5C) == nextTarget) {
+        bwrite(vessel + 0x85, 0);
+        return 0;
+    }
+    dwwrite(vessel + 0x58, dwread(nextTarget + 0x28));
+    dwwrite(vessel + 0x5C, nextTarget);
+    bwrite(vessel + 0x4E, 0);
+    bwrite(vessel + 0x4D, ORDER_MATRIX);
+    bwrite(vessel + 0x85, 0);
+    return 0;
+}
+
+function tickSetup() {
+    var lBurrowed = 0;
+    var rArmedCnt = 0;
+
+    for (var i = 0; i < 3; i++) {
+        var lz = leftLing[i];
+        if (alive(lz)) {
+            if (bread(lz + 0x4D) == ORDER_BURROW) bwrite(lz + 0x85, 0);
+            if (T.isBurrowed(lz)) lBurrowed += 1;
+        }
+
+        var rz = rightLing[i];
+        if (alive(rz)) {
+            if (bread(rz + 0x4D) == ORDER_BURROW) bwrite(rz + 0x85, 0);
+            if (T.isBurrowed(rz)) {
+                if (rightArmed[i] == 0) {
+                    // One-time mine setup once burrow completes and movement state settles to Idle (2).
+                    if (T.armBurrowedMine(rz)) rightArmed[i] = 1;
+                }
+                if (rightArmed[i] != 0 && T.isMineArmed(rz)) rArmedCnt += 1;
+            }
+        }
+    }
+
+    var lMatDone = castLaneMatrix(leftVessel, 0);
+    var rMatDone = castLaneMatrix(rightVessel, 1);
+
+    if (lBurrowed == 3 && rArmedCnt == 3 && lMatDone != 0 && rMatDone != 0) {
+        // Turn all 6 shielded tanks invincible right after real Defensive Matrix lands.
+        for (var k = 0; k < 3; k++) {
+            var lt = leftTank[k];
+            if (alive(lt)) dwwrite(lt + 0xDC, dwread(lt + 0xDC) | INVINCIBLE);
+            var rt = rightTank[k];
+            if (alive(rt)) dwwrite(rt + 0xDC, dwread(rt + 0xDC) | INVINCIBLE);
+        }
+        ready = 1;
+        phase = PHASE_READY;
+        phaseAge = 0;
+        return;
+    }
+
+    if (phaseAge == 120) errors += 1;
+}
+
+function startMarch() {
+    for (var i = 0; i < 3; i++) {
+        issueMoveToUnit(leftTank[i], leftLing[i]);
+        issueMoveToUnit(rightTank[i], rightLing[i]);
+    }
+    phase = PHASE_MARCH;
+    phaseAge = 0;
+}
+
+function tankParkedOn(tank, ling) {
+    if (!alive(tank) || !alive(ling)) return 0;
+    var dx = absDiff(wread(tank + 0x28), wread(ling + 0x28));
+    var dy = absDiff(wread(tank + 0x2A), wread(ling + 0x2A));
+    if (dx > 10 || dy > 10) return 0;
+    if (bread(tank + 0x4D) == ORDER_MOVE) return 0;
+    if ((bread(tank + 0x20) & MOVE_ACTIVE) != 0) return 0;
+    return 1;
+}
+
+function tickMarch() {
+    if (phaseAge == 36) {
+        for (var r = 0; r < 3; r++) {
+            var lt = leftTank[r];
+            if (alive(lt) && !tankParkedOn(lt, leftLing[r]) && bread(lt + 0x4D) != ORDER_MOVE) {
+                issueMoveToUnit(lt, leftLing[r]);
+            }
+            var rt = rightTank[r];
+            if (alive(rt) && !tankParkedOn(rt, rightLing[r]) && bread(rt + 0x4D) != ORDER_MOVE) {
+                issueMoveToUnit(rt, rightLing[r]);
+            }
+        }
+    }
+
+    var lOk = 0;
+    var rOk = 0;
+    for (var i = 0; i < 3; i++) {
+        if (tankParkedOn(leftTank[i], leftLing[i])) lOk += 1;
+        if (tankParkedOn(rightTank[i], rightLing[i])) rOk += 1;
+    }
+    leftParkedOnLings  = lOk;
+    rightParkedOnMines = rOk;
+
+    if (phaseAge >= 12 && lOk == 3 && rOk == 3) {
+        phase = PHASE_PARKED;
+        phaseAge = 0;
+        return;
+    }
+
+    if (phaseAge == 120) errors += 1;
+}
+
+function hasInvAndMatrix(u) {
+    if (!alive(u)) return 0;
+    if ((dwread(u + 0xDC) & INVINCIBLE) == 0) return 0;
+    if (wread(u + 0x112) == 0) return 0;
+    return 1;
+}
+
+function startSiege() {
+    var lSnap = 0;
+    var rSnap = 0;
+    for (var i = 0; i < 3; i++) {
+        if (hasInvAndMatrix(leftTank[i])) lSnap += 1;
+        if (hasInvAndMatrix(rightTank[i])) rSnap += 1;
+    }
+    preLeftInvMatrix  = lSnap;
+    preRightInvMatrix = rSnap;
+
+    // Issue Tank -> Siege Mode (order 98) to all 6 tanks on the exact same frame.
+    for (var k = 0; k < 3; k++) {
+        var lt = leftTank[k];
+        if (alive(lt)) {
+            bwrite(lt + 0x4E, 0);
+            bwrite(lt + 0x4D, ORDER_SIEGE);
+            bwrite(lt + 0x85, 0);
+        }
+        var rt = rightTank[k];
+        if (alive(rt)) {
+            bwrite(rt + 0x4E, 0);
+            bwrite(rt + 0x4D, ORDER_SIEGE);
+            bwrite(rt + 0x85, 0);
+        }
+    }
+
+    rightKillLatency = 0;
+    phase = PHASE_SIEGE;
+    phaseAge = 0;
+}
+
+function startUnburrow() {
+    for (var i = 0; i < 3; i++) {
+        var rz = rightLing[i];
+        if (alive(rz)) {
+            // Safe one-time flag restore before issuing Unburrow (order 118).
+            T.disarmBeforeUnburrow(rz);
+            bwrite(rz + 0x4E, 0);
+            bwrite(rz + 0x4D, ORDER_UNBURROW);
+            bwrite(rz + 0x85, 0);
+        }
+    }
+    unburrowDoneAge = 0;
+    phase = PHASE_UNBURROW;
+    phaseAge = 0;
+}
+
+function tickUnburrow() {
+    var doneCnt = 0;
+    for (var i = 0; i < 3; i++) {
+        var rz = rightLing[i];
+        if (!alive(rz)) continue;
+        var ord = bread(rz + 0x4D);
+        if (ord == ORDER_UNBURROW) {
+            bwrite(rz + 0x85, 0);
+        } else if (!T.isBurrowed(rz) && (dwread(rz + 0xDC) & T.FLAG_BURROWED) == 0 && T.isMineClean(rz)) {
+            if (rightHeld[i] == 0) {
+                setHold(rz);
+                rightHeld[i] = 1;
+            }
+            doneCnt += 1;
+        }
+    }
+
+    if (doneCnt == 3) {
+        if (unburrowDoneAge == 0) unburrowDoneAge = phaseAge;
+        if (phaseAge - unburrowDoneAge >= UNBURROW_HOLD_FRAMES) {
+            phase = PHASE_DONE;
+            phaseAge = 0;
+            return;
+        }
+    }
+
+    if (phaseAge == 120) errors += 1;
+}
+
+function refreshCounts() {
+    var lAl = 0;
+    var rAl = 0;
+    var lSg = 0;
+    var lLg = 0;
+    var rLg = 0;
+    var rUnb = 0;
+    var rFull = 0;
+    var armed = 0;
+
+    for (var i = 0; i < 3; i++) {
+        var lt = leftTank[i];
+        if (alive(lt)) {
+            lAl += 1;
+            if (wread(lt + 0x64) == SIEGE_UID && bread(lt + 0x4D) != ORDER_SIEGE) lSg += 1;
+        }
+
+        var rt = rightTank[i];
+        if (alive(rt)) rAl += 1;
+
+        var lz = leftLing[i];
+        if (alive(lz)) lLg += 1;
+
+        var rz = rightLing[i];
+        if (alive(rz)) {
+            rLg += 1;
+            if (T.isMineArmed(rz)) armed += 1;
+            if ((dwread(rz + 0xDC) & T.FLAG_BURROWED) == 0 && bread(rz + 0x4D) != ORDER_UNBURROW && T.isMineClean(rz)) {
+                rUnb += 1;
+                if (dwread(rz + 0x08) >= rightLingMaxHp[i]) rFull += 1;
+            }
+        }
+    }
+
+    leftAlive       = lAl;
+    rightAlive      = rAl;
+    rightDead       = 3 - rAl;
+    leftSieged      = lSg;
+    leftLingAlive   = lLg;
+    rightLingAlive  = rLg;
+    rightUnburrowed = rUnb;
+    rightLingFullHp = rFull;
+    minesArmed      = armed;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 6 && phase == PHASE_BOOT) {
+        startScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1);
+        else startScene(0);
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) buildScene();
+        return;
+    }
+
+    age += 1;
+    phaseAge += 1;
+
+    if (phase == PHASE_SETUP) {
+        tickSetup();
+    } else if (phase == PHASE_READY) {
+        if (autoRun != 0 && phaseAge >= READY_HOLD_FRAMES) startMarch();
+    } else if (phase == PHASE_MARCH) {
+        tickMarch();
+    } else if (phase == PHASE_PARKED) {
+        if (phaseAge >= PARKED_HOLD_FRAMES) startSiege();
+    } else if (phase == PHASE_SIEGE) {
+        refreshCounts();
+        if (rightDead == 3 && rightKillLatency == 0) rightKillLatency = phaseAge;
+        if (phaseAge >= SIEGE_HOLD_FRAMES && (leftSieged == 3 || phaseAge >= 140)) {
+            startUnburrow();
+        }
+    } else if (phase == PHASE_UNBURROW) {
+        tickUnburrow();
+    }
+
+    refreshCounts();
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // P1 <-> P2 mutual allies: Siege Mode overlap callback has no owner/alliance check,
+    // and mutual alliance prevents tanks from firing on burrowed or unburrowing Zerglings.
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    // Share P2 vision with P1 so blue burrowed Zerglings are crisp from frame 1.
+    dwwrite(SHARED_VISION + 4, dwread(SHARED_VISION + 4) | 1);
+
+    // Grant Tank Siege Mode (P1), Defensive Matrix (P1), and Burrowing (P2) once at boot.
+    bwrite(TECH_RESEARCHED + TECH_SIEGE, 1);
+    bwrite(TECH_RESEARCHED + TECH_MATRIX, 1);
+    bwrite(TECH_RESEARCHED + 24 + TECH_BURROW, 1);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Full arena vision via off-arena revealers.
+    setBox(LOC_SRC, 688, 928, 16);  CreateUnit(1, REVEALER_UID, LOC_SRC, P1);
+    setBox(LOC_SRC, 1360, 928, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P1);
+    setBox(LOC_SRC, 1024, 688, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P1);
+
+    // Off-screen invincible anchors prevent defeat/victory triggers during arena resets.
+    var a1 = make(MARINE_UID, P1, 160, 160);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | INVINCIBLE);
+    var a2 = make(OVERLORD_UID, P2, 288, 160);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, phase,              201);
+    SetDeaths(P8, SetTo, ready,              202);
+    SetDeaths(P8, SetTo, runCount,           203);
+    SetDeaths(P8, SetTo, resetCount,         204);
+    SetDeaths(P8, SetTo, preRightInvMatrix,  205);
+    SetDeaths(P8, SetTo, preLeftInvMatrix,   206);
+    SetDeaths(P8, SetTo, rightDead,          207);
+    SetDeaths(P8, SetTo, leftSieged,         208);
+    SetDeaths(P8, SetTo, leftAlive,          209);
+    SetDeaths(P8, SetTo, rightAlive,         210);
+    SetDeaths(P8, SetTo, rightLingAlive,     211);
+    SetDeaths(P8, SetTo, leftLingAlive,      212);
+    SetDeaths(P8, SetTo, rightUnburrowed,    213);
+    SetDeaths(P8, SetTo, minesArmed,         214);
+    SetDeaths(P8, SetTo, rightParkedOnMines, 215);
+    SetDeaths(P8, SetTo, leftParkedOnLings,  216);
+    SetDeaths(P8, SetTo, rightKillLatency,   217);
+    SetDeaths(P8, SetTo, rightLingFullHp,    218);
+    SetDeaths(P8, SetTo, errors,             219);
+    SetDeaths(P8, SetTo, age,                220);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_SETUP) {
+        hud.printAt(9, "\x03Setup: \x04Shielding tanks with Defensive Matrix & burrowing Zerglings");
+    } else if (phase == PHASE_READY) {
+        hud.printAt(9, "\x03Ready: \x04Left Vanilla \x073/3\x04 | Right Siege Mine \x073/3\x04 (Invincible + Matrix)");
+    } else if (phase == PHASE_MARCH) {
+        hud.printfAt(9, "\x03Advance: \x04Left \x07{}/3\x04 vs Right \x07{}/3\x04 Invincible Matrix Tanks", leftAlive, rightAlive);
+    } else if (phase == PHASE_PARKED) {
+        hud.printAt(9, "\x03Parked: \x04All 6 Invincible Matrix Tanks Over Burrowed Zerglings");
+    } else if (phase == PHASE_SIEGE) {
+        hud.printfAt(9, "\x03Siege Mode: \x04Left Sieged \x07{}/3\x04 | Right Destroyed \x07{}/3", leftSieged, rightDead);
+    } else {
+        hud.printfAt(9, "\x03Result: \x04Left Sieged \x07{}/3\x04 | Right Destroyed \x07{}/3\x04 | Mines Unburrowed \x07{}/3",
+            leftSieged, rightDead, rightUnburrowed);
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Run   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Run   \x07[L] Reset");
+    setcurpl(cp);
+}

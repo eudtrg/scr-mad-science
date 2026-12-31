@@ -1,0 +1,923 @@
+// 위 길은 일반 전투, 아래 길은 양쪽 부대를 모두 되감는다.
+import tech as T;
+
+const LOC_A = $L("Location 1");
+const LOC_B = $L("Location 2");
+const KEYS      = 0x596A18;           // 이 화면의 키 상태 (1인용 시연)
+const KEY_J     = 0x4A;
+const NEXT_UNIT = 0x628438;
+const PICKED    = 0x6284E8;           // P1이 고른 유닛 12칸
+const GUN_DAMAGE = 0x656EB0;          // 무기별 피해량 (u16)
+const GUN_EFFECT = 0x6566F8;          // 무기별 폭발 종류 (u8)
+const GUN_INNER  = 0x656888;          // 무기별 폭발 반경 셋 (u16)
+const GUN_MIDDLE = 0x6570C8;
+const GUN_OUTER  = 0x657780;
+const VIEW_X     = 0x62848C;          // 이 화면의 왼쪽 위 좌표
+const VIEW_Y     = 0x6284A8;
+const GUN_RANGE  = 0x657470;          // 무기별 최대 사거리
+const WPN_SPINE = 38;
+const WPN_BLUE  = 66;
+const WPN_STORM = 84;
+const UID_BLUE  = 66;                 // 드라군
+const UID_RED   = 38;                 // 히드라리스크
+const UID_MAGE  = 67;                 // 하이 템플러
+const ORDER_STORM = 142;
+const ORDER_HOLD  = 107;
+const ORDER_HUNT  = 10;               // 고른 상대를 쫓아가 친다
+const RANGE_RED  = 150;               // 짧은 쪽이 파고들어야 쏠 수 있다
+const RANGE_BLUE = 510;
+const STORM_HIT  = 48;                // 두 번의 번개로 쓰러진다
+
+const BN = 12;
+const RN = 16;
+const MN = 4;
+const TOP = 0;
+const LOW = 1;
+const CAM_X = 1024;
+const CAM_Y = 948;                    // 두 길을 화면 안에 맞춘다
+const LANE_Y = 895;                   // 아래 길의 위쪽 끝. 위 길은 128 위
+const RED_X  = 1226;
+const BLUE_X = 767;
+const PITCH = 74;
+const T_FIRE = 35;
+const T_OPEN = 22;
+const CLOSE = 10;
+const blueOrder = [10,9,11,7,8,6,4,3,5,1,2,0];
+const stagger = [4,2,5,3,1,4,2,3,1,2,0,1];
+const pace = [22,19,21,16,13,17,10,7,9,3,0,2];
+const fireAt = [23,21,24,17,14,19,11,8,10,4,0,3];
+const targetRow = [8,10,11,4,5,7,9,2,6,0,1,3];
+const firstX = EUDArray(24);
+const snapX = EUDArray(24);
+const departure = EUDArray(24);
+const burst = EUDArray(24);
+const secondX = EUDArray(24);
+const support = EUDArray(4);
+var supportArrived, supports, badSpawn, preselect, cleanCount;
+var fireTop, fireLow, endUnits, badVolley, finalChecks, firstMage, lastMage;
+const supportFlags = EUDArray(4);
+var supportBack, fieldCount;
+var fileAt, fileRestored, pickedAt, pickedLost, clearAt;
+const finished = EUDArray(12);
+
+
+const T_AMBUSH = 22;                  // 빨간 부대 돌격
+
+
+const hud  = StringBuffer(512);
+const blue = EUDArray(24);            // 0..11 위, 12..23 아래
+const red  = EUDArray(32);            // 0..15 위, 16..31 아래
+const slotB = EUDArray(24);
+const slotR = EUDArray(32);
+const mage = EUDArray(MN);
+const castSeen = EUDArray(MN);
+const savedKills = EUDArray(BN);
+const homeX = EUDArray(12);           // 되감기가 끝난 자리
+const prey  = EUDArray(12);           // 아직 서 있는 상대
+
+const ran   = EUDArray(16);           // 아래 빨간 유닛마다 가장 멀리 달려온 거리
+const redX  = EUDArray(32);           // 되감기가 끝난 자리
+const STORM_X = [0, 48, 96, 144];     // 달려오는 부대의 맨 앞에서부터 거리
+const STORM_T = [12, 13, 14, 15];         // 되감기가 끝난 뒤 몇 틱에 쓰는가
+const STORM_LEAD = 55;                // 아군 선두를 벗어나서 접근로에 펼친다
+
+var noBars, storms, restored, topLeft, liveSprites, firing, matched;
+const shot = EUDArray(BN);
+var spineDmg, spineEffect, inner, middle, outer, blueDmg, stormDmg;
+var spineRange, blueRange, stormRange, weaponsBack;
+var tick, errors, keyOld, pressAt, landAt, pressed;
+var fellTop, fellLow, miss, maxErr, checked, picked, killedLow, lost2;
+var frontX, killsSame, advanced, viewX, viewY;
+var rushTop, rushLow, lowHp, nearest, leastRun, firstHurt, lastFall;
+var blueTop, blueLow, redTop, redLow, unitsA, unitsB, badOrder, killsA, killsB, sound;
+
+function boxLoc(l, x, y, r) { setloc(l, x - r, y - r, x + r, y + r); }
+function gap(a, b) { if (a > b) return a - b; return b - a; }
+
+function aimCamera() {
+    boxLoc(LOC_B, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_B);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_A, x, y, 2);
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_A, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+// 위 길은 P4 대 P3, 아래 길은 P1 대 P2. 다른 길끼리는 동맹이라 길을 넘어 쏘지 않는다
+function blueOf(lane) { if (lane == TOP) return 3; return 0; }
+function redOf(lane)  { if (lane == TOP) return 2; return 1; }
+
+function relate(p, q, how) {
+    const cp = getcurpl();
+    setcurpl(p);
+    SetAllianceStatus(q, how);
+    setcurpl(q);
+    SetAllianceStatus(p, how);
+    setcurpl(cp);
+}
+
+function saveWeapons() {
+    spineDmg = wread(GUN_DAMAGE + WPN_SPINE * 2);
+    spineEffect = bread(GUN_EFFECT + WPN_SPINE);
+    inner = wread(GUN_INNER + WPN_SPINE * 2);
+    middle = wread(GUN_MIDDLE + WPN_SPINE * 2);
+    outer = wread(GUN_OUTER + WPN_SPINE * 2);
+    blueDmg = wread(GUN_DAMAGE + WPN_BLUE * 2);
+    stormDmg = wread(GUN_DAMAGE + WPN_STORM * 2);
+    spineRange = dwread(GUN_RANGE + WPN_SPINE * 4);
+    blueRange = dwread(GUN_RANGE + WPN_BLUE * 4);
+    stormRange = dwread(GUN_RANGE + WPN_STORM * 4);
+}
+
+function restoreWeapons() {
+    wwrite(GUN_DAMAGE + WPN_SPINE * 2, spineDmg);
+    bwrite(GUN_EFFECT + WPN_SPINE, spineEffect);
+    wwrite(GUN_INNER + WPN_SPINE * 2, inner);
+    wwrite(GUN_MIDDLE + WPN_SPINE * 2, middle);
+    wwrite(GUN_OUTER + WPN_SPINE * 2, outer);
+    wwrite(GUN_DAMAGE + WPN_BLUE * 2, blueDmg);
+    wwrite(GUN_DAMAGE + WPN_STORM * 2, stormDmg);
+    dwwrite(GUN_RANGE + WPN_SPINE * 4, spineRange);
+    dwwrite(GUN_RANGE + WPN_BLUE * 4, blueRange);
+    dwwrite(GUN_RANGE + WPN_STORM * 4, stormRange);
+    if (wread(GUN_DAMAGE + WPN_SPINE * 2) == spineDmg && bread(GUN_EFFECT + WPN_SPINE) == spineEffect &&
+        wread(GUN_INNER + WPN_SPINE * 2) == inner && wread(GUN_MIDDLE + WPN_SPINE * 2) == middle &&
+        wread(GUN_OUTER + WPN_SPINE * 2) == outer && wread(GUN_DAMAGE + WPN_BLUE * 2) == blueDmg &&
+        wread(GUN_DAMAGE + WPN_STORM * 2) == stormDmg && dwread(GUN_RANGE + WPN_SPINE * 4) == spineRange &&
+        dwread(GUN_RANGE + WPN_BLUE * 4) == blueRange && dwread(GUN_RANGE + WPN_STORM * 4) == stormRange)
+        weaponsBack = 1;
+    else errors += 1;
+}
+
+function initStage() {
+    relate(P1, P2, Enemy); relate(P4, P3, Enemy);
+    relate(P1, P4, Ally);  relate(P2, P3, Ally);
+    relate(P1, P3, Ally);  relate(P2, P4, Ally);
+    T.setup();
+    saveWeapons();
+    // 두 길의 첫 전투에는 같은 무기와 사거리를 쓴다.
+    wwrite(GUN_DAMAGE + WPN_SPINE * 2, 3);             // 첫 피격부터 각 열에 지속 피해가 퍼진다
+    bwrite(GUN_EFFECT + WPN_SPINE, 3);                  // 적에게만 퍼지는 일제 사격
+    wwrite(GUN_INNER + WPN_SPINE * 2, 55);
+    wwrite(GUN_MIDDLE + WPN_SPINE * 2, 70);
+    wwrite(GUN_OUTER + WPN_SPINE * 2, 85);
+    wwrite(GUN_DAMAGE + WPN_BLUE * 2, 8);
+    dwwrite(GUN_RANGE + WPN_SPINE * 4, RANGE_RED);
+    dwwrite(GUN_RANGE + WPN_BLUE * 4, 32);
+    dwwrite(GUN_RANGE + WPN_STORM * 4, 640);
+    wwrite(GUN_DAMAGE + WPN_STORM * 2, STORM_HIT);
+    for (var v = 0; v < 3; v++) {
+        boxLoc(LOC_A, 768 + 256 * v, 1056, 8);
+        CreateUnit(1, 101, LOC_A, P1);
+    }
+    const headRed = bread(T.FACING + UID_RED);
+    bwrite(T.FACING + UID_BLUE,8);
+    bwrite(T.FACING + UID_RED,24);
+    for (var lane = 0; lane < 2; lane++) {
+        const top = LANE_Y - 128 + lane * 128;
+        for (var i = 0; i < BN; i++) {
+            const n = lane * BN + i;
+            var x = BLUE_X + (i / 3) * PITCH;
+            if (i % 3 == 1) x += PITCH / 2;
+            const y = top + 17 + (i % 3) * 30;
+            firstX[n] = x;
+            dwwrite(T.SIZE,0); dwwrite(T.SIZE+4,0);
+            blue[n] = spawnU(UID_BLUE, blueOf(lane), x, y);
+            dwwrite(T.SIZE,T.sz1); dwwrite(T.SIZE+4,T.sz2);
+            const u = blue[n];
+            if (dwread(u+40) != x + y*65536) badSpawn++;
+            T.face(EPD(u),64*256);
+            bwrite(u+0x4D,23);
+            bwrite(u+0x85,0);
+            slotB[n] = T.track(blue[n], lane) - 1;
+        }
+        for (var j = 0; j < RN; j++) {
+            const m = lane * RN + j;
+            red[m] = spawnU(UID_RED, redOf(lane), RED_X + (j / 4) * 28, top + 14 + (j % 4) * 23);
+            T.face(EPD(red[m]),192*256);
+            bwrite(red[m]+0x4D,23);
+            bwrite(red[m]+0x85,0);
+            slotR[m] = T.track(red[m], lane) - 1;
+        }
+    }
+    bwrite(T.FACING+UID_BLUE,T.startFace);
+    bwrite(T.FACING+UID_RED,headRed);
+    if (bread(T.FACING+UID_RED) != headRed) errors++;
+    T.prepare();
+    aimCamera();
+}
+
+function orderLane(uid, owner, lane, x) {
+    const top = LANE_Y - 128 + lane * 128;
+    setloc(LOC_A, 640, top, 1408, top + 97);
+    boxLoc(LOC_B, x, top + 48, 8);
+    Order(uid, owner, LOC_A, Attack, LOC_B);
+}
+
+function countArmy() {
+    var a = 0; var b = 0; var c = 0; var d = 0;
+    for (var i = 0; i < BN; i++) {
+        if (T.state[slotB[i]] == T.ST_LIVE) a += 1;
+        if (T.state[slotB[i + BN]] == T.ST_LIVE) b += 1;
+    }
+    for (var j = 0; j < RN; j++) {
+        if (T.state[slotR[j]] == T.ST_LIVE) c += 1;
+        if (T.state[slotR[j + RN]] == T.ST_LIVE) d += 1;
+    }
+    blueTop = a; blueLow = b; redTop = c; redLow = d;
+}
+
+// 제자리에 서서 사거리 안에 든 적만 쏜다
+function hold(u) {
+    const e = EPD(u);
+    maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+    maskwrite_epd(e + 0x4C / 4, ORDER_HOLD << 8, 0xFFFFFF00);
+}
+
+// 노는 빨간 유닛에게 아직 서 있는 상대를 하나씩 나눠 준다. 다 쓰러졌으면 길을 따라 밀고 간다
+function hunt(lane) {
+    var n = 0;
+    for (var i = 0; i < BN; i++) {
+        if (T.state[slotB[lane * BN + i]] != T.ST_LIVE) continue;
+        prey[n] = blue[lane * BN + i];
+        n += 1;
+    }
+    if (n == 0) {
+        // 승리한 열이 서로 길을 막지 않도록 같은 보폭으로 전진한다.
+        for (var r = 0; r < RN; r++) {
+            const slot = slotR[lane * RN + r];
+            if (T.state[slot] != T.ST_LIVE) continue;
+            const e = T.uE[slot];
+            const pos = dwread_epd(e + 10);
+            if (tick < T.lastBlue + 13) {
+                bwrite(T.uP[slot]+0x4D,23);
+                bwrite(T.uP[slot]+0x85,0);
+                dwwrite(T.uP[slot]+0x5C,0);
+                dwwrite(T.uP[slot]+0x10,pos);
+                dwwrite(T.uP[slot]+0x18,pos);
+                dwwrite(T.uP[slot]+0x1C,pos);
+            } else if ((pos & 65535) > 758) {
+                T.face(e, 192 * 256);
+                maskwrite_epd(e + 37, T.MOVE_TURN << 24, 0xFF000000);
+                T.place(slot, pos - 3);
+            }
+        }
+        return;
+    }
+    for (var j = 0; j < RN; j++) {
+        if (T.state[slotR[lane * RN + j]] != T.ST_LIVE) continue;
+        const u = red[lane * RN + j];
+        const now = dwread(u + 0x5C);
+        var busy = 0;
+        if (bread(u + 0x4D) == ORDER_HUNT) {
+            for (var c = 0; c < n; c++) if (prey[c] == now) busy = 1;
+        }
+        if (busy != 0) continue;
+        const e = EPD(u);
+        var ranks = n;
+        if (ranks > 6) ranks = 6;
+        const to = prey[n - 1 - j % ranks];
+        dwwrite_epd(e + 0x58 / 4, dwread(to + 0x28));
+        dwwrite_epd(e + 0x5C / 4, to);
+        maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+        maskwrite_epd(e + 0x4C / 4, ORDER_HUNT << 8, 0xFFFFFF00);
+    }
+}
+
+function killSum() {
+    var s = 0;
+    for (var i = BN; i < BN + BN; i++) s += bread(blue[i] + 0x8F);
+    return s;
+}
+
+// 앞 틱에 시킨 자리에 정확히 와 있는가
+function measureBack() {
+    if (T.elapsed == 0) return;    // 아직 첫 좌표를 보내지 않았다
+    for (var i = 0; i < T.count; i++) {
+        if (T.uKeep[i] == 0 || T.state[i] != T.ST_LIVE) continue;
+        const pos = dwread(T.uP[i] + 0x28);
+        const d = gap(pos & 0xFFFF, T.goal[i] & 0xFFFF) + gap(pos >> 16, T.goal[i] >> 16);
+        checked += 1;
+        if (d != 0) miss += 1;
+        if (d > maxErr) maxErr = d;
+    }
+}
+
+function readKey() {
+    const now = bread(KEYS + KEY_J);
+    if (now != 0 && keyOld == 0) pressed = 1;
+    keyOld = now;
+}
+
+function castStorm(k) {
+    const u = mage[k];
+    if (u == 0) return;
+    const e = EPD(u);
+    wwrite(u + 0xA2, 200 * 256);
+    dwwrite_epd(e + 0x58 / 4, frontX - STORM_LEAD + STORM_X[k] + (LANE_Y + 48) * 65536);
+    dwwrite_epd(e + 0x5C / 4, 0);
+    maskwrite_epd(e + 0x4C / 4, ORDER_STORM << 8, 0xFFFFFF00);
+}
+
+// 달려오는 아래 빨간 부대의 맨 앞
+function lowFront() {
+    var x = 2048;
+    for (var r = RN; r < RN + RN; r++) {
+        if (T.state[slotR[r]] != T.ST_LIVE) continue;
+        const rx = wread(red[r] + 0x28);
+        if (rx < x) x = rx;
+    }
+    return x;
+}
+
+// 얼마나 몰려왔고 파란 부대가 얼마나 버텼는가
+function measureRush(t) {
+    var a = 0; var b = 0;
+    for (var i = 0; i < RN; i++) {
+        if (T.state[slotR[i]] == T.ST_LIVE && wread(red[i] + 0x28) + 160 < redX[i]) a += 1;
+        if (T.state[slotR[i + RN]] != T.ST_LIVE) continue;
+        const rx = wread(red[i + RN] + 0x28);
+        if (rx < redX[i + RN] && redX[i + RN] - rx > ran[i]) ran[i] = redX[i + RN] - rx;
+        if (firstHurt == 0 && dwread(red[i + RN] + 0x08) < T.recHp[T.cursor * T.MAX_UNIT + slotR[i + RN]]) firstHurt = t;
+    }
+    rushTop = a;
+    var least = 2048;
+    for (var m = 0; m < RN; m++) {
+        if (ran[m] > 32) b += 1;
+        if (ran[m] < least) least = ran[m];
+    }
+    rushLow = b; leastRun = least;
+    const f = lowFront();
+    if (f < nearest) nearest = f;
+    if (lastFall == 0 && f == 2048) lastFall = t;
+    for (var c = BN; c < BN + BN; c++) {
+        if (shot[c - BN] == 0 && bread(blue[c] + 0x55) > 0 && t >= 8) { firing++; shot[c - BN] = 1; }
+        const hp = (dwread(blue[c] + 0x08) + dwread(blue[c] + 0x60)) / 256;
+        if (hp < lowHp) lowHp = hp;
+    }
+}
+
+function volley(lane, targets) {
+    for (var i = 0; i < BN; i++) {
+        const u = blue[lane * BN + i];
+        const target = red[lane * RN + i % targets];
+        dwwrite(u + 0x58, dwread(target + 40));
+        dwwrite(u + 0x5C, target);
+        bwrite(u + 0x85, 0);
+        maskwrite_epd(EPD(u) + 19, ORDER_HUNT << 8, 0xFFFFFF00);
+    }
+}
+
+// 다시 싸울 때는 위쪽의 생존자도 계속 전진한다.
+function secondTry() {
+    const t = tick - landAt;
+    if (t == 0) {
+        wwrite(GUN_DAMAGE + WPN_SPINE * 2, 6);
+        dwwrite(GUN_RANGE + WPN_SPINE * 4, 112);
+        wwrite(GUN_INNER + WPN_SPINE * 2, 20);
+        wwrite(GUN_MIDDLE + WPN_SPINE * 2, 26);
+        wwrite(GUN_OUTER + WPN_SPINE * 2, 32);
+        dwwrite(GUN_RANGE + WPN_BLUE * 4, 520);
+        wwrite(GUN_DAMAGE + WPN_BLUE * 2, 36);
+        for (var r = 0; r < 32; r++) if (T.state[slotR[r]] == T.ST_LIVE) redX[r] = wread(red[r] + 0x28);
+        for (var q = 0; q < BN; q++) { homeX[q] = wread(blue[q + BN] + 0x28); hold(blue[q + BN]); }
+        orderLane(UID_RED, P3, TOP, 752);
+        orderLane(UID_RED, P2, LOW, 752);
+        lowHp = 9999; nearest = 2048;
+    }
+    if (t == 6) volley(LOW, BN);
+    if (t == STORM_T[0]) frontX = lowFront();
+    for (var s = 0; s < MN; s++) {
+        if (t == STORM_T[s]) castStorm(s);
+        if (t > STORM_T[s] && castSeen[s] == 0 && mage[s] != 0 &&
+            wread(mage[s] + 0x4D) == ORDER_STORM + 512) {
+            castSeen[s] = 1;
+            storms += 1;
+        }
+    }
+    if (t == 90) {
+        restoreWeapons();
+        for (var k=0; k<MN; k++) {
+            const u = mage[k];
+            if (u == 0) continue;
+            const flags = T.FLAG_COLLIDE | T.FLAG_PASS;
+            if ((dwread(u+0xDC) & flags) == supportFlags[k]) supportBack++;
+        }
+    }
+    SetDeaths(P8,SetTo,t,88);
+    measureRush(t);
+}
+
+// 두 길에서 실제 첫 피격을 확인한 뒤 앞줄부터 지속 피해를 분배한다.
+var spineAt, blastAt;
+const blueDelay = [0, 6, 10, 17, 21, 28, 34, 38, 45, 51, 55, 62];
+const redDelay = [0, 9, 19, 28, 38, 47, 56, 66];
+
+function wound(i, remaining) {
+    if (T.state[i] != T.ST_LIVE) return;
+    const u = T.uP[i];
+    if (remaining == 0) {
+        dwwrite(u + 8, 0);
+        maskwrite_epd(T.uE[i] + 19, T.ORDER_DIE << 8, 0xFFFFFF00);
+        bwrite(u + 0x85, 0);
+    } else if (remaining < 10) {
+        const hp = remaining * 8 * 256;
+        if (dwread(u + 8) > hp) dwwrite(u + 8, hp);
+        if (T.uId[i] == UID_BLUE) dwwrite(u + 0x60, 0);
+    }
+}
+
+// 짧은 두 번의 전진 사이에 실제 일제 사격을 넣는다.
+function march(n) {
+    const u = blue[n];
+    const e = EPD(u);
+    const pos = dwread(u+40);
+    T.face(e,64*256);
+    maskwrite_epd(e+55,T.FLAG_PASS,T.FLAG_COLLIDE | T.FLAG_PASS | T.FLAG_LOCKED);
+    bwrite(u+0x20,0);
+    bwrite(u+0x97,T.MOVE_WALK);
+    dwwrite(u+0x58,pos+224);
+    dwwrite(u+0x5C,0);
+    bwrite(u+0x85,0);
+    maskwrite_epd(e+19,6<<8,0xFFFFFF00);
+}
+function stand(u) {
+    dwwrite(u+0x5C,0);
+    bwrite(u+0x85,0);
+    maskwrite_epd(EPD(u)+19,1<<8,0xFFFFFF00);
+}
+// 승리 후 동쪽으로 내린 이동 명령에서만 대열의 각 줄을 유지한다.
+function advanceFile() {
+    if (fileAt == 0) {
+        if (picked != BN || tick < landAt + 70 || tick > landAt + 105 || redLow != 0) return;
+        for (var k=BN; k<2*BN; k++) {
+            const u = blue[k];
+            if (bread(u+0x4D) == 6 && wread(u+0x58) > 1136) fileAt = tick;
+        }
+        if (fileAt == 0) return;
+        for (var k=0; k<BN; k++) {
+            const u = blue[BN+k];
+            dwwrite(u+0x10,dwread(u+40));
+            dwwrite(u+0x18,dwread(u+40));
+            dwwrite(u+0x1C,dwread(u+40));
+            stand(u);
+        }
+    }
+    if (fileRestored == BN) return;
+    for (var k=0; k<BN; k++) {
+        const u = blue[BN+k];
+        if (finished[k] != 0) continue;
+        if (tick == fileAt + 2 + stagger[k]) march(BN+k);
+        if (wread(u+40) >= homeX[k]+206 || tick >= fileAt + 50) {
+            stand(u);
+            maskwrite_epd(EPD(u)+55,T.FLAG_COLLIDE,T.FLAG_COLLIDE | T.FLAG_PASS | T.FLAG_LOCKED);
+            finished[k] = 1;
+            fileRestored++;
+        }
+    }
+}
+function approach() {
+    for (var n=0; n<24; n++) {
+        const u = blue[n];
+        if (T.state[slotB[n]] != T.ST_LIVE) continue;
+        const launch = T_OPEN + pace[n%12];
+        const fire = T_FIRE + fireAt[n%12];
+        if (tick < launch) {
+            bwrite(u+0x4D,23);
+            bwrite(u+0x85,0);
+            dwwrite(u+0x5C,0);
+        }
+        if (tick == launch) march(n);
+        if (tick > launch && tick <= fire && snapX[n] == 0 && wread(u+40) >= firstX[n]+38) {
+            snapX[n] = wread(u+40);
+            stand(u);
+        }
+        if (tick == fire) {
+            departure[n] = wread(u+40);
+            T.face(EPD(u),64*256);
+            const target = red[(n/BN)*RN+targetRow[n%12]];
+            if (wread(target+40) <= departure[n] || dwread(target+8) == 0 ||
+                gap(wread(target+42),wread(u+42)) > 32) badVolley++;
+            dwwrite(u+0x58,dwread(target+40));
+            dwwrite(u+0x5C,target);
+            bwrite(u+0x85,0);
+            maskwrite_epd(EPD(u)+19,ORDER_HUNT<<8,0xFFFFFF00);
+        }
+        if (tick > fire && burst[n] == 0 && bread(u+0x55) > 0) {
+            burst[n] = tick;
+            if (n<BN) fireTop++; else fireLow++;
+        }
+        if (tick == fire + 17) {
+            stand(u);
+        }
+        if (tick > fire + 18 && secondX[n] == 0) {
+            T.face(EPD(u),64*256);
+            bwrite(u+0x4D,23); bwrite(u+0x85,0);
+            dwwrite(u+0x5C,0);
+        }
+    }
+    if (tick == T_FIRE) dwwrite(GUN_RANGE + WPN_BLUE * 4, RANGE_BLUE);
+}
+function reinforcements() {
+    // 화면 가장자리 밖에서 바로 걷기 시작한다. 앞뒤 열을 엇갈리게 보낸다.
+    for (var k = 0; k < MN; k++) {
+        // 세로 충돌 범위가 각각 24픽셀이므로 네 줄을 통로 경계에 맞춘다.
+        const y = LANE_Y + 11 + k*24;
+        if (mage[k] == 0 && T.left <= 68 - k*4) {
+            mage[k] = spawnU(UID_MAGE,P1,678,y);
+            const u = mage[k];
+            if (u == 0) { errors++; continue; }
+            const e = EPD(u);
+            T.face(e,64*256);
+            supportFlags[k] = dwread(u+0xDC) & (T.FLAG_COLLIDE | T.FLAG_PASS);
+            dwwrite(u+0x58,724 + (k%2)*14 + y*65536);
+            dwwrite(u+0x5C,0);
+            bwrite(u+0x85,0);
+            maskwrite_epd(e+19,6<<8,0xFFFFFF00);
+            supports++;
+            if (firstMage == 0) firstMage = tick;
+        }
+        if (mage[k] != 0 && support[k] == 0 && wread(mage[k]+40) >= 720) {
+            support[k] = 1;
+            supportArrived++;
+            lastMage = tick;
+        }
+    }
+}
+function firstBattle() {
+    var a = 0; var b = 0;
+    for (var l = 0; l < 2; l++) {
+        if (spineAt == 0) {
+            for (var i = 0; i < BN; i++) {
+                if (dwread(blue[l * BN + i] + 0x60) < 80 * 256) { a++; break; }
+            }
+        }
+        if (blastAt == 0 && tick >= T_FIRE + 18) {
+            for (var j = 0; j < RN; j++) {
+                if (dwread(red[l * RN + j] + 8) < 80 * 256) { b++; break; }
+            }
+        }
+    }
+    // 양쪽의 첫 피격을 확인하고 두 전멸 시각의 간격을 고정한다.
+    if (a == 2 && blastAt != 0) {
+        spineAt = blastAt + 18;
+        if (spineAt < tick+CLOSE+1) spineAt = tick+CLOSE+1;
+    }
+    if (b == 2) blastAt = tick;
+    for (var lane = 0; lane < 2; lane++) {
+        if (spineAt != 0) {
+            for (var c = 0; c < BN; c++) {
+                const n = lane*BN + blueOrder[c];
+                const slot = slotB[n];
+                if (T.state[slot] != T.ST_LIVE) continue;
+                const remaining = spineAt + blueDelay[c] - tick;
+                if (remaining == CLOSE) {
+                    secondX[n] = wread(blue[n]+40);
+                    march(n);
+                }
+                if (remaining == 1) stand(blue[n]);
+                wound(slot,remaining);
+            }
+        }
+        if (blastAt != 0) {
+            for (var r = 0; r < 8; r++) wound(slotR[lane * RN + r], blastAt + redDelay[r] - tick);
+        }
+    }
+}
+
+var camChanges, keyTaps, wasDown, watchShots;
+const seenX = EUDArray(RN);
+const seenTop = EUDArray(RN);
+
+function advanceTop() {
+    const y = LANE_Y - 128;
+    setloc(LOC_A, 640, y, 1408, y+97);
+    boxLoc(LOC_B, 746, y+48, 8);
+    for (var j = 0; j < RN; j++) {
+        if (T.state[slotR[j]] != T.ST_LIVE) continue;
+        const e = EPD(red[j]);
+        seenX[j] = wread(red[j] + 40);
+        maskwrite_epd(e + 55, T.FLAG_COLLIDE, T.FLAG_LOCKED | T.FLAG_COLLIDE);
+        maskwrite_epd(e + 37, UID_RED | (T.MOVE_WALK << 24), 0xFF00FFFF);
+        maskwrite_epd(e + 8, 0, 0xFF);
+        maskwrite_epd(e + 19, 2 << 8, 0xFFFFFF00);
+    }
+    Order(UID_RED, P3, LOC_A, Move, LOC_B);
+}
+function checkStage() {
+    const down = bread(KEYS + 49);
+    if (landAt != 0 && down != 0 && wasDown == 0) keyTaps++;
+    wasDown = down;
+    if (T.rewinding != 0) {
+        for (var j = 0; j < RN; j++) {
+            if (T.state[slotR[j]] != T.ST_LIVE) continue;
+            const x = wread(red[j] + 40);
+            if (x + 8 < seenX[j] && seenTop[j] == 0) {
+                seenTop[j] = 1;
+                T.topWalks++;
+            }
+            if (seenX[j] > x && seenX[j] - x > T.topDistance) T.topDistance = seenX[j] - x;
+        }
+    }
+    if (landAt == 0 && T.falls == BN && T.heldNow != 0 && pressAt == 0) {
+        for (var c = 0; c < 12; c++) {
+            const q = dwread(PICKED + 4*c);
+            if (q != 0 && (dwread(q + 0xDC) & 16) != 0) watchShots++;
+        }
+        for (var m = RN; m < RN*2; m++) {
+            if (T.state[slotR[m]] != T.ST_LIVE) continue;
+            const target = dwread(red[m] + 0x5C);
+            if (target != 0 && (dwread(target + 0xDC) & 16) != 0) T.targets++;
+        }
+    }
+}
+function stepStage() {
+    tick += 1;
+    if (tick >= 5 && (dwread(VIEW_X) != viewX || dwread(VIEW_Y) != viewY)) {
+        if (pressAt != 0) camChanges++;
+        aimCamera();
+    }
+    if (tick < 5 || (pressAt != 0 && (landAt == 0 || tick <= landAt + 10))) aimCamera();
+    if (tick == 4) { viewX = dwread(VIEW_X); viewY = dwread(VIEW_Y); }
+    if (tick == 2) {
+        unitsA = dwread(0x6283F0);
+    }
+    if (tick == T_OPEN - 1) {
+        for (var i=BN; i<BN+BN; i++) {
+            for (var j=0; j<BN; j++) if (dwread(PICKED+j*4)==blue[i]) { preselect++; break; }
+        }
+    }
+    if (tick == T_AMBUSH) { hunt(TOP); hunt(LOW); }
+    if (tick == 68) dwwrite(GUN_RANGE + WPN_SPINE * 4,235);
+
+    if (T.active != 0 && pressAt == 0) {
+        if (tick >= T_OPEN) approach();
+        if (tick >= 52 && (tick % 6 == 0 || T.falls == BN)) { hunt(TOP); hunt(LOW); }
+        if (tick >= 28) firstBattle();
+    }
+    readKey();
+    if (pressAt == 0 && T.falls == BN) {
+        if (dwread(PICKED) == 0 || bread(dwread(PICKED) + 0x4C) != 0) noBars += 1;
+    }
+    if (T.active != 0 && pressed != 0 && pressAt == 0) {
+        fellTop = BN - blueTop;
+        fellLow = BN - blueLow;
+        killsA = killSum();
+        for (var b = 0; b < BN; b++) savedKills[b] = bread(blue[b + BN] + 0x8F);
+        if (T.startRewind() != 0) { pressAt = tick; pressed = 0; advanceTop(); }
+    }
+    var back = T.rewinding;
+    if (back != 0) { measureBack(); reinforcements(); }
+    T.step();
+    if (T.active != 0 && T.rewinding == 0) {
+        for (var z = 28; z < 56; z++) {
+            if (T.state[z] != T.ST_LIVE) continue;
+            const u = T.uP[z];
+            const aim = dwread(u + 0x5C);
+            if (aim != 0 && (dwread(aim + 0xDC) & 16) != 0) { dwwrite(u + 0x5C, 0); hold(u); }
+        }
+    }
+    if (pressAt == 0 && tick == T.SPAN) { T.releaseArt(); restoreWeapons(); }
+    if (T.active == 0) fieldCount = dwread(0x6283F0);
+    if (back != 0 && T.rewinding == 0) {
+        if (T.heldNow != 0) errors += 1;
+        for (var r = 0; r < T.count; r++) {
+            if (dwread(T.PLACE_BOX + T.uId[r] * 4) != T.uBox[r]) errors += 1;
+            else restored += 1;
+        }
+        if (T.sameSpot == T.falls + T.redFalls && T.returns == T.sameSpot &&
+            T.blueSteps == T.falls * T.BLUE_TIME && T.redSteps == T.redFalls * T.RED_TIME &&
+            T.poseChecks == T.blueSteps + T.redSteps && T.timingErrors == 0 &&
+            T.pools == T.sameSpot && T.inOrder != 0) matched = 1;
+        landAt = tick;
+        killsB = killSum();
+        if (killsA == killsB) killsSame = 1;
+        // 각 드라군의 원래 칸에서 킬, 방향, 체력과 실드를 확인한다.
+        var w = 0;
+        for (var c = BN; c < BN + BN; c++) {
+            const u = blue[c];
+            const i = slotB[c];
+            const k = T.cursor * T.MAX_UNIT + i;
+            if (bread(u + 0x8F) != savedKills[c - BN]) killsSame = 0;
+            if (dwread(u + 12) == T.sprite[i] && wread(T.sprite[i] + 8) == T.LIVE_SPRITE &&
+                bread(u + 0x4D) == bread(T.IDLE_HUMAN + UID_BLUE)) liveSprites += 1;
+            if (u == T.uP[i] && wread(u + 0x64) == UID_BLUE && bread(u + 0x4C) == 0 &&
+                (dwread(u + 0x20) & 0xFF00FF00) == T.recFace[k] * 0x10001 &&
+                dwread(u + 0x08) == T.recHp[k] && gap(dwread(u + 0x60), T.recShield[k]) <= 64) w += 1;
+        }
+        sound = w;
+    }
+    countArmy();
+    checkStage();
+    if (landAt != 0) {
+        secondTry();
+        var leftCount = 0;
+        for (var y = 0; y < RN; y++) {
+            if (T.state[slotR[y]] == T.ST_LIVE && wread(red[y] + 0x28) < 928) leftCount += 1;
+        }
+        if (leftCount > topLeft) topLeft = leftCount;
+        var n = 0;
+        // 다른 유닛으로 열두 칸을 채워도 통과하지 않게 원래 주소와 대조한다.
+        for (var m = BN; m < BN + BN; m++) {
+            for (var p = 0; p < BN; p++) {
+                if (dwread(PICKED + p * 4) == blue[m]) { n += 1; break; }
+            }
+        }
+        picked = n;
+        if (n == BN && pickedAt == 0) pickedAt = tick;
+        if (pickedAt != 0 && n != BN) pickedLost++;
+        if (tick == landAt + 6) {
+            const expected = unitsA + MN - T.returns;
+            if (dwread(0x6283F0) == expected) cleanCount = 1;
+            unitsB = dwread(0x6283F0);
+            var bad = 0;
+            for (var q = BN; q < BN + BN; q++) {
+                const od = bread(blue[q] + 0x4D);
+                if (od == T.ORDER_WARP || od == 153 || od == T.ORDER_PLACE || od == 23 || od == 0) bad += 1;
+                if (wread(blue[q] + 0x94) != UID_BLUE) bad += 100;
+                if ((dwread(blue[q] + 0xDC) & 0x04303000) != T.FLAG_COLLIDE) bad += 10000;
+            }
+            badOrder = bad;
+        }
+        if (tick == landAt + 100) endUnits = dwread(0x6283F0);
+        killedLow = RN - redLow;
+        lost2 = BN - blueLow;
+        if (killedLow == RN && clearAt == 0) clearAt = tick;
+        advanceFile();
+        var go = 0;
+        for (var a = 0; a < BN; a++) if (wread(blue[a + BN] + 0x28) > homeX[a] + 160) go += 1;
+        advanced = go;
+        if (fileRestored == BN) {
+            var complete = 0;
+            for (var a=0; a<BN; a++) {
+                const u = blue[BN+a];
+                const i = slotB[BN+a];
+                if (T.state[i] == T.ST_LIVE && dwread(u+12) == T.sprite[i] &&
+                    wread(u+40) == homeX[a]+210 && (dwread(u+0xDC) & 0x04303000) == T.FLAG_COLLIDE) complete++;
+            }
+            finalChecks = complete;
+        }
+    }
+}
+
+function observe() {
+    for (var b=0; b<BN; b++) {
+        const u = blue[b+BN];
+        if (T.state[slotB[b+BN]] == T.ST_LIVE && T.state[slotB[b]] == T.ST_LIVE) {
+            SetDeaths(P8,SetTo,wread(blue[b]+40)*1000000 + wread(u+40)*100 + (wread(u+42)-895),12+b);
+        }
+        SetDeaths(P8,SetTo,departure[b+BN]*1000000 + secondX[b+BN]*100 + burst[b+BN],24+b);
+    }
+    SetDeaths(P8, SetTo, badSpawn, 36);
+    SetDeaths(P8, SetTo, T.mirrorErrors, 37);
+    SetDeaths(P8, SetTo, T.combatChecks, 38);
+    SetDeaths(P8, SetTo, T.retreats, 39);
+    SetDeaths(P8, SetTo, T.blueY, 40);
+    SetDeaths(P8, SetTo, T.blueAway, 41);
+    SetDeaths(P8, SetTo, T.returnChecks, 42);
+    SetDeaths(P8, SetTo, T.eastErrors, 43);
+    SetDeaths(P8, SetTo, T.wrongSteps, 44);
+    SetDeaths(P8, SetTo, T.blueHold, 45);
+    SetDeaths(P8, SetTo, T.homeTicks, 46);
+    SetDeaths(P8, SetTo, T.lateJoin, 47);
+    SetDeaths(P8, SetTo, preselect, 48);
+    SetDeaths(P8, SetTo, T.idleFrames, 49);
+    SetDeaths(P8, SetTo, fireTop, 67);
+    SetDeaths(P8, SetTo, fireLow, 68);
+    SetDeaths(P8, SetTo, supports, 69);
+    SetDeaths(P8, SetTo, supportArrived, 70);
+    SetDeaths(P8, SetTo, cleanCount, 71);
+    SetDeaths(P8, SetTo, endUnits, 72);
+    SetDeaths(P8, SetTo, T.switched, 73);
+    SetDeaths(P8, SetTo, T.shadeCount, 74);
+    SetDeaths(P8, SetTo, T.shadeChecks, 75);
+    SetDeaths(P8, SetTo, T.cursor, 76);
+    SetDeaths(P8, SetTo, T.left, 77);
+    SetDeaths(P8, SetTo, T.lastHome, 78);
+    SetDeaths(P8, SetTo, T.firstBlue, 79);
+    SetDeaths(P8, SetTo, T.lastBlue, 80);
+    SetDeaths(P8, SetTo, T.askedIdle, 81);
+    SetDeaths(P8, SetTo, T.returnsIdle, 82);
+    SetDeaths(P8, SetTo, T.idleErrors, 83);
+    SetDeaths(P8, SetTo, fileAt, 89);
+    SetDeaths(P8, SetTo, fileRestored, 90);
+    SetDeaths(P8, SetTo, pickedAt, 91);
+    SetDeaths(P8, SetTo, pickedLost, 92);
+    SetDeaths(P8, SetTo, clearAt, 93);
+    SetDeaths(P8, SetTo, T.footChecks, 94);
+    SetDeaths(P8, SetTo, T.stepErrors, 95);
+    SetDeaths(P8, SetTo, T.tapeChecks, 96);
+    SetDeaths(P8, SetTo, T.tapeErrors, 97);
+    SetDeaths(P8, SetTo, T.homeIdle, 98);
+    SetDeaths(P8, SetTo, T.homeErrors, 99);
+    SetDeaths(P8, SetTo, T.braceCount, 140);
+    SetDeaths(P8, SetTo, T.marchCycles, 141);
+    SetDeaths(P8, SetTo, T.walkTransitions, 142);
+    SetDeaths(P8, SetTo, badVolley, 143);
+    SetDeaths(P8, SetTo, finalChecks, 144);
+    SetDeaths(P8, SetTo, firstMage, 145);
+    SetDeaths(P8, SetTo, lastMage, 146);
+    SetDeaths(P8, SetTo, supportBack, 147);
+    SetDeaths(P8, SetTo, fieldCount, 148);
+    for (var s=0; s<MN; s++) {
+        if (mage[s] != 0) SetDeaths(P8,SetTo,wread(mage[s]+40)*10000+wread(mage[s]+42),84+s);
+    }
+
+    SetDeaths(P8, SetTo, T.entries, 120);
+    SetDeaths(P8, SetTo, T.holds, 121);
+    SetDeaths(P8, SetTo, T.shown, 122);
+    SetDeaths(P8, SetTo, T.hiddenErrors, 123);
+    SetDeaths(P8, SetTo, T.hiddenTicks, 124);
+    SetDeaths(P8, SetTo, T.targets, 125);
+    SetDeaths(P8, SetTo, T.drawn, 126);
+    SetDeaths(P8, SetTo, T.retired, 127);
+    SetDeaths(P8, SetTo, T.posesD, 130);
+    SetDeaths(P8, SetTo, T.posesH, 131);
+    SetDeaths(P8, SetTo, T.changesD, 132);
+    SetDeaths(P8, SetTo, T.changesH, 133);
+    SetDeaths(P8, SetTo, T.gaitErrors, 134);
+    SetDeaths(P8, SetTo, T.topWalks, 135);
+    SetDeaths(P8, SetTo, T.topDistance, 136);
+    SetDeaths(P8, SetTo, camChanges, 137);
+    SetDeaths(P8, SetTo, keyTaps, 138);
+    SetDeaths(P8, SetTo, watchShots, 139);
+
+    SetDeaths(P8, SetTo, tick,      200); SetDeaths(P8, SetTo, errors,    201);
+    SetDeaths(P8, SetTo, blueTop,   202); SetDeaths(P8, SetTo, blueLow,   203);
+    SetDeaths(P8, SetTo, redTop,    204); SetDeaths(P8, SetTo, redLow,    205);
+    SetDeaths(P8, SetTo, fellTop,   206); SetDeaths(P8, SetTo, fellLow,   207);
+    SetDeaths(P8, SetTo, pressAt,   208); SetDeaths(P8, SetTo, landAt,    209);
+    SetDeaths(P8, SetTo, checked,   210); SetDeaths(P8, SetTo, miss,      211);
+    SetDeaths(P8, SetTo, maxErr,    212); SetDeaths(P8, SetTo, T.returns, 213);
+    SetDeaths(P8, SetTo, unitsA,    214); SetDeaths(P8, SetTo, unitsB,    215);
+    SetDeaths(P8, SetTo, badOrder,  216); SetDeaths(P8, SetTo, sound,     217);
+    SetDeaths(P8, SetTo, killsA,    218); SetDeaths(P8, SetTo, killsB,    219);
+    SetDeaths(P8, SetTo, picked,    220); SetDeaths(P8, SetTo, killedLow, 221);
+    SetDeaths(P8, SetTo, lost2,     222); SetDeaths(P8, SetTo, T.falls,   223);
+    SetDeaths(P8, SetTo, killsSame, 224);
+    SetDeaths(P8, SetTo, advanced,  225);
+    SetDeaths(P8, SetTo, rushTop,   226); SetDeaths(P8, SetTo, rushLow,   227);
+    SetDeaths(P8, SetTo, lowHp,     199); SetDeaths(P8, SetTo, nearest,   198);
+    SetDeaths(P8, SetTo, firstHurt, 197); SetDeaths(P8, SetTo, lastFall,  196);
+    SetDeaths(P8, SetTo, frontX,    195); SetDeaths(P8, SetTo, leastRun,  194);
+    SetDeaths(P8, SetTo, T.redFalls, 193); SetDeaths(P8, SetTo, T.pools, 192);
+    SetDeaths(P8, SetTo, T.rises, 191); SetDeaths(P8, SetTo, T.heldNow, 190);
+    SetDeaths(P8, SetTo, T.faults, 189); SetDeaths(P8, SetTo, T.poolTicks, 188);
+    SetDeaths(P8, SetTo, T.poseChecks, 187); SetDeaths(P8, SetTo, T.sameSpot, 186);
+    SetDeaths(P8, SetTo, firing, 185); SetDeaths(P8, SetTo, liveSprites, 184);
+    SetDeaths(P8, SetTo, restored, 183); SetDeaths(P8, SetTo, storms, 182);
+    SetDeaths(P8, SetTo, matched, 181); SetDeaths(P8, SetTo, noBars, 180);
+    SetDeaths(P8, SetTo, topLeft, 179);
+    SetDeaths(P8, SetTo, T.inOrder, 178); SetDeaths(P8, SetTo, T.peak, 177);
+    SetDeaths(P8, SetTo, weaponsBack, 176);
+    SetDeaths(P8, SetTo, T.warps, 175); SetDeaths(P8, SetTo, T.restored, 174);
+    SetDeaths(P8, SetTo, T.elapsed, 173); SetDeaths(P8, SetTo, T.ready, 172);
+    SetDeaths(P8, SetTo, T.blueSteps, 171); SetDeaths(P8, SetTo, T.redSteps, 170);
+    SetDeaths(P8, SetTo, T.timingErrors, 169); SetDeaths(P8, SetTo, T.homeChecks, 168);
+    SetDeaths(P8, SetTo, T.walkedBack, 153); SetDeaths(P8, SetTo, T.joinMoves, 152);
+    SetDeaths(P8, SetTo, T.paired, 164); SetDeaths(P8, SetTo, T.syncErrors, 163);
+    SetDeaths(P8, SetTo, T.survivors, 162); SetDeaths(P8, SetTo, T.sent, 161);
+    SetDeaths(P8, SetTo, T.moving, 160); SetDeaths(P8, SetTo, T.firstSteps, 159);
+    SetDeaths(P8, SetTo, T.lastDeath - T.firstDeath, 158);
+    SetDeaths(P8, SetTo, T.poolChanges, 157);
+    SetDeaths(P8, SetTo, T.lastBlue - T.firstBlue, 156);
+    SetDeaths(P8, SetTo, spineAt, 155); SetDeaths(P8, SetTo, blastAt, 154);
+    if (landAt == tick && landAt != 0) {
+        for (var j = 0; j < 20; j++) {
+            const i = j + 28;
+            SetDeaths(P8, SetTo, T.restoreAt[i] * 1000000 + T.startAt[i] * 1000 + T.joinedAt[i], 100 + j);
+        }
+    }
+    if (T.falls == BN && T.redFalls >= 6 && T.ready == T.falls + T.redFalls && blueTop == 0) SetDeaths(P8, SetTo, 1, 165);
+    SetDeaths(P8, SetTo, T.artErrors, 167); SetDeaths(P8, SetTo, T.created, 166);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (T.rewinding != 0) {
+        hud.printAt(9, "\x03Top stays down  \x04|  \x07Bottom rewinds");
+        hud.printfAt(10, "\x07<< Dragoons {}/12   Hydras {}/16", blueLow, redLow);
+    } else if (landAt == 0) {
+        hud.printfAt(9, "\x04Dragoons left   \x03Top {}   \x07Bottom {}", blueTop, blueLow);
+        if (T.active == 0) hud.printAt(10, "\x04Both squads fell");
+        else if (T.falls == BN && T.ready == T.falls + T.redFalls) hud.printAt(10, "\x07[J] Rewind the lower battle");
+        else hud.printAt(10, "\x04Same ambush in both lanes");
+    } else {
+        if (picked == BN) hud.printfAt(9, "\x03Top {}   \x07Bottom {}/12   \x04Group 1", blueTop, blueLow);
+        else hud.printfAt(9, "\x03Top {}   \x07Bottom {}/12   \x04[1] Regroup", blueTop, blueLow);
+        if (redLow == 0) hud.printAt(10, "\x07Lower lane clear   \x04All 16 Hydras down");
+        else hud.printfAt(10, "\x04Four storms   \x07Hydras left below {}", redLow);
+    }
+    setcurpl(cp);
+}

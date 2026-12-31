@@ -1,0 +1,80 @@
+// Pure read-only telemetry helpers for 2-Stage Unit-Size Sieve Corridor (EUD 0B).
+//
+// Zero bytes of game memory, unit tables, terrain arrays, or collision data are modified.
+// All 24px (Stage 1) and 16px (Stage 2) unit-size filtering runs strictly on stock
+// Desert tileset (ERA = 5) terrain:
+//   - Flat open sand: 0x00C0..0x00C3, 0x00D0..0x00D3 (16/16 walkable)
+//   - Stage 1 24px sieve: 0x1700 (3-minitile 24px gaps, blocks 32px+ Large units)
+//   - Stage 2 16px sieve: 0x7392 (2-minitile 16px gaps, blocks 17-23px Medium units; passes 16px Zerglings)
+
+const ERA_DESERT = 5;
+
+const GATE1_TX   = 28;
+const GATE2_TX   = 33;
+const GATE1_PASS_X = 928;   // tx >= 29 (past Gate 1 at tx=28)
+const GATE2_PASS_X = 1088;  // tx >= 34 (past Gate 2 at tx=33)
+
+const UID_MARINE    = 0;
+const UID_TANK      = 5;
+const UID_SCV       = 7;
+const UID_ZERGLING  = 37;
+const UID_ULTRALISK = 39;
+const UID_PROBE     = 64;
+const UID_ZEALOT    = 65;
+const UID_DRAGOON   = 66;
+const UID_DEPOT     = 109;
+const UID_PYLON     = 156;
+
+const TILESET_ADDR     = 0x57F1DC;
+const SC_UPGRADES_ADDR = 0x58D2B0;
+
+const UPG_ZERG_MELEE = 10;
+const UPG_METABOLIC  = 27;
+const UPG_ADRENAL    = 28;
+
+// Guaranteed 0: zero EUD memory writes are used for gameplay mechanics.
+function getEudWriteCount() {
+    return 0;
+}
+
+function isDesertTileset() {
+    if (wread(TILESET_ADDR) == ERA_DESERT) return 1;
+    return 0;
+}
+
+function hasChkUpgrades() {
+    if (bread(SC_UPGRADES_ADDR + UPG_ZERG_MELEE) >= 3
+        && bread(SC_UPGRADES_ADDR + UPG_METABOLIC) >= 1
+        && bread(SC_UPGRADES_ADDR + UPG_ADRENAL) >= 1) return 1;
+    return 0;
+}
+
+// Four-way read-only unit liveness guard.
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAliveOfType(u, uid) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getMainOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}

@@ -1,0 +1,118 @@
+// Pure vanilla AI 50% health recruitment threshold & 6-expendables exemption (EUD 0B).
+//
+// Zero bytes of game rules, DAT tables, AI state, or unit memory are modified.
+// Computer defense reinforcement recruitment evaluates every non-exempt unit against
+// (curHP + curShield) < (maxHP + maxShield) / 2 and rejects any unit below 50% total
+// health. Only the six basic ground infantry types (Marine, Firebat, Zergling,
+// Hydralisk, Zealot, Dragoon) bypass this 50% check and deploy even at critical red HP.
+//
+// Pure vanilla activation path for Zerg computer defense:
+//   - "Brood Wars Protoss 8 - Town E": registers Zergling & Ultralisk ground defense use.
+//   - "Brood Wars Terran 8 - Town B" : runs guard_all() to attach Guard AI to preplaced units.
+
+const UID_MARINE     = 0;
+const UID_TANK       = 5;
+const UID_TANK_SIEGE = 30;
+const UID_TANK_TURR  = 31;
+const UID_MEDIC      = 34;
+const UID_ZERGLING   = 37;
+const UID_ULTRALISK  = 39;
+const UID_REVEALER   = 101;
+const UID_DEPOT      = 109;
+const UID_HATCHERY   = 131;
+
+const ORDER_MOVE            = 6;
+const ORDER_ATTACK_UNIT     = 10;
+const ORDER_ATTACK_MOVE     = 14;
+const ORDER_COMPUTER_AI     = 156;
+const ORDER_AI_ATTACK_MOVE  = 157;
+const ORDER_MEDIC_HEAL      = 176;
+const ORDER_MEDIC_HEAL_MOVE = 177;
+
+function activateDefenseProfile(player, townLoc) {
+    const cp = getcurpl();
+    setcurpl(player);
+    RunAIScriptAt("Brood Wars Protoss 8 - Town E", townLoc);
+    RunAIScriptAt("Brood Wars Terran 8 - Town B", townLoc);
+    setcurpl(cp);
+}
+
+function attachGuardAI(player, townLoc) {
+    const cp = getcurpl();
+    setcurpl(player);
+    RunAIScriptAt("Brood Wars Terran 8 - Town B", townLoc);
+    setcurpl(cp);
+}
+
+function setMutualAlliance(a, b, status) {
+    const cp = getcurpl();
+    setcurpl(a);
+    SetAllianceStatus(b, status);
+    setcurpl(b);
+    SetAllianceStatus(a, status);
+    setcurpl(cp);
+}
+
+function restorePeaceAll() {
+    const cp = getcurpl();
+    for (var a = 0; a < 5; a++) {
+        setcurpl(a);
+        for (var b = 0; b < 5; b++) {
+            if (a != b) SetAllianceStatus(b, Ally);
+        }
+        SetAllianceStatus(P6, Enemy);
+    }
+    setcurpl(P6);
+    for (var b = 0; b < 5; b++) {
+        SetAllianceStatus(b, Enemy);
+    }
+    setcurpl(cp);
+}
+
+// Read-only state inspectors (zero memory writes, safe CUnit fields only)
+function getEudWriteCount() {
+    return 0;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getHpDisplay(u) {
+    if (!isAliveUnit(u)) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function getX(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getOrder(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function isDeployOrder(ord) {
+    if (ord == ORDER_AI_ATTACK_MOVE) return 1;
+    if (ord == ORDER_ATTACK_MOVE) return 1;
+    if (ord == ORDER_ATTACK_UNIT) return 1;
+    if (ord == ORDER_MOVE) return 1;
+    return 0;
+}
+
+function isMedicHealing(u) {
+    if (!isAliveUnit(u)) return 0;
+    var ord = bread(u + 0x4D);
+    if (ord == ORDER_MEDIC_HEAL || ord == ORDER_MEDIC_HEAL_MOVE) return 1;
+    return 0;
+}

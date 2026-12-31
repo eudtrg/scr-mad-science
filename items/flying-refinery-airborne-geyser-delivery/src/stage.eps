@@ -1,0 +1,424 @@
+// Space Platform 2-island canyon stage for Flying Refinery (Airborne Geyser Delivery).
+//   - Left Island (tiles x=0..27)  : Completed P1 Terran Refinery (110) with 5000 gas (no separate geyser underneath)
+//   - Center Chasm (tiles x=28..31): 4-tile impassable Space Canyon (0x0020)
+//   - Right Island (tiles x=32..63): P1 Command Center + 4 standby SCVs + 6 standby Marines
+//   - [J] Flying Refinery ON | [K] Stock Refinery | [L] Reset
+// Zero trigger order injection — 100% genuine player clicks, Lift Off command card, right-click flight,
+// SCV right-click harvesting on the airborne Refinery, and allied Marine force-attack takedown.
+import tech as T;
+
+const WORK      = $L("Location 1");
+const LOC_ORIG  = $L("Location 2");
+
+// Camera centered at (1024, 1024): screenX = worldX - 704, screenY = worldY - 832.
+// All actors sit inside world_y [896..1060] -> screen_y [64..228] (video_y [96..342]),
+// cleanly inside the 960x384 blind-still crop and above the 2-line HUD.
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Unit IDs
+const UID_MARINE   = 0;
+const UID_SCV      = 7;
+const UID_REVEALER = 101;
+const UID_CC       = 106;
+const UID_DEPOT    = 109;
+const UID_REFINERY = 110;
+const UID_GEYSER   = 188;
+
+// Orders
+const ORD_NOTHING     = 23;
+const ORD_MOVE_GAS    = 81;
+const ORD_WAIT_GAS    = 82;
+const ORD_HARVEST_GAS = 83;
+const ORD_RETURN_GAS  = 84;
+
+// Engine logical addresses
+const NEXT_UNIT         = 0x628438;
+const P1_GAS            = 0x57F120;
+const P1_UPGRADES       = 0x58D2B0;
+const ALLIES            = 0x58D634;
+const KEYS              = 0x596A18;
+const STATUS_INVINCIBLE = 0x04000000;
+
+const UPG_TERRAN_INF_WPN = 7;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// Left Island Refinery starting position (4x2 tiles: x=[736..864], y=[928..992]) -> sx=96, sy=128
+const REF_START_X = 800;
+const REF_START_Y = 960;
+
+// Right Island Command Center (4x3 tiles: x=[1120..1248], y=[896..992]) -> sx=480, sy=112
+// Placed directly beside the Refinery's chasm-rim hover target (1048,960 -> sx=344, sy=128, dx=+248px)
+const CC_X = 1184;
+const CC_Y = 944;
+
+// Right Island 4 standby SCVs below CC -> sx=[432, 464, 496, 528], sy=184
+const SCV_X = [1136, 1168, 1200, 1232];
+const SCV_Y = [1016, 1016, 1016, 1016];
+
+// Right Island 6 standby Marines below Refinery hover zone -> sx=[332..432], sy=220
+const MAR_X = [1036, 1056, 1076, 1096, 1116, 1136];
+const MAR_Y = [1052, 1052, 1052, 1052, 1052, 1052];
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3); // 0:[J], 1:[K], 2:[L]
+const hud     = StringBuffer(1024);
+
+// Tracked unit pointers
+var refPtr        = 0;
+var ccPtr         = 0;
+const scvPtr      = EUDArray(4);
+const marPtr      = EUDArray(6);
+
+// Stage state & P8 Deaths telemetry (200..227)
+var tick, mode, ready, roundNum, request, pendingSetup;
+var refAlive, refUid, refOwner, refAirborne, refGrounded, refOrder;
+var refX, refY, refDx, refGasRemaining, refHp, refArrivedRight;
+var scvAlive, scvHarvesting, scvInsideCount, p1Gas, baseGas, gasGained;
+var marinesAlive, geyserMorphed, airborneGeyser, errors, age, originEmpty, peakScvEntered;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Synchronized [J]/[K]/[L] key bridge via unused P7/P8 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + KEY_J + k) != 0) {
+                if (!keyDown[k]) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    RemoveUnit(UID_SCV,      P1);
+    RemoveUnit(UID_MARINE,   P1);
+    RemoveUnit(UID_REFINERY, P1);
+    RemoveUnit(UID_CC,       P1);
+    RemoveUnit(UID_GEYSER,   P12);
+    refPtr = 0;
+    ccPtr  = 0;
+    for (var i = 0; i < 4; i++) scvPtr[i] = 0;
+    for (var j = 0; j < 6; j++) marPtr[j] = 0;
+}
+
+function resetMetrics() {
+    refAlive        = 0;
+    refUid          = 0;
+    refOwner        = 255;
+    refAirborne     = 0;
+    refGrounded     = 0;
+    refOrder        = 0;
+    refX            = 0;
+    refY            = 0;
+    refDx           = 0;
+    refGasRemaining = 0;
+    refHp           = 0;
+    refArrivedRight = 0;
+    scvAlive        = 0;
+    scvHarvesting   = 0;
+    scvInsideCount  = 0;
+    gasGained       = 0;
+    marinesAlive    = 0;
+    geyserMorphed   = 0;
+    airborneGeyser  = 0;
+    age             = 0;
+    originEmpty     = 0;
+    peakScvEntered  = 0;
+}
+
+function beginRound(nextMode) {
+    mode = nextMode;
+    roundNum += 1;
+    ready = 0;
+    clearArena();
+    resetMetrics();
+    if (mode != 0) T.enableFlyingRefinery();
+    else           T.disableFlyingRefinery();
+    SetResources(P1, SetTo, 500, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+    baseGas = 0;
+    p1Gas   = 0;
+    pendingSetup = 2;
+    aimCamera();
+}
+
+function finishSetup() {
+    // 1) Spawn completed P1 Terran Refinery on Left Island (no underlying Vespene Geyser!)
+    //    Because tech.enableFlyingRefinery() already ran before CreateUnit, CImage loads
+    //    Starport iscript (134) from birth. HP=255 (> 33% of 750) prevents burn fire during Acts 1-3
+    //    while letting 6 Lv3 Marines shoot it down in ~2.2 seconds in Act 4.
+    refPtr = spawnChecked(UID_REFINERY, P1, REF_START_X, REF_START_Y);
+    if (refPtr != 0) {
+        wwrite(refPtr + 0xD0, 5000);
+        dwwrite(refPtr + 0x08, 270 * 256);
+    }
+
+    // 2) Spawn Right Island Command Center (Invincible)
+    ccPtr = spawnChecked(UID_CC, P1, CC_X, CC_Y);
+    if (ccPtr != 0) {
+        dwwrite(ccPtr + 0xDC, dwread(ccPtr + 0xDC) | STATUS_INVINCIBLE);
+    }
+
+    // 3) Spawn 4 standby SCVs below Command Center
+    for (var s = 0; s < 4; s++) {
+        scvPtr[s] = spawnChecked(UID_SCV, P1, SCV_X[s], SCV_Y[s]);
+    }
+
+    // 4) Spawn 6 standby Marines below Refinery hover zone
+    for (var m = 0; m < 6; m++) {
+        marPtr[m] = spawnChecked(UID_MARINE, P1, MAR_X[m], MAR_Y[m]);
+    }
+
+    SetResources(P1, SetTo, 500, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+    baseGas = 0;
+    p1Gas   = 0;
+    ready   = 1;
+    age     = 0;
+    aimCamera();
+}
+
+function refreshMetrics() {
+    if (T.isAlive(refPtr)) {
+        refAlive        = 1;
+        refUid          = T.getUnitId(refPtr);
+        refOwner        = T.getOwner(refPtr);
+        refAirborne     = T.isAirborne(refPtr);
+        refGrounded     = T.isGrounded(refPtr);
+        refOrder        = T.getOrder(refPtr);
+        refX            = T.getX(refPtr);
+        refY            = T.getY(refPtr);
+        refDx           = (refX > REF_START_X) ? (refX - REF_START_X) : 0;
+        refGasRemaining = T.getResourceAmount(refPtr);
+        refHp           = T.getHp(refPtr);
+        if (refAirborne != 0 && refDx >= 240 && refOrder == ORD_NOTHING) {
+            refArrivedRight = 1;
+        } else if (refAirborne != 0 && refDx >= 244) {
+            refArrivedRight = 1;
+        } else {
+            refArrivedRight = 0;
+        }
+        geyserMorphed  = (refUid == UID_GEYSER) ? 1 : 0;
+        airborneGeyser = (refUid == UID_GEYSER && refAirborne != 0 && refOwner == 11) ? 1 : 0;
+    } else {
+        refAlive        = 0;
+        refUid          = 0;
+        refOwner        = 255;
+        refAirborne     = 0;
+        refGrounded     = 0;
+        refOrder        = 0;
+        refX            = 0;
+        refY            = 0;
+        refDx           = 0;
+        refGasRemaining = 0;
+        refHp           = 0;
+        refArrivedRight = 0;
+        geyserMorphed   = 0;
+        airborneGeyser  = 0;
+    }
+
+    // Verify Left Island origin pad has zero Refinery or leftover Vespene Geyser once lifted
+    setBox(LOC_ORIG, REF_START_X, REF_START_Y, 64);
+    if (Bring(P1, Exactly, 0, UID_REFINERY, LOC_ORIG) && Bring(P12, Exactly, 0, UID_GEYSER, LOC_ORIG)) {
+        originEmpty = 1;
+    } else {
+        originEmpty = 0;
+    }
+
+    var nScv = 0;
+    var nHarv = 0;
+    var nIn = 0;
+    for (var s = 0; s < 4; s++) {
+        var u = scvPtr[s];
+        if (T.isAlive(u)) {
+            nScv += 1;
+            var ord = bread(u + 0x4D);
+            if (ord == ORD_MOVE_GAS || ord == ORD_WAIT_GAS || ord == ORD_HARVEST_GAS || ord == ORD_RETURN_GAS) {
+                nHarv += 1;
+            }
+            if (ord == ORD_HARVEST_GAS) {
+                nIn += 1;
+            }
+        }
+    }
+    scvAlive       = nScv;
+    scvHarvesting  = nHarv;
+    scvInsideCount = nIn;
+    if (nIn > peakScvEntered) peakScvEntered = nIn;
+
+    var nMar = 0;
+    for (var m = 0; m < 6; m++) {
+        if (T.isAlive(marPtr[m])) nMar += 1;
+    }
+    marinesAlive = nMar;
+
+    p1Gas = dwread(P1_GAS);
+    if (p1Gas > baseGas) gasGained = p1Gas - baseGas;
+    else                 gasGained = 0;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2 && roundNum == 0) {
+        beginRound(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1)      beginRound(1);
+        else if (r == 2) beginRound(0);
+        else             beginRound(mode);
+        return;
+    }
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) finishSetup();
+        refreshMetrics();
+        return;
+    }
+
+    if (ready != 0) age += 1;
+    refreshMetrics();
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P12);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Terran Infantry Weapons Lv7 so 6 Marines shoot down the 270-HP airborne Refinery in ~1.9s
+    // while keeping Refinery HP = 270 (36% of 750) cleanly above the 33% Terran burn threshold.
+    bwrite(P1_UPGRADES + UPG_TERRAN_INF_WPN, 7);
+
+    // Full daylight vision placed strictly outside the playable arena (y = 768 & 1152)
+    setBox(WORK,  768,  768, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024,  768, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280,  768, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK,  768, 1152, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 1152, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 1152, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible supply & anti-victory anchors on Left Island
+    var aDep = spawnRaw(UID_DEPOT, P1, 160, 160);
+    if (aDep != 0) dwwrite(aDep + 0xDC, dwread(aDep + 0xDC) | STATUS_INVINCIBLE);
+    var aP2 = spawnRaw(UID_CC, P2, 384, 160);
+    if (aP2 != 0) dwwrite(aP2 + 0xDC, dwread(aP2 + 0xDC) | STATUS_INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,            200);
+    SetDeaths(P8, SetTo, mode,            201);
+    SetDeaths(P8, SetTo, ready,           202);
+    SetDeaths(P8, SetTo, roundNum,        203);
+    SetDeaths(P8, SetTo, refAlive,        204);
+    SetDeaths(P8, SetTo, refUid,          205);
+    SetDeaths(P8, SetTo, refOwner,        206);
+    SetDeaths(P8, SetTo, refAirborne,     207);
+    SetDeaths(P8, SetTo, refGrounded,     208);
+    SetDeaths(P8, SetTo, refOrder,        209);
+    SetDeaths(P8, SetTo, refX,            210);
+    SetDeaths(P8, SetTo, refY,            211);
+    SetDeaths(P8, SetTo, refDx,           212);
+    SetDeaths(P8, SetTo, refGasRemaining, 213);
+    SetDeaths(P8, SetTo, refHp,           214);
+    SetDeaths(P8, SetTo, refArrivedRight, 215);
+    SetDeaths(P8, SetTo, scvAlive,        216);
+    SetDeaths(P8, SetTo, scvHarvesting,   217);
+    SetDeaths(P8, SetTo, scvInsideCount,  218);
+    SetDeaths(P8, SetTo, p1Gas,           219);
+    SetDeaths(P8, SetTo, gasGained,       220);
+    SetDeaths(P8, SetTo, marinesAlive,    221);
+    SetDeaths(P8, SetTo, geyserMorphed,   222);
+    SetDeaths(P8, SetTo, airborneGeyser,  223);
+    SetDeaths(P8, SetTo, errors,          224);
+    SetDeaths(P8, SetTo, age,             225);
+    SetDeaths(P8, SetTo, originEmpty,     226);
+    SetDeaths(P8, SetTo, peakScvEntered,  227);
+}
+
+function drawHud() {
+    observe();
+    if (roundNum == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode != 0) {
+        if (airborneGeyser != 0) {
+            hud.printfAt(9, "\x03Flying Refinery: \x07AIRBORNE GEYSER!\x04 | Gas Delivered: \x07{}\x04  Remaining: {}",
+                gasGained, refGasRemaining);
+        } else if (refAirborne != 0) {
+            hud.printfAt(9, "\x03Flying Refinery: \x07AIRBORNE\x04 | Travel: \x07+{}px\x04 | Gas Delivered: \x07{}",
+                refDx, gasGained);
+        } else {
+            hud.printfAt(9, "\x03Flying Refinery: \x07LANDED\x04 | Travel: +{}px | Gas Delivered: {}",
+                refDx, gasGained);
+        }
+        hud.printAt(10, "\x07[J] Flying Refinery ON   \x04[K] Stock Refinery   [L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Stock Refinery: \x07GROUNDED (Immovable)\x04 | Gas Delivered: {}",
+            gasGained);
+        hud.printAt(10, "\x04[J] Flying Refinery ON   \x07[K] Stock Refinery   [L] Reset");
+    }
+
+    setcurpl(cp);
+}

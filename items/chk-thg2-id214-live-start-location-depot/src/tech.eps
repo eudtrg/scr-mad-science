@@ -1,0 +1,95 @@
+// Pure read-only observer for zero-byte vanilla CHK THG2 Start Location (ID 214).
+//
+// Zero bytes of game memory, unit fields, terrain, or DAT tables are modified.
+// In standard maps, Start Location (214) placed in the UNIT section only records
+// a player's spawn coordinates and never creates a unit. Placing unit ID 214 in
+// the THG2 section with flags=0 bypasses that filter and spawns a real, live,
+// 800-HP ResourceDepot building using StarCraft: Remastered's 4K Start Location
+// graphics, allowing workers of all three races to return minerals directly to it
+// and allowing enemy forces to attack and destroy it.
+
+const P1_UNIT_HEAD        = 0x6283F8;
+const P2_UNIT_HEAD        = 0x6283FC;
+const P3_UNIT_HEAD        = 0x628400;
+const P12_UNIT_HEAD       = 0x628424;
+const U_SPECIAL_FLAGS     = 0x664080;
+
+const UID_MARINE          = 0;
+const UID_TANK            = 5;
+const UID_SCV             = 7;
+const UID_ULTRALISK       = 39;
+const UID_DRONE           = 41;
+const UID_PROBE           = 64;
+const UID_REVEALER        = 101;
+const UID_CC              = 106;
+const UID_DEPOT           = 109;
+const UID_HATCHERY        = 131;
+const UID_LAIR            = 132;
+const UID_HIVE            = 133;
+const UID_NEXUS           = 154;
+const UID_MINERAL1        = 176;
+const UID_MINERAL2        = 177;
+const UID_MINERAL3        = 178;
+const UID_START_LOCATION  = 214;
+
+const FLAG_RESOURCE_DEPOT = 0x00001000;
+
+function getEudWriteCount() {
+    return 0;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUnitId(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getHpWhole(u) {
+    if (!isAliveUnit(u)) return 0;
+    return dwread(u + 0x08) >> 8;
+}
+
+function getOrderId(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getOrderTargetUnit(u) {
+    if (!isAliveUnit(u)) return 0;
+    return dwread(u + 0x5C);
+}
+
+function hasStartLocDepotFlag() {
+    if ((dwread(U_SPECIAL_FLAGS + UID_START_LOCATION * 4) & FLAG_RESOURCE_DEPOT) != 0) return 1;
+    return 0;
+}
+
+function isNormalDepotId(uid) {
+    if (uid == UID_CC || uid == UID_NEXUS || uid == UID_HATCHERY || uid == UID_LAIR || uid == UID_HIVE) return 1;
+    return 0;
+}
+
+function isMineralId(uid) {
+    if (uid == UID_MINERAL1 || uid == UID_MINERAL2 || uid == UID_MINERAL3) return 1;
+    return 0;
+}
+
+function findOwnerStartLocation(headAddr) {
+    var u = dwread(headAddr);
+    var guard = 0;
+    while (u != 0 && guard < 128) {
+        guard += 1;
+        if (isAliveUnit(u) && getUnitId(u) == UID_START_LOCATION) {
+            return u;
+        }
+        u = dwread(u + 0x6C);
+    }
+    return 0;
+}

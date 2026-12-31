@@ -1,0 +1,818 @@
+// Matryoshka three-race nested air transport showcase on flat Jungle terrain:
+//   Left staging  : 16 Blue Zealots -> 4 Gold/Blue Shuttles -> 2 Silver Dropships -> 1 Brown Overlord
+//   Center flight : Lone unarmed Overlord carries all 22 nested units across the battlefield
+//   Right outpost : 6 Red Marines + 1 Red Bunker + 1 Red Supply Depot overrun after 3-tier unpacking
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+
+// Camera and safe playfield bounds:
+//   world_y in [864, 1000] -> screen_y in [76, 212] -> video_y in [114, 318] (inside [42, 380])
+//   world_x in [706, 1280] -> screen_x in [42, 616] -> video_x in [63, 924]
+const CAM_X = 984;
+const CAM_Y = 980;
+
+// Left staging formation (4 squads of 4 Zealots -> 4 Shuttles -> 2 Dropships -> 1 Overlord)
+const SHUTTLE_X = [748, 748, 748, 748];
+const SHUTTLE_Y = [872, 912, 952, 992];
+
+const ZEALOT_DX = [-42, -24, -42, -24];
+const ZEALOT_DY = [ -8,  -8,   8,   8];
+
+const DROPSHIP_X = [794, 794];
+const DROPSHIP_Y = [892, 972];
+
+const OVERLORD_START_X = 836;
+const OVERLORD_START_Y = 932;
+
+// Right deployment waypoints (Overlord stays outside Marine range while cascading the drop)
+const OVERLORD_DROP_X = 984;
+const OVERLORD_DROP_Y = 932;
+
+const DROPSHIP_DROP_X = [1018, 1018];
+const DROPSHIP_DROP_Y = [ 898,  966];
+
+const SHUTTLE_DROP_X  = [1058, 1058, 1058, 1058];
+const SHUTTLE_DROP_Y  = [ 876,  914,  952,  990];
+
+// Enemy Red outpost (6 Marines cleanly in front of Bunker + Supply Depot footprints [1184..1280])
+const MARINE_X = [1148, 1148, 1148, 1148, 1168, 1168];
+const MARINE_Y = [ 882,  914,  946,  978,  898,  962];
+
+const BUNKER_X = 1232;
+const BUNKER_Y = 896;
+const DEPOT_X  = 1232;
+const DEPOT_Y  = 960;
+
+const ASSAULT_X = 1212;
+const ASSAULT_Y = 930;
+
+// Unit IDs
+const MARINE_UID   = 0;
+const DROPSHIP_UID = 11;
+const OVERLORD_UID = 42;
+const ZEALOT_UID   = 65;
+const SHUTTLE_UID  = 69;
+const REVEALER_UID = 101;
+const DEPOT_UID    = 109;
+const BUNKER_UID   = 125;
+const PYLON_UID    = 156;
+
+// Orders & flags & logical addresses
+const ORDER_MOVE            = 6;
+const ORDER_ATTACK_UNIT     = 10;
+const ORDER_ATTACK_MOVE     = 14;
+const ORDER_ENTER_TRANSPORT = 92;
+const ORDER_UNLOAD          = 111;
+const ORDER_MOVE_UNLOAD     = 112;
+
+const INVINCIBLE  = 0x04000000;
+const NEXT_UNIT   = 0x628438;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8;
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT            = 0;
+const PHASE_SETUP           = 1;
+const PHASE_STANDBY         = 2;
+const PHASE_PACK1_ZEALOT    = 3;
+const PHASE_PACK2_SHUTTLE   = 4;
+const PHASE_PACK3_DROPSHIP  = 5;
+const PHASE_FLIGHT          = 6;
+const PHASE_UNPACK1_DROP    = 7;
+const PHASE_UNPACK2_SHUTTLE = 8;
+const PHASE_UNPACK3_ZEALOT  = 9;
+const PHASE_ASSAULT         = 10;
+const PHASE_DONE            = 11;
+
+const STANDBY_FRAMES        = 16;   // 0.67s opening lineup
+const PACK_BEAT_FRAMES      = 4;    // brief visual beat between nesting tiers
+const UNPACK_BEAT_FRAMES    = 4;    // brief visual beat after tier emerges
+const SPREAD_FRAMES         = 12;   // 0.50s fan-out glide before issuing Order 111
+const ASSAULT_MAX_FRAMES    = 114;  // 4.75s cap for clearing enemy outpost (total ~15.8-16.2s)
+const END_HOLD_FRAMES       = 16;   // 0.67s victory hold after outpost falls
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Arena unit handles
+var overlord = 0;
+const dropships = EUDArray(2);
+const shuttles  = EUDArray(4);
+const zealots   = EUDArray(16);
+const enemies   = EUDArray(8);
+const zealotCharged    = EUDArray(16);
+const dropshipUnpacked = EUDArray(2);
+const shuttleUnpacked  = EUDArray(4);
+const zealotUnpacked   = EUDArray(16);
+
+// State & telemetry
+var tick = 0;
+var phase = 0;
+var phaseAge = 0;
+var beatWait = 0;
+var unloadIssued = 0;
+var focusStage = 0;
+var totalFrames = 0;
+var autoRun = 1;
+var ready = 0;
+var request = 0;
+var pendingSetup = 0;
+var runCount = 0;
+var resetCount = 0;
+var settleAge = 0;
+
+var techApplied = 0;
+var stage1Loaded = 0;
+var stage2Loaded = 0;
+var stage3Loaded = 0;
+var soloFlightFrames = 0;
+var unpackedDropships = 0;
+var unpackedShuttles = 0;
+var unpackedZealots = 0;
+var enemyDestroyed = 0;
+
+var overlordAlive = 0;
+var overlordX = 0;
+var overlordHp = 0;
+var activeDropships = 0;
+var activeShuttles = 0;
+var activeZealots = 0;
+var enemyAlive = 0;
+var flightStartX = 0;
+var flightEndX = 0;
+var zealotLoadedNow = 0;
+var dropshipLoadedNow = 0;
+var errors = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    return T.isAliveUnit(u);
+}
+
+// Active on the playfield (alive AND not currently hidden inside a transport).
+function activeOnMap(u) {
+    if (!alive(u)) return 0;
+    if (T.isInTransport(u)) return 0;
+    return 1;
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function orderMoveTo(u, x, y) {
+    if (!activeOnMap(u)) return;
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_MOVE);
+    bwrite(u + 0x85, 0);
+}
+
+function orderAttackMove(u, x, y) {
+    if (!activeOnMap(u)) return;
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_ATTACK_MOVE);
+    bwrite(u + 0x85, 0);
+}
+
+function orderAttackUnit(u, target) {
+    if (!activeOnMap(u) || !alive(target)) return;
+    var tx = wread(target + 0x28);
+    var ty = wread(target + 0x2A);
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_ATTACK_UNIT);
+    bwrite(u + 0x85, 0);
+}
+
+// Sync key request via unused P7/P8 alliance bits in P1's alliance row.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    // Remove inner passengers before outer carriers so transport slots unlink cleanly.
+    RemoveUnit(ZEALOT_UID,   P1);
+    RemoveUnit(SHUTTLE_UID,  P1);
+    RemoveUnit(DROPSHIP_UID, P1);
+    RemoveUnit(OVERLORD_UID, P1);
+
+    RemoveUnit(MARINE_UID, P2);
+    RemoveUnit(BUNKER_UID, P2);
+    RemoveUnit(DEPOT_UID,  P2);
+
+    overlord = 0;
+    for (var d = 0; d < 2; d++) {
+        dropships[d] = 0;
+        dropshipUnpacked[d] = 0;
+    }
+    for (var s = 0; s < 4; s++) {
+        shuttles[s] = 0;
+        shuttleUnpacked[s] = 0;
+    }
+    for (var z = 0; z < 16; z++) {
+        zealots[z] = 0;
+        zealotCharged[z] = 0;
+        zealotUnpacked[z] = 0;
+    }
+    for (var e = 0; e < 8; e++) enemies[e] = 0;
+}
+
+function resetMetrics() {
+    ready = 0;
+    phaseAge = 0;
+    beatWait = 0;
+    unloadIssued = 0;
+    focusStage = 0;
+    totalFrames = 0;
+    settleAge = 0;
+
+    techApplied = 0;
+    stage1Loaded = 0;
+    stage2Loaded = 0;
+    stage3Loaded = 0;
+    soloFlightFrames = 0;
+    unpackedDropships = 0;
+    unpackedShuttles = 0;
+    unpackedZealots = 0;
+    enemyDestroyed = 0;
+
+    overlordAlive = 0;
+    overlordX = 0;
+    overlordHp = 0;
+    activeDropships = 0;
+    activeShuttles = 0;
+    activeZealots = 0;
+    enemyAlive = 0;
+    flightStartX = 0;
+    flightEndX = 0;
+    zealotLoadedNow = 0;
+    dropshipLoadedNow = 0;
+}
+
+function startScene(runAuto) {
+    autoRun = runAuto;
+    if (runAuto) runCount += 1;
+    else resetCount += 1;
+    clearArena();
+    resetMetrics();
+    phase = PHASE_SETUP;
+    pendingSetup = 3;
+    aimCamera();
+}
+
+function refreshMetrics();
+
+function buildScene() {
+    pendingSetup = 0;
+    T.applyNestedTransport(P1);
+    techApplied = T.isNestedReady(P1);
+    if (techApplied == 0) errors += 1;
+
+    // 1) Spawn 4 squads of 4 Blue Zealots and 4 Shuttles on the left.
+    for (var s = 0; s < 4; s++) {
+        shuttles[s] = spawn(SHUTTLE_UID, P1, SHUTTLE_X[s], SHUTTLE_Y[s]);
+        for (var k = 0; k < 4; k++) {
+            var idx = s * 4 + k;
+            zealots[idx] = spawn(ZEALOT_UID, P1, SHUTTLE_X[s] + ZEALOT_DX[k], SHUTTLE_Y[s] + ZEALOT_DY[k]);
+            zealotCharged[idx] = 0;
+        }
+    }
+
+    // 2) Spawn 2 Silver Dropships behind the Shuttles.
+    for (var d = 0; d < 2; d++) {
+        dropships[d] = spawn(DROPSHIP_UID, P1, DROPSHIP_X[d], DROPSHIP_Y[d]);
+    }
+
+    // 3) Spawn 1 Brown Overlord behind the Dropships.
+    overlord = spawn(OVERLORD_UID, P1, OVERLORD_START_X, OVERLORD_START_Y);
+
+    // 4) Spawn Red enemy outpost on the right (Bunker + Supply Depot first, then 6 Marines in front).
+    enemies[6] = spawn(BUNKER_UID, P2, BUNKER_X, BUNKER_Y);
+    enemies[7] = spawn(DEPOT_UID,  P2, DEPOT_X,  DEPOT_Y);
+    for (var m = 0; m < 6; m++) {
+        enemies[m] = spawn(MARINE_UID, P2, MARINE_X[m], MARINE_Y[m]);
+    }
+
+    ready = 1;
+    phase = PHASE_STANDBY;
+    phaseAge = 0;
+    beatWait = 0;
+    refreshMetrics();
+}
+
+function issuePack1() {
+    for (var s = 0; s < 4; s++) {
+        var sh = shuttles[s];
+        for (var k = 0; k < 4; k++) {
+            var z = zealots[s * 4 + k];
+            if (activeOnMap(z) && bread(z + 0x4D) != ORDER_ENTER_TRANSPORT) {
+                T.orderBoard(z, sh);
+            }
+        }
+    }
+}
+
+function issuePack2() {
+    for (var s = 0; s < 4; s++) {
+        var sh = shuttles[s];
+        var dr = dropships[s >> 1];
+        if (activeOnMap(sh) && bread(sh + 0x4D) != ORDER_ENTER_TRANSPORT) {
+            T.orderBoard(sh, dr);
+        }
+    }
+}
+
+function issuePack3() {
+    for (var d = 0; d < 2; d++) {
+        var dr = dropships[d];
+        if (activeOnMap(dr) && bread(dr + 0x4D) != ORDER_ENTER_TRANSPORT) {
+            T.orderBoard(dr, overlord);
+        }
+    }
+}
+
+function marinesAliveCount() {
+    var c = 0;
+    for (var m = 0; m < 6; m++) {
+        if (alive(enemies[m])) c += 1;
+    }
+    return c;
+}
+
+function chargeUnpackedZealots() {
+    for (var i = 0; i < 16; i++) {
+        var z = zealots[i];
+        if (!activeOnMap(z)) continue;
+        if (zealotCharged[i] == 0) {
+            orderAttackMove(z, ASSAULT_X, ASSAULT_Y);
+            zealotCharged[i] = 1;
+        }
+    }
+
+    // Once the 6 Marines fall, focus-fire Bunker then Supply Depot so the Bunker visibly explodes.
+    if (marinesAliveCount() == 0) {
+        if (alive(enemies[6])) {
+            if (focusStage < 1 || (phaseAge & 15) == 0) {
+                focusStage = 1;
+                for (var j = 0; j < 16; j++) {
+                    var zj = zealots[j];
+                    if (activeOnMap(zj) && dwread(zj + 0x5C) != enemies[6]) {
+                        orderAttackUnit(zj, enemies[6]);
+                    }
+                }
+            }
+        } else if (alive(enemies[7])) {
+            if (focusStage < 2 || (phaseAge & 15) == 0) {
+                focusStage = 2;
+                for (var k = 0; k < 16; k++) {
+                    var zk = zealots[k];
+                    if (activeOnMap(zk) && dwread(zk + 0x5C) != enemies[7]) {
+                        orderAttackUnit(zk, enemies[7]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+function refreshMetrics() {
+    var zLoaded = 0;
+    var zActive = 0;
+    for (var z = 0; z < 16; z++) {
+        var zu = zealots[z];
+        if (T.isInTransport(zu)) zLoaded += 1;
+        else if (activeOnMap(zu)) zActive += 1;
+    }
+    zealotLoadedNow = zLoaded;
+    activeZealots = zActive;
+
+    var sLoaded = 0;
+    var sActive = 0;
+    for (var s = 0; s < 4; s++) {
+        var su = shuttles[s];
+        if (T.isInTransport(su)) sLoaded += 1;
+        else if (activeOnMap(su)) sActive += 1;
+    }
+    activeShuttles = sActive;
+
+    var dLoaded = 0;
+    var dActive = 0;
+    for (var d = 0; d < 2; d++) {
+        var du = dropships[d];
+        if (T.isInTransport(du)) dLoaded += 1;
+        else if (activeOnMap(du)) dActive += 1;
+    }
+    dropshipLoadedNow = dLoaded;
+    activeDropships = dActive;
+
+    if (alive(overlord)) {
+        overlordAlive = 1;
+        overlordX = wread(overlord + 0x28);
+        overlordHp = dwread(overlord + 0x08) / 256;
+    } else {
+        overlordAlive = 0;
+        overlordHp = 0;
+    }
+
+    var eAl = 0;
+    for (var e = 0; e < 8; e++) {
+        if (alive(enemies[e])) eAl += 1;
+    }
+    enemyAlive = eAl;
+    enemyDestroyed = 8 - eAl;
+
+    // Peak stage metrics
+    if (zLoaded > stage1Loaded) stage1Loaded = zLoaded;
+    if (sLoaded > stage2Loaded) stage2Loaded = sLoaded;
+    if (dLoaded > stage3Loaded) stage3Loaded = dLoaded;
+
+    if (phase >= PHASE_UNPACK1_DROP) {
+        var uD = 0;
+        for (var d3 = 0; d3 < 2; d3++) {
+            if (activeOnMap(dropships[d3])) dropshipUnpacked[d3] = 1;
+            if (dropshipUnpacked[d3] != 0) uD += 1;
+        }
+        unpackedDropships = uD;
+
+        var uS = 0;
+        for (var s3 = 0; s3 < 4; s3++) {
+            if (activeOnMap(shuttles[s3])) shuttleUnpacked[s3] = 1;
+            if (shuttleUnpacked[s3] != 0) uS += 1;
+        }
+        unpackedShuttles = uS;
+
+        var uZ = 0;
+        for (var z3 = 0; z3 < 16; z3++) {
+            if (activeOnMap(zealots[z3])) zealotUnpacked[z3] = 1;
+            if (zealotUnpacked[z3] != 0) uZ += 1;
+        }
+        unpackedZealots = uZ;
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 6 && phase == PHASE_BOOT) {
+        startScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1);
+        else startScene(0);
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) buildScene();
+        return;
+    }
+
+    phaseAge += 1;
+    if (phase >= PHASE_STANDBY && phase < PHASE_DONE) {
+        totalFrames += 1;
+    }
+
+    refreshMetrics();
+
+    if (phase == PHASE_STANDBY) {
+        if (autoRun != 0 && phaseAge >= STANDBY_FRAMES) {
+            phase = PHASE_PACK1_ZEALOT;
+            phaseAge = 0;
+            beatWait = 0;
+            issuePack1();
+        }
+        return;
+    }
+
+    if (phase == PHASE_PACK1_ZEALOT) {
+        if (zealotLoadedNow >= 16) {
+            beatWait += 1;
+            if (beatWait >= PACK_BEAT_FRAMES) {
+                phase = PHASE_PACK2_SHUTTLE;
+                phaseAge = 0;
+                beatWait = 0;
+                issuePack2();
+            }
+        } else if ((phaseAge & 7) == 0) {
+            issuePack1();
+        }
+        return;
+    }
+
+    if (phase == PHASE_PACK2_SHUTTLE) {
+        var sIn = 0;
+        for (var s = 0; s < 4; s++) {
+            if (T.isInTransport(shuttles[s])) sIn += 1;
+        }
+        if (sIn >= 4) {
+            beatWait += 1;
+            if (beatWait >= PACK_BEAT_FRAMES) {
+                phase = PHASE_PACK3_DROPSHIP;
+                phaseAge = 0;
+                beatWait = 0;
+                issuePack3();
+            }
+        } else if ((phaseAge & 7) == 0) {
+            issuePack2();
+        }
+        return;
+    }
+
+    if (phase == PHASE_PACK3_DROPSHIP) {
+        if (dropshipLoadedNow >= 2) {
+            beatWait += 1;
+            if (beatWait >= PACK_BEAT_FRAMES) {
+                phase = PHASE_FLIGHT;
+                phaseAge = 0;
+                beatWait = 0;
+                flightStartX = overlordX;
+                // Solo Overlord flies across the center via stock Move & Unload (Order 112).
+                T.orderMoveUnload(overlord, OVERLORD_DROP_X, OVERLORD_DROP_Y);
+            }
+        } else if ((phaseAge & 7) == 0) {
+            issuePack3();
+        }
+        return;
+    }
+
+    if (phase == PHASE_FLIGHT) {
+        if (overlordAlive == 1 && activeDropships == 0 && activeShuttles == 0 && activeZealots == 0) {
+            soloFlightFrames += 1;
+        }
+        // Transition as soon as Overlord reaches drop point and switches to Order 111 (or pops Dropship 1).
+        if (activeDropships > 0 || (alive(overlord) && bread(overlord + 0x4D) == ORDER_UNLOAD)) {
+            flightEndX = overlordX;
+            phase = PHASE_UNPACK1_DROP;
+            phaseAge = 0;
+            beatWait = 0;
+        } else if (phaseAge > 180) {
+            flightEndX = overlordX;
+            T.orderUnloadHere(overlord);
+            phase = PHASE_UNPACK1_DROP;
+            phaseAge = 0;
+            beatWait = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_UNPACK1_DROP) {
+        if (activeDropships >= 2) {
+            beatWait += 1;
+            if (beatWait >= UNPACK_BEAT_FRAMES) {
+                phase = PHASE_UNPACK2_SHUTTLE;
+                phaseAge = 0;
+                beatWait = 0;
+                unloadIssued = 0;
+                // Both Dropships glide apart briefly so 1 Overlord + 2 Dropships read clearly, then Order 111.
+                for (var d = 0; d < 2; d++) {
+                    orderMoveTo(dropships[d], DROPSHIP_DROP_X[d], DROPSHIP_DROP_Y[d]);
+                }
+            }
+        } else if (alive(overlord) && bread(overlord + 0x4D) != ORDER_UNLOAD && (phaseAge & 7) == 0) {
+            T.orderUnloadHere(overlord);
+        }
+        return;
+    }
+
+    if (phase == PHASE_UNPACK2_SHUTTLE) {
+        if (unloadIssued == 0 && phaseAge >= SPREAD_FRAMES) {
+            unloadIssued = 1;
+            for (var d2 = 0; d2 < 2; d2++) {
+                T.orderUnloadHere(dropships[d2]);
+            }
+        }
+        if (unpackedShuttles >= 4) {
+            beatWait += 1;
+            if (beatWait >= UNPACK_BEAT_FRAMES) {
+                phase = PHASE_UNPACK3_ZEALOT;
+                phaseAge = 0;
+                beatWait = 0;
+                unloadIssued = 0;
+                // All 4 Shuttles glide into a frontline arc, then immediately execute Order 111.
+                for (var s = 0; s < 4; s++) {
+                    orderMoveTo(shuttles[s], SHUTTLE_DROP_X[s], SHUTTLE_DROP_Y[s]);
+                }
+            }
+        } else if (unloadIssued != 0 && (phaseAge & 7) == 0) {
+            for (var d3 = 0; d3 < 2; d3++) {
+                var dr = dropships[d3];
+                if (activeOnMap(dr) && bread(dr + 0x4D) != ORDER_UNLOAD) {
+                    T.orderUnloadHere(dr);
+                }
+            }
+        }
+        return;
+    }
+
+    if (phase == PHASE_UNPACK3_ZEALOT) {
+        if (unloadIssued == 0 && phaseAge >= SPREAD_FRAMES) {
+            unloadIssued = 1;
+            for (var s2 = 0; s2 < 4; s2++) {
+                T.orderUnloadHere(shuttles[s2]);
+            }
+        }
+        chargeUnpackedZealots();
+        if (unpackedZealots >= 16) {
+            phase = PHASE_ASSAULT;
+            phaseAge = 0;
+            settleAge = 0;
+        } else if (unloadIssued != 0 && (phaseAge & 7) == 0) {
+            for (var s3 = 0; s3 < 4; s3++) {
+                var sh = shuttles[s3];
+                if (activeOnMap(sh) && bread(sh + 0x4D) != ORDER_UNLOAD) {
+                    T.orderUnloadHere(sh);
+                }
+            }
+        }
+        return;
+    }
+
+    if (phase == PHASE_ASSAULT) {
+        chargeUnpackedZealots();
+        if (enemyAlive == 0) {
+            if (settleAge == 0) settleAge = phaseAge;
+            if (phaseAge - settleAge >= END_HOLD_FRAMES) {
+                phase = PHASE_DONE;
+                phaseAge = 0;
+            }
+        } else if (phaseAge >= ASSAULT_MAX_FRAMES) {
+            phase = PHASE_DONE;
+            phaseAge = 0;
+        }
+        return;
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // Switch P2 player type to Human (2) so outpost Marines stay on stock Guard without Computer AI wandering.
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Apply core 2-byte technique + Overlord transport/speed upgrades before spawning.
+    T.applyNestedTransport(P1);
+    // Give P1 Protoss Ground Weapons +3 (upgrade 13) so the 16-Zealot blitz destroys the entire outpost cleanly.
+    bwrite(0x58D088 + 13, 3);
+    bwrite(0x58D2B0 + 13, 3);
+
+    // Full arena vision via off-arena Map Revealers above the playfield (zero building placement collision).
+    for (var p = 0; p < 2; p++) {
+        setBox(LOC_SRC,  760, 760, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+        setBox(LOC_SRC,  984, 760, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+        setBox(LOC_SRC, 1200, 760, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+    }
+
+    // Off-screen invincible Pylons keep both players alive across arena resets (no unit-type overlap with Depot).
+    var p1Anchor = make(PYLON_UID, P1, 160, 160);
+    if (p1Anchor != 0) dwwrite(p1Anchor + 0xDC, dwread(p1Anchor + 0xDC) | INVINCIBLE);
+    var p2Anchor = make(PYLON_UID, P2, 288, 160);
+    if (p2Anchor != 0) dwwrite(p2Anchor + 0xDC, dwread(p2Anchor + 0xDC) | INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, phase,             201);
+    SetDeaths(P8, SetTo, ready,             202);
+    SetDeaths(P8, SetTo, runCount,          203);
+    SetDeaths(P8, SetTo, resetCount,        204);
+    SetDeaths(P8, SetTo, techApplied,       205);
+    SetDeaths(P8, SetTo, stage1Loaded,      206);
+    SetDeaths(P8, SetTo, stage2Loaded,      207);
+    SetDeaths(P8, SetTo, stage3Loaded,      208);
+    SetDeaths(P8, SetTo, soloFlightFrames,  209);
+    SetDeaths(P8, SetTo, unpackedDropships, 210);
+    SetDeaths(P8, SetTo, unpackedShuttles,  211);
+    SetDeaths(P8, SetTo, unpackedZealots,   212);
+    SetDeaths(P8, SetTo, enemyDestroyed,    213);
+    SetDeaths(P8, SetTo, overlordAlive,     214);
+    SetDeaths(P8, SetTo, overlordX,         215);
+    SetDeaths(P8, SetTo, overlordHp,        216);
+    SetDeaths(P8, SetTo, activeDropships,   217);
+    SetDeaths(P8, SetTo, activeShuttles,    218);
+    SetDeaths(P8, SetTo, activeZealots,     219);
+    SetDeaths(P8, SetTo, enemyAlive,        220);
+    SetDeaths(P8, SetTo, flightStartX,      221);
+    SetDeaths(P8, SetTo, flightEndX,        222);
+    SetDeaths(P8, SetTo, totalFrames,       223);
+    var bHp = 0;
+    var dHp = 0;
+    if (alive(enemies[6])) bHp = dwread(enemies[6] + 0x08) / 256;
+    if (alive(enemies[7])) dHp = dwread(enemies[7] + 0x08) / 256;
+    SetDeaths(P8, SetTo, errors,              224);
+    SetDeaths(P8, SetTo, bHp,                 225);
+    SetDeaths(P8, SetTo, dHp,                 226);
+    SetDeaths(P8, SetTo, marinesAliveCount(), 227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_SETUP || phase == PHASE_STANDBY) {
+        hud.printAt(9, "\x03Matryoshka Air: \x0416 Zealots -> 4 Shuttles -> 2 Dropships -> 1 Overlord");
+    } else if (phase == PHASE_PACK1_ZEALOT) {
+        hud.printfAt(9, "\x03Pack 1/3: \x04Zealots boarding Shuttles \x07{}/16", zealotLoadedNow);
+    } else if (phase == PHASE_PACK2_SHUTTLE) {
+        hud.printfAt(9, "\x03Pack 2/3: \x04Shuttles boarding Dropships \x07{}/4", 4 - activeShuttles);
+    } else if (phase == PHASE_PACK3_DROPSHIP) {
+        hud.printfAt(9, "\x03Pack 3/3: \x04Dropships boarding Overlord \x07{}/2", dropshipLoadedNow);
+    } else if (phase == PHASE_FLIGHT) {
+        hud.printAt(9, "\x03In Flight: \x071 Overlord \x04carrying \x072 Dropships / 4 Shuttles / 16 Zealots");
+    } else if (phase == PHASE_UNPACK1_DROP) {
+        hud.printfAt(9, "\x03Unpack 1/3: \x04Overlord deploying Dropships \x07{}/2", unpackedDropships);
+    } else if (phase == PHASE_UNPACK2_SHUTTLE) {
+        hud.printfAt(9, "\x03Unpack 2/3: \x04Dropships deploying Shuttles \x07{}/4", unpackedShuttles);
+    } else if (phase == PHASE_UNPACK3_ZEALOT) {
+        hud.printfAt(9, "\x03Unpack 3/3: \x04Shuttles deploying Zealots \x07{}/16", unpackedZealots);
+    } else {
+        hud.printfAt(9, "\x03Assault: \x07{} Zealots \x04deployed | Enemy Outpost Destroyed \x07{}/8",
+            unpackedZealots, enemyDestroyed);
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Run   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Run   \x07[L] Reset");
+    setcurpl(cp);
+}

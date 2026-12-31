@@ -1,0 +1,414 @@
+// One battlefield, split by a black wall. Both sides have dark cannons, a gateway and a unit to click.
+//   Left : a normal gateway. A right-click on the Dragoon only sets its rally unit.
+//   Right: the power gateway. The same right-click moves the base power to that unit.
+//   [1] / [2] select the left / right gateway, [L] resets the field.
+//
+// The field of a provider is 6 tiles wide at its lower edge. Units stand on that edge, 142 px below the
+// cannon row, so exactly three cannons are lit at a time. Both gateways stand just outside of the field.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_DST  = $L("Location 2");
+const LOC_AREA = $L("Location 3");
+
+const VK_ARRAY   = 0x596A18;
+const GROUND_ARM = 0x6636B8;    // ground weapon, 1 byte per unit type
+const AIR_ARM    = 0x6616E0;    // air weapon,    1 byte per unit type
+const MAX_HP     = 0x662350;    // 4 bytes per unit type, 256 = 1 hit point
+const NEEDS_POWER = 0x80000;
+const NO_WEAPON  = 130;
+const SELECTION  = 0x6284E8;    // selected units of player 1
+
+const KEY_L = 0x4C;
+
+const UID_ZERGLING = 37;
+const UID_REVEALER = 101;
+const UID_GATEWAY  = 160;
+const UID_CANNON   = 162;
+
+const CAM_X = 1016;
+const CAM_Y = 464;
+
+const ROW_Y  = 320;             // cannon row
+const UNIT_Y = 462;             // carrier lane
+const GATE_Y = 496;
+
+const LEFT_COUNT  = 3;
+const RIGHT_COUNT = 6;
+const LEFT_X0     = 736;
+const RIGHT_X0    = 960;        // cannons are 64 px apart
+
+const GATE_L_X = 768;
+const GATE_R_X = 1280;
+const HOME_L_X = 828;
+const HOME_1_X = 1024;          // below the middle of the left group
+const HOME_2_X = 1208;          // below the middle of the right group
+
+const HELPER_X = 1984;          // far corner, never visible
+const HELPER_Y = 1984;
+
+const TRIM_OFF = 4;             // two spare player colors: near black and cyan
+const TRIM_ON  = 5;
+
+const WAVE     = 8;
+const WAVE_TWO = 6;
+const WAVE_THREE = 6;
+const LING_HP  = 20;            // one cannon shot each, the same on both sides
+const DELAY_1  = 10;            // frames between the first lights and the attack
+const DELAY_2  = 6;
+const SETTLE   = 3;
+
+const hud    = StringBuffer(1024);
+const cannL  = EUDArray(LEFT_COUNT);
+const cannR  = EUDArray(RIGHT_COUNT);
+const lingL  = EUDArray(WAVE);
+const lingR  = EUDArray(WAVE);
+const lingB  = EUDArray(WAVE_TWO);
+const lingC  = EUDArray(WAVE_THREE);
+const goneR  = EUDArray(WAVE);  // 1 = this Zergling already got its attack order
+
+var gateL, gateR, unitL, unit1, unit2;
+var tick, sTick, camLeft, ready, errors, resets, prevL;
+var litL, litA, litB, mask, aliveL, aliveR, maxLit, slides;
+var waveAt1, waveAt2, wave1, wave2, wave3, killL, killR, killB, killC;
+var carrierNo, rallyNo, loopSeen, sideOpen;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(T.NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(T.NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function spawnGate(x) {
+    boxLoc(LOC_WORK, x, GATE_Y, 4);
+    var u = T.spawnClickThrough(UID_GATEWAY, LOC_WORK, P1);
+    if (u == 0) errors += 1;
+    T.makeInvincible(u);
+    return u;
+}
+
+function spawnCannons() {
+    for (var i = 0; i < LEFT_COUNT; i++)  cannL[i] = spawnU(UID_CANNON, P1, LEFT_X0 + i * 64, ROW_Y);
+    for (var k = 0; k < RIGHT_COUNT; k++) cannR[k] = spawnU(UID_CANNON, P1, RIGHT_X0 + k * 64, ROW_Y);
+}
+
+// ---------------------------------------------------------------------------
+// Attackers
+// ---------------------------------------------------------------------------
+function sendArea(owner, x0, x1, order, x, y) {
+    setloc(LOC_AREA, x0, 256, x1, 512);
+    boxLoc(LOC_DST, x, y, 4);
+    if (order == 0) Order(UID_ZERGLING, owner, LOC_AREA, Move, LOC_DST);
+    else            Order(UID_ZERGLING, owner, LOC_AREA, Attack, LOC_DST);
+}
+
+function startWaveOne() {
+    for (var i = 0; i < WAVE; i++) {
+        var y = 366 + (i & 3) * 18;
+        var d = (i >> 2) * 26 + (i & 1) * 8;
+        lingL[i] = spawnU(UID_ZERGLING, P3, 664 - d, y);
+        lingR[i] = spawnU(UID_ZERGLING, P2, 1356 + d, y);
+        goneR[i] = 0;
+    }
+    sendArea(P3, 320, 896, 1, 800, 372);
+    sendArea(P2, 1328, 1824, 0, 1024, 396);     // run past the dark group, straight to the lit one
+    wave1 = 1;
+}
+
+function startWaveTwo() {
+    for (var i = 0; i < WAVE_TWO; i++) {
+        var y = 370 + (i % 3) * 22;
+        lingB[i] = spawnU(UID_ZERGLING, P2, 1356 + (i / 3) * 28, y);
+    }
+    sendArea(P2, 1328, 1824, 1, 1216, 372);
+    wave2 = 1;
+}
+
+// Comes while the carrier walks: these run along the row, so the lit cannons that follow it open fire.
+function startWaveThree() {
+    for (var i = 0; i < WAVE_THREE; i++) {
+        var y = 372 + (i % 3) * 20;
+        lingC[i] = spawnU(UID_ZERGLING, P2, 1348 + (i / 3) * 44, y);
+    }
+    sendArea(P2, 1320, 1824, 0, 1056, 392);
+    wave3 = 1;
+}
+
+function isLing(u, owner) {
+    if (T.isAlive(u) == 0) return 0;
+    if (wread(u + 0x64) != UID_ZERGLING) return 0;
+    if (bread(u + 0x4C) != owner) return 0;
+    return 1;
+}
+
+function trackLings() {
+    for (var i = 0; i < WAVE; i++) {
+        if (lingL[i] != 0) {
+            if (isLing(lingL[i], 2) == 0) { lingL[i] = 0; killL += 1; }
+        }
+        if (lingR[i] != 0) {
+            if (isLing(lingR[i], 1) == 0) { lingR[i] = 0; killR += 1; }
+            else if (goneR[i] == 0) {
+                const x = wread(lingR[i] + 0x28);
+                if (x < 1130) {
+                    goneR[i] = 1;
+                    sendArea(P2, x - 6, x + 6, 1, 1024, 360);
+                }
+            }
+        }
+    }
+    for (var k = 0; k < WAVE_TWO; k++) {
+        if (lingB[k] != 0) {
+            if (isLing(lingB[k], 1) == 0) { lingB[k] = 0; killB += 1; }
+        }
+    }
+    for (var m = 0; m < WAVE_THREE; m++) {
+        if (lingC[m] != 0) {
+            if (isLing(lingC[m], 1) == 0) { lingC[m] = 0; killC += 1; }
+        }
+    }
+}
+
+// The lit cannons of the right side reach over the wall. They leave the left attackers alone for as
+// long as the left cannons are dark. One lit cannon on the left would open fire like any other.
+function setSide(open) {
+    const cp = getcurpl();
+    setcurpl(P1);
+    if (open != 0) SetAllianceStatus(P3, Enemy);
+    else           SetAllianceStatus(P3, Ally);
+    setcurpl(cp);
+    sideOpen = open;
+}
+
+// ---------------------------------------------------------------------------
+// A dark cannon and an idle lit cannon look the same in the original game. The trim shows the real
+// power state of each cannon. It is paint only: the cannon still belongs to player 1.
+function paintTrim(u, lit) {
+    if (T.isAlive(u) == 0) return;
+    const spr = dwread(u + 0x0C);
+    if (lit != 0) bwrite(spr + 0x0A, TRIM_ON);
+    else          bwrite(spr + 0x0A, TRIM_OFF);
+}
+
+function countPower() {
+    litL = 0; litA = 0; litB = 0; mask = 0; aliveL = 0; aliveR = 0;
+    // New cannons count as lit until the engine has counted their power for the first time.
+    const settled = (sTick >= SETTLE) ? 1 : 0;
+    for (var i = 0; i < LEFT_COUNT; i++) {
+        if (T.isAlive(cannL[i])) aliveL += 1;
+        else                     cannL[i] = 0;
+        const pl = T.isPowered(cannL[i]) * settled;
+        if (pl != 0) litL += 1;
+        paintTrim(cannL[i], pl);
+    }
+    for (var k = 0; k < RIGHT_COUNT; k++) {
+        if (T.isAlive(cannR[k])) aliveR += 1;
+        else                     cannR[k] = 0;
+        const pr = T.isPowered(cannR[k]) * settled;
+        paintTrim(cannR[k], pr);
+        if (pr != 0) {
+            mask |= 1 << k;
+            if (k < 3) litA += 1;
+            else       litB += 1;
+        }
+    }
+    if (ready != 0 && litA + litB > maxLit) maxLit = litA + litB;
+    if (carrierNo == 2) {
+        if (mask == 56) slides |= 1;
+        if (mask == 28) slides |= 2;
+        if (mask == 14) slides |= 4;
+    }
+}
+
+function readLinks() {
+    const r = T.getRallyUnit(gateR);
+    carrierNo = 0;
+    if (r != 0) carrierNo = 9;
+    if (r == unit1) carrierNo = 1;
+    if (r == unit2) carrierNo = 2;
+    if (r == gateR) loopSeen += 1;
+    const l = T.getRallyUnit(gateL);
+    rallyNo = 0;
+    if (l != 0) rallyNo = 9;
+    if (l == unitL) rallyNo = 1;
+    if (l == gateL) loopSeen += 1;
+}
+
+function sendHome(uid, u, x) {
+    if (T.isAlive(u) == 0) { errors += 1; return; }
+    const ux = T.getX(u);
+    const uy = T.getY(u);
+    if (T.absDiff(ux, x) < 4 && T.absDiff(uy, UNIT_Y) < 4) return;
+    boxLoc(LOC_WORK, ux, uy, 2);
+    boxLoc(LOC_DST, x, UNIT_Y, 4);
+    MoveUnit(1, uid, P1, LOC_WORK, LOC_DST);
+    boxLoc(LOC_WORK, x, UNIT_Y, 12);
+    Order(uid, P1, LOC_WORK, Move, LOC_DST);
+}
+
+function clearWaves() {
+    RemoveUnit(UID_ZERGLING, P2);
+    RemoveUnit(UID_ZERGLING, P3);
+    for (var i = 0; i < WAVE; i++) { lingL[i] = 0; lingR[i] = 0; }
+    for (var k = 0; k < WAVE_TWO; k++) lingB[k] = 0;
+    for (var m = 0; m < WAVE_THREE; m++) lingC[m] = 0;
+    waveAt1 = 0; waveAt2 = 0; wave1 = 0; wave2 = 0; wave3 = 0;
+    killL = 0; killR = 0; killB = 0; killC = 0;
+}
+
+// The gateways and the clicked units stay for the whole game. Only links, cannons and attackers reset.
+function resetField() {
+    resets += 1;
+    T.clearRallyUnit(gateL);
+    T.clearRallyUnit(gateR);
+    clearWaves();
+    RemoveUnit(UID_CANNON, P1);
+    spawnCannons();
+    sendHome(T.UID_DRAGOON, unitL, HOME_L_X);
+    sendHome(T.UID_DRAGOON, unit1, HOME_1_X);
+    sendHome(T.UID_ZEALOT,  unit2, HOME_2_X);
+    maxLit = 0; slides = 0; sTick = 0;
+}
+
+function initStage() {
+    // The clicked units only carry the power here, so they do not fight.
+    bwrite(GROUND_ARM + T.UID_DRAGOON, NO_WEAPON);
+    bwrite(AIR_ARM + T.UID_DRAGOON, NO_WEAPON);
+    bwrite(GROUND_ARM + T.UID_ZEALOT, NO_WEAPON);
+
+    dwwrite(MAX_HP + UID_ZERGLING * 4, LING_HP * 256);
+
+    // A dark gateway takes no orders. Both gateways run without power, so both accept the same click.
+    dwwrite(T.TRAITS + UID_GATEWAY * 4, dwread(T.TRAITS + UID_GATEWAY * 4) & (0xFFFFFFFF - NEEDS_POWER));
+
+    for (var i = 0; i < 4; i++) {
+        boxLoc(LOC_WORK, 640 + 256 * i, 160, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, 640 + 256 * i, 672, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+
+    gateL = spawnGate(GATE_L_X);
+    gateR = spawnGate(GATE_R_X);
+    spawnCannons();
+    unitL = spawnU(T.UID_DRAGOON, P1, HOME_L_X, UNIT_Y);
+    unit1 = spawnU(T.UID_DRAGOON, P1, HOME_1_X, UNIT_Y);
+    unit2 = spawnU(T.UID_ZEALOT,  P1, HOME_2_X, UNIT_Y);
+    T.makeInvincible(unitL);
+    T.makeInvincible(unit1);
+    T.makeInvincible(unit2);
+
+    const cp = getcurpl();
+    setcurpl(P2); SetAllianceStatus(P3, Ally);  SetAllianceStatus(P1, Enemy);
+    setcurpl(P3); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P1, Enemy);
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp);
+    setSide(0);
+    camLeft = 4;
+    aimCamera();
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0 && ready != 0) resetField();
+    prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    sTick += 1;
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (tick == 4) {
+        if (T.registerSwitch(gateR) == 0) errors += 1;
+    }
+    if (tick == 8) {
+        if (T.setGroup(0, 1, gateL) == 0) errors += 1;
+        if (T.setGroup(0, 2, gateR) == 0) errors += 1;
+    }
+    if (tick == 20) ready = 1;
+    readKeys();
+
+    if (tick > 6) {
+        readLinks();
+        boxLoc(LOC_WORK, HELPER_X, HELPER_Y, 8);
+        T.stepSwitch(gateR, LOC_WORK, P1);
+    }
+    countPower();
+    if (ready == 0) return;
+    if (litL != 0 && sideOpen == 0) setSide(1);
+    if (litL == 0 && sideOpen != 0) setSide(0);
+
+    if (waveAt1 == 0 && litA == 3 && carrierNo == 1) waveAt1 = sTick + DELAY_1;
+    if (waveAt1 != 0 && wave1 == 0 && sTick >= waveAt1) startWaveOne();
+    if (waveAt2 == 0 && litB == 3 && carrierNo == 2) waveAt2 = sTick + DELAY_2;
+    if (waveAt2 != 0 && wave2 == 0 && sTick >= waveAt2) startWaveTwo();
+    if (wave2 != 0 && wave3 == 0 && carrierNo == 2 && mask == 28) startWaveThree();
+    trackLings();
+}
+
+// 1 / 2 = the left / right gateway is selected, 9 = something else, 0 = nothing.
+function selectedNo() {
+    const u = dwread(SELECTION);
+    if (u == 0) return 0;
+    if (u == gateL) return 1;
+    if (u == gateR) return 2;
+    return 9;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,             200);
+    SetDeaths(P8, SetTo, sTick,            201);
+    SetDeaths(P8, SetTo, ready,            202);
+    SetDeaths(P8, SetTo, carrierNo,        203);
+    SetDeaths(P8, SetTo, rallyNo,          204);
+    SetDeaths(P8, SetTo, litL,             205);
+    SetDeaths(P8, SetTo, litA,             206);
+    SetDeaths(P8, SetTo, litB,             207);
+    SetDeaths(P8, SetTo, mask,             208);
+    SetDeaths(P8, SetTo, maxLit,           209);
+    SetDeaths(P8, SetTo, slides,           210);
+    SetDeaths(P8, SetTo, aliveL,           211);
+    SetDeaths(P8, SetTo, aliveR,           212);
+    SetDeaths(P8, SetTo, wave1,            213);
+    SetDeaths(P8, SetTo, wave2 + wave3,    214);
+    SetDeaths(P8, SetTo, killL,            215);
+    SetDeaths(P8, SetTo, killR,            216);
+    SetDeaths(P8, SetTo, killB,            217);
+    SetDeaths(P8, SetTo, T.recounts,       218);
+    SetDeaths(P8, SetTo, T.rejected,       219);
+    SetDeaths(P8, SetTo, loopSeen,         220);
+    SetDeaths(P8, SetTo, T.getX(unit2),    221);
+    SetDeaths(P8, SetTo, killC,            222);
+    SetDeaths(P8, SetTo, T.isAlive(unit2), 223);
+    SetDeaths(P8, SetTo, resets,           224);
+    SetDeaths(P8, SetTo, selectedNo(),     225);
+    SetDeaths(P8, SetTo, T.isAlive(gateR), 226);
+    SetDeaths(P8, SetTo, errors,           227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x13\x03Lit cannons   \x04Normal gateway {}/3   \x07Power gateway {}/6", litL, litA + litB);
+    hud.printAt(10, "\x13\x04[1] [2] Select a gateway, then right-click a unit or the ground   [L] Reset");
+    setcurpl(cp);
+}

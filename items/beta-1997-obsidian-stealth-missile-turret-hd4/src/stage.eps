@@ -1,0 +1,363 @@
+// Bright snowfield stage: silver Missile Turrets (left) vs 1997 beta black ones (right).
+//   Start : both pairs sweep through all directions in step
+//   [J]   : three Overlords fly down the middle, all four turrets track and fire
+//   [K]   : one Siege Tank drives in from each side and blows the turrets up
+//   [L]   : reset
+import tech as T;
+
+const LOC_WORK   = $L("Location 1");
+const LOC_TARGET = $L("Location 2");
+const LOC_ARENA  = $L("Location 3");
+
+// screen_x = world_x - 704, screen_y = world_y - 780
+const CAM_X = 1024;
+const CAM_Y = 972;
+
+const UID_TANK        = 5;
+const UID_TANK_TURRET = 6;
+const UID_OVERLORD    = 42;
+const UID_REVEALER    = 101;
+const UID_CC          = 106;
+const UID_TURRET      = 124;
+
+const NEXT_UNIT    = 0x628438;
+const VK_ARRAY     = 0x596A18;
+const PLAYER_TYPE  = 0x57EEE8;
+const ALLIANCE_TBL = 0x58D634;
+const UPGRADE_TBL  = 0x58D2B0; // + player * 46 + upgrade
+const UPG_OVERLORD_SPEED = 26;
+const TANK_DAMAGE  = 0x656EB0 + 11 * 2; // Weapons.dat Damage Amount, tank mode cannon
+
+const STATUS_INVINCIBLE = 0x04000000;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const MODE_SWEEP = 1;
+const MODE_AIR   = 2;
+const MODE_TANKS = 3;
+
+const PAIR     = 2;
+const SILVER_X = [ 832,  928];
+const BLACK_X  = [1216, 1120];
+const ROW_Y    = 928;
+
+const AIR_CNT  = 3;
+const AIR_X    = [ 976, 1024, 1072];
+const AIR_Y    = [ 716,  684,  716];
+const AIR_HP   = 60; // percent
+
+const TANK_CNT  = 2;
+const TANK_X    = [ 648, 1400];
+const TANK_STOP = [ 748, 1300];
+
+const hud = StringBuffer(1024);
+
+const silver = EUDArray(PAIR);
+const black  = EUDArray(PAIR);
+const airs   = EUDArray(AIR_CNT);
+const tanks  = EUDArray(TANK_CNT);
+
+var tick         = 0;
+var mode         = MODE_SWEEP;
+var modeAge      = 0;
+var ready        = 0;
+var pendingBuild = 0;
+var pendingMode  = 0;
+var prevJ        = 0;
+var prevK        = 0;
+var prevL        = 0;
+var prevDir      = 0;
+
+// Counters for the automatic check
+var silverAlive  = 0;
+var blackAlive   = 0;
+var blackTurns   = 0;
+var dirMismatch  = 0;
+var silverFire   = 0;
+var blackFire    = 0;
+var airKills     = 0;
+var destroyed    = 0;
+var cleanFrames  = 0;
+var stockOk      = 0;
+var resets       = 0;
+var errors       = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(LOC_WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    if (uid == UID_TANK && wread(u + 0x64) == UID_TANK_TURRET) {
+        u = dwread(u + 0x70);
+    }
+    if (u == 0 || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearArena() {
+    RemoveUnit(UID_TURRET,   P1);
+    RemoveUnit(UID_OVERLORD, P2);
+    RemoveUnit(UID_TANK,     P2);
+    for (var i = 0; i < PAIR; i++)     { silver[i] = 0; black[i] = 0; }
+    for (var a = 0; a < AIR_CNT; a++)  airs[a] = 0;
+    for (var t = 0; t < TANK_CNT; t++) tanks[t] = 0;
+}
+
+function faceNorth(u) {
+    if (!isAlive(u)) return;
+    bwrite(u + 0x21, 0);
+}
+
+function buildTurrets() {
+    clearArena();
+
+    T.restoreStock();
+    for (var s = 0; s < PAIR; s++) silver[s] = spawnUnit(UID_TURRET, P1, SILVER_X[s], ROW_Y, 12);
+
+    T.applyBlackTurret();
+    for (var b = 0; b < PAIR; b++) black[b] = spawnUnit(UID_TURRET, P1, BLACK_X[b], ROW_Y, 12);
+    T.restoreStock();
+
+    // Same starting direction, so silver and black show the same angle at the same time
+    for (var i = 0; i < PAIR; i++) {
+        faceNorth(silver[i]);
+        faceNorth(black[i]);
+    }
+
+    airKills    = 0;
+    destroyed   = 0;
+    cleanFrames = 0;
+    mode        = MODE_SWEEP;
+    modeAge     = 0;
+    ready       = 1;
+    aimCamera();
+}
+
+function startAir() {
+    if (mode != MODE_SWEEP) return;
+    for (var i = 0; i < AIR_CNT; i++) airs[i] = spawnUnit(UID_OVERLORD, P2, AIR_X[i], AIR_Y[i], 8);
+    setloc(LOC_ARENA, 640, 640, 1408, 1248);
+    ModifyUnitHitPoints(All, UID_OVERLORD, P2, LOC_ARENA, AIR_HP);
+    boxLoc(LOC_TARGET, CAM_X, 940, 16);
+    Order(UID_OVERLORD, P2, LOC_ARENA, Move, LOC_TARGET);
+    mode    = MODE_AIR;
+    modeAge = 0;
+}
+
+function driveTank(i) {
+    tanks[i] = spawnUnit(UID_TANK, P2, TANK_X[i], ROW_Y, 8);
+    boxLoc(LOC_ARENA, TANK_X[i], ROW_Y, 24);
+    boxLoc(LOC_TARGET, TANK_STOP[i], ROW_Y, 8);
+    Order(UID_TANK, P2, LOC_ARENA, Move, LOC_TARGET);
+}
+
+function startTanks() {
+    if (mode == MODE_TANKS) return;
+    RemoveUnit(UID_OVERLORD, P2);
+    driveTank(0);
+    driveTank(1);
+    mode    = MODE_TANKS;
+    modeAge = 0;
+}
+
+function reset() {
+    resets += 1;
+    clearArena();
+    T.restoreStock();
+    pendingBuild = 14;
+    mode    = MODE_SWEEP;
+    modeAge = 0;
+}
+
+function sample() {
+    stockOk = T.isStockRestored();
+
+    var sCnt = 0;
+    var bCnt = 0;
+    for (var i = 0; i < PAIR; i++) {
+        if (isAlive(silver[i])) {
+            sCnt += 1;
+            if (bread(silver[i] + 0x56) > 0) silverFire += 1;
+        }
+        if (isAlive(black[i])) {
+            bCnt += 1;
+            if (bread(black[i] + 0x56) > 0) blackFire += 1;
+        }
+    }
+    silverAlive = sCnt;
+    blackAlive  = bCnt;
+
+    if (mode == MODE_SWEEP && bCnt == PAIR && sCnt == PAIR) {
+        var d = bread(black[0] + 0x21);
+        if (d != prevDir) {
+            prevDir = d;
+            blackTurns += 1;
+        }
+        if (airKills == 0 && d != bread(silver[0] + 0x21)) dirMismatch += 1;
+    }
+
+    if (mode == MODE_AIR && modeAge > 0) {
+        var aCnt = 0;
+        for (var a = 0; a < AIR_CNT; a++) {
+            if (isAlive(airs[a])) aCnt += 1;
+        }
+        airKills = AIR_CNT - aCnt;
+    }
+
+    if (mode == MODE_TANKS) {
+        destroyed = PAIR + PAIR - sCnt - bCnt;
+        if (destroyed == PAIR + PAIR) cleanFrames += 1;
+    }
+}
+
+function keyDown(vk) {
+    if (bread(VK_ARRAY + vk) != 0) return 1;
+    return 0;
+}
+
+function stepStage() {
+    tick += 1;
+    if (tick == 2) {
+        buildTurrets();
+        sample();
+        return;
+    }
+
+    // A key press is handled one frame after it is seen.
+    if (pendingMode != 0) {
+        var pm = pendingMode;
+        pendingMode = 0;
+        if (pm == 1)      startAir();
+        else if (pm == 2) startTanks();
+        else              reset();
+        sample();
+        return;
+    }
+    var kj = keyDown(KEY_J);
+    var kk = keyDown(KEY_K);
+    var kl = keyDown(KEY_L);
+    if (pendingBuild == 0 && ready != 0) {
+        if (kj == 1 && prevJ == 0) pendingMode = 1;
+        if (kk == 1 && prevK == 0) pendingMode = 2;
+        if (kl == 1 && prevL == 0) pendingMode = 3;
+    }
+    prevJ = kj;
+    prevK = kk;
+    prevL = kl;
+
+    if (pendingBuild > 0) {
+        pendingBuild -= 1;
+        if (pendingBuild == 0) buildTurrets();
+        sample();
+        return;
+    }
+
+    modeAge += 1;
+
+    sample();
+}
+
+function initStage() {
+    T.init();
+
+    for (var p = 0; p < 6; p++) RemoveUnit("(any unit)", p);
+
+    // P2 only follows the stage orders, no default computer behaviour.
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+
+    bwrite(ALLIANCE_TBL + 0 * 12 + 1, 0);
+    bwrite(ALLIANCE_TBL + 1 * 12 + 0, 0);
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    bwrite(UPGRADE_TBL + 1 * 46 + UPG_OVERLORD_SPEED, 1);
+    wwrite(TANK_DAMAGE, 250); // one shell per turret keeps the last part short
+
+    // Off-screen bases so that nobody is defeated
+    var c1 = spawnUnit(UID_CC, P1, 160, 160, 16);
+    if (c1 != 0) dwwrite(c1 + 0xDC, dwread(c1 + 0xDC) | STATUS_INVINCIBLE);
+    var c2 = spawnUnit(UID_CC, P2, 480, 160, 16);
+    if (c2 != 0) dwwrite(c2 + 0xDC, dwread(c2 + 0xDC) | STATUS_INVINCIBLE);
+
+    for (var rp = 0; rp < 2; rp++) {
+        boxLoc(LOC_WORK,  768,  700, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, rp);
+        boxLoc(LOC_WORK, 1024,  700, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, rp);
+        boxLoc(LOC_WORK, 1280,  700, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, rp);
+        boxLoc(LOC_WORK,  768, 1248, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, rp);
+        boxLoc(LOC_WORK, 1024, 1248, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, rp);
+        boxLoc(LOC_WORK, 1280, 1248, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, rp);
+    }
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,        200);
+    SetDeaths(P8, SetTo, mode,        201);
+    SetDeaths(P8, SetTo, ready,       202);
+    SetDeaths(P8, SetTo, silverAlive, 203);
+    SetDeaths(P8, SetTo, blackAlive,  204);
+    SetDeaths(P8, SetTo, blackTurns,  205);
+    SetDeaths(P8, SetTo, dirMismatch, 206);
+    SetDeaths(P8, SetTo, silverFire,  207);
+    SetDeaths(P8, SetTo, blackFire,   208);
+    SetDeaths(P8, SetTo, airKills,    209);
+    SetDeaths(P8, SetTo, destroyed,   210);
+    SetDeaths(P8, SetTo, cleanFrames, 211);
+    SetDeaths(P8, SetTo, stockOk,     212);
+    SetDeaths(P8, SetTo, resets,      213);
+    SetDeaths(P8, SetTo, modeAge,     214);
+    SetDeaths(P8, SetTo, errors,      227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (mode == MODE_SWEEP) {
+        hud.printfAt(9, "\x03Left: \x04Silver Turret (normal)   \x03Right: \x07Black Turret (1997 beta)");
+        hud.printAt(10, "\x04[J] Air Raid   [K] Tanks   [L] Reset");
+    } else if (mode == MODE_AIR) {
+        hud.printfAt(9, "\x03Left: \x04Silver Turret (normal)   \x03Right: \x07Black Turret (1997 beta)   \x04Overlords down: \x07{}/{}", airKills, AIR_CNT);
+        hud.printAt(10, "\x07[J] Air Raid   \x04[K] Tanks   [L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Left: \x04Silver Turret (normal)   \x03Right: \x07Black Turret (1997 beta)   \x04Destroyed: \x07{}/4", destroyed);
+        hud.printAt(10, "\x04[J] Air Raid   \x07[K] Tanks   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

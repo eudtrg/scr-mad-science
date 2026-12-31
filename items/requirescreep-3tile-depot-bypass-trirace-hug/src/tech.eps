@@ -1,0 +1,108 @@
+// Tri-Race 0px Resource Depot Hug via a single 1-bit RequiresCreep patch.
+//
+// Setting the RequiresCreep bit (0x00020000) in units.dat Special Ability Flags
+// (0x664080 + uid * 4, 4B) for Terran Command Center (106), Protoss Nexus (154),
+// and Zerg Hatchery (131) routes placement validation into the creep-building
+// branch instead of the standard ground-building branch, completely bypassing
+// the 3-tile ResourceDepot clearance scan around minerals and vespene geysers.
+//
+// Result on purple Zerg creep:
+//   - Terran Command Center lands at 0 px flush beside mineral patches.
+//   - Protoss Probe warps a Nexus directly onto Zerg creep at 0 px beside minerals.
+//   - Zerg Drone morphs a Hatchery at 0 px flush beside mineral patches.
+//   - All three retain their ResourceDepot flag so SCVs, Probes, and Drones
+//     harvest and return resources at zero-distance speed.
+//
+// Zero per-frame hooks, zero fake resource triggers, exact stock restoration.
+
+const UID_CC              = 106;
+const UID_HATCHERY        = 131;
+const UID_NEXUS           = 154;
+
+const U_SPECIAL_FLAGS     = 0x664080; // units.dat Special Ability Flags (4B x 228)
+const FLAG_REQUIRES_CREEP = 0x00020000;
+
+const STATUS_COMPLETED    = 0x00000001;
+const STATUS_IN_AIR       = 0x00000004;
+
+var saved         = 0;
+var bakCCFlags    = 0;
+var bakNexusFlags = 0;
+var bakHatchFlags = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAirborne(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_IN_AIR) != 0) return 1;
+    return 0;
+}
+
+function isGrounded(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_IN_AIR) == 0) return 1;
+    return 0;
+}
+
+function isCompleted(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_COMPLETED) != 0) return 1;
+    return 0;
+}
+
+function saveStockFlags() {
+    if (saved != 0) return 1;
+    bakCCFlags    = dwread(U_SPECIAL_FLAGS + UID_CC * 4);
+    bakNexusFlags = dwread(U_SPECIAL_FLAGS + UID_NEXUS * 4);
+    bakHatchFlags = dwread(U_SPECIAL_FLAGS + UID_HATCHERY * 4);
+    saved = 1;
+    return 1;
+}
+
+function setCCCreep(on) {
+    saveStockFlags();
+    if (on != 0) dwwrite(U_SPECIAL_FLAGS + UID_CC * 4, bakCCFlags | FLAG_REQUIRES_CREEP);
+    else         dwwrite(U_SPECIAL_FLAGS + UID_CC * 4, bakCCFlags);
+    return 1;
+}
+
+function setNexusCreep(on) {
+    saveStockFlags();
+    if (on != 0) dwwrite(U_SPECIAL_FLAGS + UID_NEXUS * 4, bakNexusFlags | FLAG_REQUIRES_CREEP);
+    else         dwwrite(U_SPECIAL_FLAGS + UID_NEXUS * 4, bakNexusFlags);
+    return 1;
+}
+
+function setHatcheryCreep(on) {
+    saveStockFlags();
+    if (on != 0) dwwrite(U_SPECIAL_FLAGS + UID_HATCHERY * 4, bakHatchFlags | FLAG_REQUIRES_CREEP);
+    else         dwwrite(U_SPECIAL_FLAGS + UID_HATCHERY * 4, bakHatchFlags);
+    return 1;
+}
+
+function restoreAllStock() {
+    if (saved == 0) return 0;
+    dwwrite(U_SPECIAL_FLAGS + UID_CC * 4,       bakCCFlags);
+    dwwrite(U_SPECIAL_FLAGS + UID_NEXUS * 4,    bakNexusFlags);
+    dwwrite(U_SPECIAL_FLAGS + UID_HATCHERY * 4, bakHatchFlags);
+    return 1;
+}
+
+function hasCCCreep() {
+    if ((dwread(U_SPECIAL_FLAGS + UID_CC * 4) & FLAG_REQUIRES_CREEP) != 0) return 1;
+    return 0;
+}
+
+function hasNexusCreep() {
+    if ((dwread(U_SPECIAL_FLAGS + UID_NEXUS * 4) & FLAG_REQUIRES_CREEP) != 0) return 1;
+    return 0;
+}
+
+function hasHatcheryCreep() {
+    if ((dwread(U_SPECIAL_FLAGS + UID_HATCHERY * 4) & FLAG_REQUIRES_CREEP) != 0) return 1;
+    return 0;
+}

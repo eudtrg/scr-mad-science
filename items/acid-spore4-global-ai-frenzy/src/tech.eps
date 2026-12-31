@@ -1,0 +1,71 @@
+// Pure read-only observer for the vanilla 4-Acid-Spore Computer AI frenzy rule.
+//
+// Zero memory writes are needed to trigger the mechanic:
+//   - Every 9 frames, the engine checks each active unit's Acid Spore stack count.
+//   - At 3 or fewer spores, no AI broadcast fires.
+//   - At 4 or more spores, the engine broadcasts a forced aggro alert to enemy Computer AI
+//     units within 20 tiles (ground + air) and 40 tiles (air) that currently hold no auto-target.
+//   - Each alerted AI unit locks onto the spored unit when that spored unit's current order target
+//     belongs to the AI unit's owner (satisfied cleanly with zero damage when an unarmed Science
+//     Vessel holds a native Follow order on an enemy unit of that owner).
+
+const CUNIT_BASE        = 0x59CCA8;
+const CUNIT_STRIDE      = 336;
+const ORDER_FOLLOW      = 49;
+const ORDER_COMPUTER_AI = 156;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getAcidSporeCount(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x126);
+}
+
+// Computer units that carry stock Guard AI transition from Guard (2) to ComputerAI (156)
+// and hold order 156 while idle; units without Guard AI revert immediately to order 2/3.
+function hasComputerAI(u) {
+    if (!isAliveUnit(u)) return 0;
+    if (bread(u + 0x4D) == ORDER_COMPUTER_AI) return 1;
+    return 0;
+}
+
+function isFollowingTarget(u, target) {
+    if (!isAliveUnit(u) || !isAliveUnit(target)) return 0;
+    if (bread(u + 0x4D) != ORDER_FOLLOW) return 0;
+    if (dwread(u + 0x5C) != target) return 0;
+    return 1;
+}
+
+function isTargetingUnit(u, target) {
+    if (!isAliveUnit(u) || target == 0) return 0;
+    if (dwread(u + 0x5C) == target || dwread(u + 0x7C) == target) return 1;
+    return 0;
+}
+
+function getHp(u) {
+    if (!isAliveUnit(u)) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function getX(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function encodeUnitTag(u) {
+    if (!isAliveUnit(u)) return 0;
+    var idx = (u - CUNIT_BASE) / CUNIT_STRIDE + 1;
+    var gen = bread(u + 0xA5) & 0x1F;
+    return (idx + gen * 2048) & 0xFFFF;
+}

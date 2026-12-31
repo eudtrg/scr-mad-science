@@ -1,0 +1,331 @@
+// Stage for the sleeping guards. The guards are placed in the map and put to sleep by the map's own
+// trigger. This file only sends in the visitors, aims the camera, draws two HUD lines and counts.
+//
+// Both SCVs walk in on the same frame.
+//   LEFT  : 6 Zealots without the trigger. They kill the SCV between their two rows.
+//   RIGHT : front pack (6) and rear pack (4) with the trigger. The SCV strolls up and down between
+//           the six Zealots until the left one dies, then walks on and leaves. After that one Marine
+//           shoots one Zealot: the front pack wakes up, the rear pack sleeps on.
+//           The SCV must never stop there: an idle SCV sometimes attacks the enemy next to it.
+import tech as T;
+
+const LOC_CAMERA   = $L("Camera");
+const LOC_L_START  = $L("Left SCV Start");
+const LOC_L_GOAL   = $L("Left SCV Goal");
+const LOC_R_START  = $L("Right SCV Start");
+const LOC_R_LANE   = $L("Sleeping Guards");
+const LOC_R_WEST   = $L("Right SCV Walk West");
+const LOC_R_EAST   = $L("Right SCV Walk East");
+const LOC_R_TURN   = $L("Right SCV Turn");
+const LOC_R_EXIT   = $L("Right SCV Exit");
+const LOC_M_START  = $L("Marine Start");
+const LOC_M_STAND  = $L("Marine Stand");
+
+const NEXT_UNIT = 0x628438;
+
+// World position of the screen corner and of the points the SCV passes
+const OX = 720;
+const OY = 616;
+const DIVIDER_X = OX + 320;
+const PACK_SPLIT_X = OX + 416;
+const PATH_Y   = OY + 65;
+const MIDDLE_X = OX + 532;
+const WEST_X   = OX + 488;
+const EAST_X   = OX + 576;
+const TURN_X   = OX + 408;
+const NEAR_PX  = 12;   // give the next order this far before the goal, so the SCV never stops
+
+const ENTER_TICK  = 40;   // frame when both SCVs walk in
+const LEAVE_DELAY = 4;    // the right SCV walks on this many frames after the left kill
+const END_HOLD    = 40;   // the pack stands at home at least this long
+const END_TICK    = 366;  // the show ends here or later, so every run has the same length
+
+const HOME_PX = 2;
+const MOVE_ORDER = 6;
+
+const hud = StringBuffer(1024);
+
+var tick  = 0;
+var phase = 0;   // 1 both SCVs, 2 left SCV dead, 3 Marine comes, 4 front pack awake, 5 Marine dead, 6 back home
+var errors = 0;
+
+const leftU  = EUDArray(6);
+const frontU = EUDArray(6);
+const frontX = EUDArray(6);
+const frontY = EUDArray(6);
+const woke   = EUDArray(6);
+const rearU  = EUDArray(4);
+const rearX  = EUDArray(4);
+const rearY  = EUDArray(4);
+var leftN = 0;
+var frontN = 0;
+var rearN = 0;
+
+var scvL = 0;
+var scvR = 0;
+var marine = 0;
+var leg = 0;          // right SCV: 1 walking west, 2 walking east, 3 to the turn, 4 leaving
+
+// The moment the left SCV dies, seen from the right lane
+var enterGap = 999;     // frames between the two entries
+var killScvHp = 0;
+var killScvOff = 999;   // px from the right SCV to the middle of the front pack
+var killAsleep = 0;
+var scvNotMoving = 0;   // frames the right SCV was not on a move order
+var scvLeftTick = 0;    // the right SCV is off the screen
+var hitPhase = 0;       // phase on the frame of the first hit: 3 means the Marine was already there
+
+var leftDeadTick = 0;
+var hitTick = 0;
+var wokeAllTick = 0;
+var marineDeadTick = 0;
+var homeTick = 0;
+var done = 0;
+
+var frontLife0 = 0;
+var firstDamage = 0;
+var frontAsleep = 0;
+var rearAsleep = 0;
+var frontAlive = 0;
+var frontHome = 0;
+var frontWoke = 0;
+var leftAlive = 0;
+var leftAsleepMax = 0;
+var minAsleepBefore = 99;
+var minRearAsleep = 99;
+var frontMoveBefore = 0;
+var frontMoveAfter = 0;
+var rearMove = 0;
+var scvHp = 0;
+var scvMinHp = 999;
+var scvPassed = 0;
+var nearFront = 999;
+var nearRear = 999;
+
+function aimCamera() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAMERA);
+    setcurpl(cp);
+}
+
+function enter(uid, loc) {
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, P1);
+    if (u == 0 || dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+// Remember every guard and its post. They are already standing in the map.
+function initStage() {
+    var u = dwread(T.FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 200) {
+        if (wread(u + T.U_TYPE) == T.UID_ZEALOT) {
+            var x = wread(u + T.U_X);
+            var y = wread(u + T.U_Y);
+            if (x < DIVIDER_X) {
+                if (leftN < 6) leftU[leftN] = u;
+                leftN += 1;
+            } else if (x > PACK_SPLIT_X) {
+                if (frontN < 6) {
+                    frontU[frontN] = u;
+                    frontX[frontN] = x;
+                    frontY[frontN] = y;
+                    frontLife0 += T.lifeOf(u);
+                }
+                frontN += 1;
+            } else {
+                if (rearN < 4) {
+                    rearU[rearN] = u;
+                    rearX[rearN] = x;
+                    rearY[rearN] = y;
+                }
+                rearN += 1;
+            }
+        }
+        u = dwread(u + T.U_NEXT);
+        guard += 1;
+    }
+    if (leftN != 6 || frontN != 6 || rearN != 4) errors += 100;
+    aimCamera();
+}
+
+function stepRightScv() {
+    if (leg <= 2 && leftDeadTick != 0 && tick >= leftDeadTick + LEAVE_DELAY) {
+        leg = 3;
+        Order("Terran SCV", P1, "Anywhere", Move, LOC_R_TURN);
+    } else if (leg == 1 && T.distTo(scvR, WEST_X, PATH_Y) <= NEAR_PX) {
+        leg = 2;
+        Order("Terran SCV", P1, LOC_R_LANE, Move, LOC_R_EAST);
+    } else if (leg == 2 && T.distTo(scvR, EAST_X, PATH_Y) <= NEAR_PX) {
+        leg = 1;
+        Order("Terran SCV", P1, LOC_R_LANE, Move, LOC_R_WEST);
+    } else if (leg == 3 && T.distTo(scvR, TURN_X, PATH_Y) <= NEAR_PX) {
+        leg = 4;
+        scvPassed = 1;
+        Order("Terran SCV", P1, "Anywhere", Move, LOC_R_EXIT);
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    if (tick <= 4) aimCamera();
+
+    if (tick == ENTER_TICK) {
+        phase = 1;
+        leg = 1;
+        scvL = enter(T.UID_SCV, LOC_L_START);
+        scvR = enter(T.UID_SCV, LOC_R_START);
+        Order("Terran SCV", P1, LOC_L_START, Move, LOC_L_GOAL);
+        Order("Terran SCV", P1, LOC_R_START, Move, LOC_R_WEST);
+    }
+    if (phase == 1 || phase == 2) {
+        stepRightScv();
+        if (leg == 4 && wread(scvR + T.U_Y) < OY - 30) {
+            phase = 3;
+            scvLeftTick = tick;
+            marine = enter(T.UID_MARINE, LOC_M_START);
+            Order("Terran Marine", P1, LOC_M_START, Move, LOC_M_STAND);
+        }
+    }
+    if (phase == 6 && done == 0 && tick >= homeTick + END_HOLD && tick >= END_TICK) done = 1;
+}
+
+function watchGuards() {
+    var life = 0;
+    frontAsleep = 0;
+    frontAlive = 0;
+    frontHome = 0;
+    for (var i = 0; i < 6; i++) {
+        var u = frontU[i];
+        if (T.isAlive(u) == 0) continue;
+        frontAlive += 1;
+        life += T.lifeOf(u);
+        var m = T.distTo(u, frontX[i], frontY[i]);
+        if (m <= HOME_PX) frontHome += 1;
+        if (T.isAsleep(u) == 1) frontAsleep += 1;
+        else if (hitTick != 0 && woke[i] == 0) {
+            woke[i] = 1;
+            frontWoke += 1;
+        }
+        if (hitTick == 0) {
+            if (m > frontMoveBefore) frontMoveBefore = m;
+        } else if (m > frontMoveAfter) frontMoveAfter = m;
+        if (leg >= 1 && leg <= 4 && T.isAlive(scvR) == 1) {
+            var g = T.distTo(scvR, wread(u + T.U_X), wread(u + T.U_Y));
+            if (g < nearFront) nearFront = g;
+        }
+    }
+
+    rearAsleep = 0;
+    for (var i = 0; i < 4; i++) {
+        var u = rearU[i];
+        if (T.isAsleep(u) == 1) rearAsleep += 1;
+        var m = T.distTo(u, rearX[i], rearY[i]);
+        if (m > rearMove) rearMove = m;
+        if (leg >= 1 && leg <= 4 && T.isAlive(scvR) == 1) {
+            var g = T.distTo(scvR, wread(u + T.U_X), wread(u + T.U_Y));
+            if (g < nearRear) nearRear = g;
+        }
+    }
+    if (rearAsleep < minRearAsleep) minRearAsleep = rearAsleep;
+
+    leftAlive = 0;
+    var ls = 0;
+    for (var i = 0; i < 6; i++) {
+        if (T.isAlive(leftU[i]) == 1) leftAlive += 1;
+        if (T.isAsleep(leftU[i]) == 1) ls += 1;
+    }
+    if (ls > leftAsleepMax) leftAsleepMax = ls;
+
+    // The first shot is the first drop of the front pack's life
+    if (hitTick == 0 && life < frontLife0) {
+        hitTick = tick;
+        firstDamage = frontLife0 - life;
+        hitPhase = phase;
+        phase = 4;
+        for (var i = 0; i < 6; i++) {
+            if (T.isAsleep(frontU[i]) == 0) {
+                woke[i] = 1;
+                frontWoke += 1;
+            }
+        }
+    }
+    if (hitTick == 0 && frontAsleep + rearAsleep < minAsleepBefore) minAsleepBefore = frontAsleep + rearAsleep;
+    if (wokeAllTick == 0 && frontWoke == 6) wokeAllTick = tick;
+}
+
+function observeStage() {
+    watchGuards();
+
+    if (enterGap == 999 && T.isAlive(scvL) == 1 && T.isAlive(scvR) == 1) enterGap = tick - ENTER_TICK;
+    if (scvL != 0 && leftDeadTick == 0 && T.isAlive(scvL) == 0) {
+        leftDeadTick = tick;
+        phase = 2;
+        killScvHp = T.hpOf(scvR);
+        killScvOff = T.distTo(scvR, MIDDLE_X, PATH_Y);
+        killAsleep = frontAsleep + rearAsleep;
+    }
+    if (scvR != 0) {
+        scvHp = T.hpOf(scvR);
+        if (scvHp < scvMinHp) scvMinHp = scvHp;
+        if (tick > ENTER_TICK + 1 && scvLeftTick == 0 && bread(scvR + T.U_ORDER) != MOVE_ORDER) scvNotMoving += 1;
+    }
+    if (marine != 0 && marineDeadTick == 0 && T.isAlive(marine) == 0) {
+        marineDeadTick = tick;
+        phase = 5;
+    }
+    if (phase == 5 && frontHome == 6) {
+        homeTick = tick;
+        phase = 6;
+    }
+
+    SetDeaths(P8, SetTo, scvNotMoving,                193);
+    SetDeaths(P8, SetTo, hitPhase,                    194);
+    SetDeaths(P8, SetTo, enterGap,                    195);
+    SetDeaths(P8, SetTo, killScvHp,                   196);
+    SetDeaths(P8, SetTo, killScvOff,                  197);
+    SetDeaths(P8, SetTo, killAsleep,                  198);
+    SetDeaths(P8, SetTo, scvLeftTick,                 199);
+    SetDeaths(P8, SetTo, tick,                        200);
+    SetDeaths(P8, SetTo, phase,                       201);
+    SetDeaths(P8, SetTo, leftDeadTick,                202);
+    SetDeaths(P8, SetTo, scvMinHp,                    203);
+    SetDeaths(P8, SetTo, scvPassed,                   204);
+    SetDeaths(P8, SetTo, minAsleepBefore,             205);
+    SetDeaths(P8, SetTo, frontMoveBefore,             206);
+    SetDeaths(P8, SetTo, nearFront,                   207);
+    SetDeaths(P8, SetTo, nearRear,                    208);
+    SetDeaths(P8, SetTo, hitTick,                     209);
+    SetDeaths(P8, SetTo, firstDamage,                 210);
+    SetDeaths(P8, SetTo, frontWoke,                   211);
+    SetDeaths(P8, SetTo, wokeAllTick,                 212);
+    SetDeaths(P8, SetTo, frontMoveAfter,              213);
+    SetDeaths(P8, SetTo, minRearAsleep,               214);
+    SetDeaths(P8, SetTo, rearMove,                    215);
+    SetDeaths(P8, SetTo, marineDeadTick,              216);
+    SetDeaths(P8, SetTo, frontAlive,                  217);
+    SetDeaths(P8, SetTo, frontHome,                   218);
+    SetDeaths(P8, SetTo, homeTick,                    219);
+    SetDeaths(P8, SetTo, leftAlive,                   220);
+    SetDeaths(P8, SetTo, leftAsleepMax,               221);
+    SetDeaths(P8, SetTo, frontAsleep,                 222);
+    SetDeaths(P8, SetTo, rearAsleep,                  223);
+    SetDeaths(P8, SetTo, scvHp,                       224);
+    SetDeaths(P8, SetTo, leftN + frontN + rearN,      225);
+    SetDeaths(P8, SetTo, done,                        226);
+    SetDeaths(P8, SetTo, errors,                      227);
+}
+
+function drawHud() {
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03LEFT: \x04normal guards  |  \x03RIGHT: \x07one Order trigger, value 3 \x04(0 Move, 1 Patrol, 2 Attack)");
+    hud.printfAt(10, "\x03RIGHT front pack: \x07{} of 6 asleep   \x03rear pack: \x07{} of 4 asleep", frontAsleep, rearAsleep);
+    setcurpl(cp);
+}

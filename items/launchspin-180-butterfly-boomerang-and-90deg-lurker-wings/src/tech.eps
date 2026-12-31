@@ -1,0 +1,150 @@
+// LaunchSpin 180-degree butterfly boomerang & 90-degree Lurker twin-wing spine core.
+//
+// Modes:
+//   - Scene 1 [H]: Pure 1B LaunchSpin only on Halo Rockets (103) and Longbolt Missile (29).
+//   - Scene 2 [J]: Elite tri-race boomerang showcase (Scout 74, Dragoon 66, Yamato Gun 30)
+//                  with lifetime & safe turn speed tuning (all >= 20, never 0).
+//   - Scene 3 [K]: Pure 1B LaunchSpin = 64 only on Lurker Subterranean Spines (109).
+//   - Reset   [L]: Restores every modified weapons.dat and flingy.dat byte to stock.
+
+const W_LAUNCH_SPIN  = 0x657888;  // weapons.dat col 19 (1B x 130)
+const W_REMOVE_AFTER = 0x657040;  // weapons.dat col 9  (1B x 130)
+const F_TURN_SPEED   = 0x6C9E20;  // flingy.dat  col 4  (1B x 209)
+
+const WEP_TURRET   = 29;   // Longbolt Missile      (F#146)
+const WEP_YAMATO   = 30;   // Yamato Gun            (F#158)
+const WEP_DRAGOON  = 66;   // Phase Disruptor       (F#159)
+const WEP_SCOUT    = 74;   // Anti-Matter Missiles  (F#154)
+const WEP_VALKYRIE = 103;  // Halo Rockets          (F#202)
+const WEP_LURKER   = 109;  // Subterranean Spines   (F#203)
+
+const FLG_SCOUT    = 154;  // Scout Anti-Matter missile
+const FLG_YAMATO   = 158;  // Yamato fireball
+const FLG_DRAGOON  = 159;  // Dragoon Phase Disruptor
+
+const SPIN_BOOMERANG = 120; // ~168.75 deg backward butterfly launch
+const SPIN_LURKER_90 = 64;  // exact 90.0 deg perpendicular wings
+
+const WEP_LIST = [29, 30, 66, 74, 103, 109];
+const WEP_CNT  = 6;
+
+const FLG_LIST = [154, 158, 159];
+const FLG_CNT  = 3;
+
+const origSpin = EUDArray(6);
+const origLife = EUDArray(6);
+const origTurn = EUDArray(3);
+
+var inited = 0;
+
+function init() {
+    if (inited != 0) return;
+    for (var i = 0; i < WEP_CNT; i++) {
+        var w = WEP_LIST[i];
+        origSpin[i] = bread(W_LAUNCH_SPIN + w);
+        origLife[i] = bread(W_REMOVE_AFTER + w);
+    }
+    for (var j = 0; j < FLG_CNT; j++) {
+        var f = FLG_LIST[j];
+        origTurn[j] = bread(F_TURN_SPEED + f);
+    }
+    inited = 1;
+}
+
+function restoreAll() {
+    init();
+    for (var i = 0; i < WEP_CNT; i++) {
+        var w = WEP_LIST[i];
+        bwrite(W_LAUNCH_SPIN + w, origSpin[i]);
+        bwrite(W_REMOVE_AFTER + w, origLife[i]);
+    }
+    for (var j = 0; j < FLG_CNT; j++) {
+        var f = FLG_LIST[j];
+        bwrite(F_TURN_SPEED + f, origTurn[j]);
+    }
+}
+
+function applyScene1Stock() {
+    restoreAll();
+}
+
+function applyScene1Boomerang() {
+    restoreAll();
+    bwrite(W_LAUNCH_SPIN + WEP_TURRET,   SPIN_BOOMERANG);
+    bwrite(W_LAUNCH_SPIN + WEP_VALKYRIE, SPIN_BOOMERANG);
+}
+
+function applyScene2TriRace() {
+    restoreAll();
+    // Scout: crisp white-smoke twin-heart boomerangs
+    bwrite(W_LAUNCH_SPIN  + WEP_SCOUT,   SPIN_BOOMERANG);
+    bwrite(W_REMOVE_AFTER + WEP_SCOUT,   255);
+    bwrite(F_TURN_SPEED   + FLG_SCOUT,   20);
+
+    // Dragoon: glowing neon-blue plasma boomerangs
+    bwrite(W_LAUNCH_SPIN  + WEP_DRAGOON, SPIN_BOOMERANG);
+    bwrite(F_TURN_SPEED   + FLG_DRAGOON, 28);
+
+    // Battlecruiser Yamato: blazing golden giant fireball boomerangs
+    bwrite(W_LAUNCH_SPIN  + WEP_YAMATO,  SPIN_BOOMERANG);
+    bwrite(F_TURN_SPEED   + FLG_YAMATO,  24);
+}
+
+function applyScene3Lurker90() {
+    restoreAll();
+    bwrite(W_LAUNCH_SPIN + WEP_LURKER, SPIN_LURKER_90);
+}
+
+function getSpin(w) {
+    return bread(W_LAUNCH_SPIN + w);
+}
+
+function isAllRestored() {
+    if (inited == 0) return 0;
+    for (var i = 0; i < WEP_CNT; i++) {
+        var w = WEP_LIST[i];
+        if (bread(W_LAUNCH_SPIN + w) != origSpin[i]) return 0;
+        if (bread(W_REMOVE_AFTER + w) != origLife[i]) return 0;
+    }
+    for (var j = 0; j < FLG_CNT; j++) {
+        var f = FLG_LIST[j];
+        if (bread(F_TURN_SPEED + f) != origTurn[j]) return 0;
+    }
+    return 1;
+}
+
+function isScene1Pure1B() {
+    if (inited == 0) return 0;
+    for (var i = 0; i < WEP_CNT; i++) {
+        var w = WEP_LIST[i];
+        if (bread(W_REMOVE_AFTER + w) != origLife[i]) return 0;
+        if (w == WEP_TURRET || w == WEP_VALKYRIE) {
+            if (bread(W_LAUNCH_SPIN + w) != SPIN_BOOMERANG) return 0;
+        } else {
+            if (bread(W_LAUNCH_SPIN + w) != origSpin[i]) return 0;
+        }
+    }
+    for (var j = 0; j < FLG_CNT; j++) {
+        var f = FLG_LIST[j];
+        if (bread(F_TURN_SPEED + f) != origTurn[j]) return 0;
+    }
+    return 1;
+}
+
+function isScene3Pure1B() {
+    if (inited == 0) return 0;
+    for (var i = 0; i < WEP_CNT; i++) {
+        var w = WEP_LIST[i];
+        if (bread(W_REMOVE_AFTER + w) != origLife[i]) return 0;
+        if (w == WEP_LURKER) {
+            if (bread(W_LAUNCH_SPIN + w) != SPIN_LURKER_90) return 0;
+        } else {
+            if (bread(W_LAUNCH_SPIN + w) != origSpin[i]) return 0;
+        }
+    }
+    for (var j = 0; j < FLG_CNT; j++) {
+        var f = FLG_LIST[j];
+        if (bread(F_TURN_SPEED + f) != origTurn[j]) return 0;
+    }
+    return 1;
+}

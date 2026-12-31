@@ -1,0 +1,68 @@
+// Medic nova: the moment a Medic starts to heal, a blast goes off where the patient stands.
+// It kills the enemies around him and does nothing to the patient.
+//
+// When healing starts, the game sends the "healing" animation to every picture of the Medic, and
+// her shadow is one of them. The shadow gets the script of the Infested Terran, in which this
+// animation means "fire the ground weapon". The Medic is aiming at her patient, so the shot
+// appears there. When the patient is healthy, her own script ends the order and the next patient
+// sets off the next blast. Nothing has to run every frame.
+//
+//   1) Shadow: runs the full Infested Terran script. The shadow has all pictures that it needs.
+//   2) Weapon: Plague, because it appears on the spot of the target. 300 damage as it is.
+//   3) Blast: splash that spares the owner, with a radius. Plague itself has none.
+//   4) Damage type: the one of Plague does almost nothing, so take the one that ignores armor.
+//   5) Target: "mechanical only". Splash never spares the unit that the shot was aimed at, not even
+//      a friend, and here that is the patient. He is organic, so this condition leaves him out.
+//      Medics can only heal organic units, so no patient is ever hurt.
+//   6) Enemies have to be mechanical. Vehicles are; for all others call hurts() once.
+//
+// A Medic keeps the shadow that she was born with. Medics made before enable() stay normal, and
+// disable() does not change the ones that are already there.
+// No Defilers on the same map: their Plague is changed. SCVs can repair the types given to hurts().
+
+const SHADOW = 945;                          // shadow picture of the Medic
+const MEDIC  = 34;
+const PLAGUE = 60;
+
+const FULL_SCRIPT   = 0x66D4D8 + SHADOW;         // 1 byte per picture
+const SCRIPT        = 0x66EC48 + SHADOW * 4;     // 4 bytes per picture
+const GROUND_WEAPON = 0x6636B8 + MEDIC;          // 1 byte per unit type
+const BLAST_TYPE    = 0x6566F8 + PLAGUE;         // 1 byte per weapon
+const DAMAGE_TYPE   = 0x657258 + PLAGUE;
+const TARGETS       = 0x657998 + PLAGUE * 2;     // 2 bytes per weapon
+const RADIUS_FULL    = 0x656888 + PLAGUE * 2;    // 2 bytes per weapon
+const RADIUS_HALF    = 0x6570C8 + PLAGUE * 2;
+const RADIUS_QUARTER = 0x657780 + PLAGUE * 2;
+
+const SCRIPT_INFESTED = 6;
+const SCRIPT_SHADOW   = 275;
+const SPARE_OWNER     = 3;
+const IGNORE_ARMOR    = 4;
+const MECHANICAL_ONLY = 0x0004;
+
+const UNIT_FLAGS = 0x664080;                     // 4 bytes per unit type
+const MECHANICAL = 0x40000000;
+
+// Medics made from now on set off the blast.
+function enable() {
+    bwrite(FULL_SCRIPT, 1);
+    dwwrite(SCRIPT, SCRIPT_INFESTED);
+    bwrite(GROUND_WEAPON, PLAGUE);
+    bwrite(BLAST_TYPE, SPARE_OWNER);
+    bwrite(DAMAGE_TYPE, IGNORE_ARMOR);
+    wwrite(TARGETS, wread(TARGETS) | MECHANICAL_ONLY);
+    wwrite(RADIUS_FULL, 48);
+    wwrite(RADIUS_HALF, 64);
+    wwrite(RADIUS_QUARTER, 80);
+}
+
+// Medics made from now on are normal again. The weapon stays, the others still need it.
+function disable() {
+    bwrite(FULL_SCRIPT, 0);
+    dwwrite(SCRIPT, SCRIPT_SHADOW);
+}
+
+// The blast hurts this unit type from now on.
+function hurts(uid) {
+    dwwrite(UNIT_FLAGS + uid * 4, dwread(UNIT_FLAGS + uid * 4) | MECHANICAL);
+}

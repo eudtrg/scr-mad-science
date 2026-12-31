@@ -1,0 +1,645 @@
+// Stage for readysound-106-oob-building-hatch-crossrace-voice-possession (Desert arena).
+// Zero bytes modified in any DAT table. Off-screen Hatcheries supply vanilla Larvae via
+// standard larva spawning, moved into the arena and morphed into buildings via Order 42.
+//
+// 3 Interactive Modes ([H]/[J]/[K] + [L] Reset):
+//   [H] Aldaris 3x   : Forge (Valkyrie) -> Pylon (Ultralisk) -> Observatory (Inf. Kerrigan)
+//   [J] Cross-Race   : Zerg Beacon (Arbiter) -> Psi Disrupter (Gantrithor) -> Overmind Cocoon (Scantid)
+//   [K] Combat Proof : 2 Photon Cannons hatch (Zergling) beside a Pylon & annihilate enemy raiders
+import tech as T;
+
+const WORK           = $L("Location 1");
+const WORK2          = $L("Location 2");
+const LOC_TARGET     = $L("Location 3");
+
+// Camera centered at (1024, 960):
+//   screen_x (640x480) = 320 + (world_x - 1024)
+//   screen_y (640x480) = 192 + (world_y - 960)
+// Safe playfield video_y [42..380] -> screen_y [28..253] -> world_y [796..1021].
+const CAM_X          = 1024;
+const CAM_Y          = 960;
+
+// Unit IDs
+const UID_MARINE     = 0;
+const UID_LARVA      = 35;
+const UID_EGG        = 36;
+const UID_ZERGLING   = 37;
+const UID_OVERLORD   = 42;
+const UID_REVEALER   = 101;
+const UID_HATCHERY   = 131;
+const UID_PYLON      = 156;
+const UID_OBS        = 159;
+const UID_CANNON     = 162;
+const UID_FORGE      = 166;
+const UID_DISRUPTER  = 190;
+const UID_ZBEACON    = 194;
+const UID_COCOON     = 201;
+
+// Logical addresses (read-only stage observation / synchronized key input)
+const NEXT_UNIT      = 0x628438;
+const P1_UNIT_HEAD   = 0x6283F8;
+const P2_UNIT_HEAD   = 0x6283FC;
+const ALLIANCE_BASE  = 0x58D634;
+const KEYS           = 0x596A18;
+const EVENT_X        = 0x57FD34; // Last spacebar alert X (updated by ready-sound ping)
+const EVENT_Y        = 0x57FD38; // Last spacebar alert Y (updated by ready-sound ping)
+
+const STATUS_INVINC  = 0x04000000;
+const ORDER_NOTHING2 = 23;
+const ORDER_SPAWN_L  = 78;
+
+// Off-screen nursery coordinates (far outside viewport)
+const NURSERY_MAX_X  = 740;
+const NURSERY_MAX_Y  = 340;
+const HATCH_X        = [160, 320, 480, 640];
+const HATCH_Y        = 160;
+
+// 7 showcase building IDs for cold-load audio warmup & verification
+const WARMUP_COUNT   = 7;
+const WARMUP_BIDS    = [UID_FORGE, UID_PYLON, UID_OBS, UID_ZBEACON, UID_DISRUPTER, UID_COCOON, UID_CANNON];
+const WARMUP_X       = [128, 288, 448, 608, 128, 288, 448];
+const WARMUP_Y       = [448, 448, 448, 448, 576, 576, 576];
+
+// Mode 1 [H]: Aldaris 3x Possession (spaced 6 tiles = 192px apart)
+// First hatch waits ~28 frames (+0.83s lead-in) so the eggs pulse visibly and
+// the full Valkyrie voice line plays cleanly after recording startup.
+const H_BIDS         = [UID_FORGE, UID_PYLON, UID_OBS];
+const H_X            = [832, 1024, 1216];
+const H_Y            = [912,  912,  912];
+const H_TIMERS       = [ 28,   84,  124];
+
+// Mode 2 [J]: Cross-Race Bosses (spaced 6.5 tiles = 208px apart for 5x3 Psi Disrupter)
+const J_BIDS         = [UID_ZBEACON, UID_DISRUPTER, UID_COCOON];
+const J_X            = [816, 1024, 1232];
+const J_Y            = [912,  912,  912];
+const J_TIMERS       = [  8,   64,  114];
+
+// Mode 3 [K]: Combat Proof (1 live Pylon + 2 hatching Photon Cannons + 5 raiders)
+const K_PYLON_X      = 912;
+const K_PYLON_Y      = 912;
+const K_BIDS         = [UID_CANNON, UID_CANNON];
+const K_X            = [1008, 1008];
+const K_Y            = [ 864,  960];
+const K_TIMERS       = [   8,   34];
+
+const RAIDER_COUNT   = 5;
+const RAIDER_UIDS    = [UID_ZERGLING, UID_ZERGLING, UID_ZERGLING, UID_MARINE, UID_MARINE];
+const RAIDER_X       = [1256, 1256, 1256, 1292, 1292];
+const RAIDER_Y       = [ 868,  912,  956,  890,  934];
+
+// Synchronized key relay buffers ([H]=1, [J]=2, [K]=3, [L]=4)
+const pkt            = Db(8);
+const keyHeld        = EUDArray(4);
+const hud            = StringBuffer(1024);
+
+// Persistent off-screen Hatcheries
+const hatcheries     = EUDArray(4);
+const warmupUnits    = EUDArray(7);
+
+// Active mode morph slots (max 3 per mode)
+const slotUnit       = EUDArray(3);
+const slotBid        = EUDArray(3);
+const slotX          = EUDArray(3);
+const slotY          = EUDArray(3);
+const slotTimer      = EUDArray(3);
+const slotState      = EUDArray(3); // 0=need larva, 1=morphing larva, 2=egg timer set, 3=hatched
+
+var slotCount        = 0;
+var kPylonUnit       = 0;
+var raidersSpawned   = 0;
+
+// Stage state & telemetry
+var tick             = 0;
+var mode             = 0;
+var ready            = 0;
+var roundNum         = 0;
+var modeAge          = 0;
+var prewarmDone      = 0;
+var hatchedTotal     = 0;
+var seenBuildingMask = 0;
+var readyEventHits   = 0;
+var modeHatched      = 0;
+var eggsActive       = 0;
+var cannonsAlive     = 0;
+var cannonsPowered   = 0;
+var enemiesAlive     = 0;
+var enemiesKilled    = 0;
+var nurseryLarvae    = 0;
+var errors           = 0;
+var lastEventMatch   = 0;
+var lastHatchedBid   = 0;
+var prevEventX       = 0;
+var prevEventY       = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnInvincible(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    else dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INVINC);
+    return u;
+}
+
+// Synchronized 4-key input bridge ([H]=1, [J]=2, [K]=3, [L]=4) using unused P6..P8 alliance cells.
+function sendKey(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(ALLIANCE_BASE + p) & 3) << (2 * p);
+    }
+    links |= (n & 1) << 10;
+    links |= (n & 2) << 11;
+    links |= (n & 4) << 12;
+    bwrite(pkt, 0x0E);
+    dwwrite(pkt + 1, links);
+    QueueGameCommand(pkt, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 4; k++) {
+            var vk = 0x49 + k;
+            if (k == 0) vk = 0x48; // H, J, K, L
+            if (bread(KEYS + vk) != 0) {
+                if (keyHeld[k] == 0) sendKey(k + 1);
+                keyHeld[k] = 1;
+            } else {
+                keyHeld[k] = 0;
+            }
+        }
+    }
+    const cells = ALLIANCE_BASE + 5;
+    var n = (bread(cells) & 1) + 2 * (bread(cells + 1) & 1) + 4 * (bread(cells + 2) & 1);
+    if (n != 0) {
+        bwrite(cells, 0);
+        wwrite(cells + 1, 0);
+        if (n <= 4) return n;
+    }
+    return 0;
+}
+
+function buildingBit(bid) {
+    if (bid == UID_FORGE)     return 1;
+    if (bid == UID_PYLON)     return 2;
+    if (bid == UID_OBS)       return 4;
+    if (bid == UID_ZBEACON)   return 8;
+    if (bid == UID_DISRUPTER) return 16;
+    if (bid == UID_COCOON)    return 32;
+    if (bid == UID_CANNON)    return 64;
+    return 0;
+}
+
+function countNurseryLarvae() {
+    var cnt = 0;
+    var u = dwread(P1_UNIT_HEAD);
+    for (var g = 0; g < 128; g++) {
+        if (u == 0) break;
+        if (T.isAlive(u) && bread(u + 0x4C) == 0 && wread(u + 0x64) == UID_LARVA) {
+            if (wread(u + 0x28) < NURSERY_MAX_X && wread(u + 0x2A) < NURSERY_MAX_Y) {
+                cnt += 1;
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+    return cnt;
+}
+
+function findNurseryLarva() {
+    var u = dwread(P1_UNIT_HEAD);
+    for (var g = 0; g < 128; g++) {
+        if (u == 0) break;
+        if (T.isAlive(u) && bread(u + 0x4C) == 0 && wread(u + 0x64) == UID_LARVA) {
+            if (wread(u + 0x28) < NURSERY_MAX_X && wread(u + 0x2A) < NURSERY_MAX_Y) {
+                return u;
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+    return 0;
+}
+
+function accelerateNursery() {
+    nurseryLarvae = countNurseryLarvae();
+    for (var i = 0; i < 4; i++) {
+        var h = hatcheries[i];
+        if (T.isAlive(h)) {
+            if (nurseryLarvae < 8) {
+                bwrite(h + 0xA6, ORDER_SPAWN_L);
+                bwrite(h + 0xCA, 0);
+            } else {
+                bwrite(h + 0xA6, ORDER_NOTHING2);
+            }
+        }
+    }
+}
+
+function clearArenaUnits() {
+    // Remove only showcase buildings, eggs, arena larvae, and P2 combat raiders (keep off-screen nursery)
+    setloc(WORK, 720, 640, 1440, 1184);
+    RemoveUnitAt(All, UID_LARVA,     WORK, P1);
+    RemoveUnitAt(All, UID_EGG,       WORK, P1);
+    RemoveUnitAt(All, UID_FORGE,     WORK, P1);
+    RemoveUnitAt(All, UID_PYLON,     WORK, P1);
+    RemoveUnitAt(All, UID_OBS,       WORK, P1);
+    RemoveUnitAt(All, UID_ZBEACON,   WORK, P1);
+    RemoveUnitAt(All, UID_DISRUPTER, WORK, P1);
+    RemoveUnitAt(All, UID_COCOON,    WORK, P1);
+    RemoveUnitAt(All, UID_CANNON,    WORK, P1);
+
+    RemoveUnit(UID_ZERGLING, P2);
+    RemoveUnit(UID_MARINE,   P2);
+
+    for (var i = 0; i < 3; i++) {
+        slotUnit[i]  = 0;
+        slotBid[i]   = 0;
+        slotX[i]     = 0;
+        slotY[i]     = 0;
+        slotTimer[i] = 0;
+        slotState[i] = 0;
+    }
+    slotCount      = 0;
+    kPylonUnit     = 0;
+    raidersSpawned = 0;
+    modeHatched    = 0;
+    enemiesAlive   = 0;
+    enemiesKilled  = 0;
+    cannonsAlive   = 0;
+    cannonsPowered = 0;
+}
+
+function beginMode(nextMode) {
+    clearArenaUnits();
+    mode = nextMode;
+    roundNum += 1;
+    modeAge = 0;
+    lastHatchedBid = 0;
+
+    SetResources(P1, SetTo, 50000, OreAndGas);
+
+    if (mode == 1) {
+        slotCount = 3;
+        for (var i = 0; i < 3; i++) {
+            slotBid[i]   = H_BIDS[i];
+            slotX[i]     = H_X[i];
+            slotY[i]     = H_Y[i];
+            slotTimer[i] = H_TIMERS[i];
+            slotState[i] = 0;
+        }
+    } else if (mode == 2) {
+        slotCount = 3;
+        for (var j = 0; j < 3; j++) {
+            slotBid[j]   = J_BIDS[j];
+            slotX[j]     = J_X[j];
+            slotY[j]     = J_Y[j];
+            slotTimer[j] = J_TIMERS[j];
+            slotState[j] = 0;
+        }
+    } else {
+        // Mode 3 [K]: live Pylon + 2 hatching Photon Cannons
+        kPylonUnit = spawnRaw(UID_PYLON, P1, K_PYLON_X, K_PYLON_Y);
+        if (kPylonUnit == 0) errors += 1;
+        slotCount = 2;
+        for (var k = 0; k < 2; k++) {
+            slotBid[k]   = K_BIDS[k];
+            slotX[k]     = K_X[k];
+            slotY[k]     = K_Y[k];
+            slotTimer[k] = K_TIMERS[k];
+            slotState[k] = 0;
+        }
+    }
+
+    ready = 1;
+    aimCamera();
+}
+
+function spawnRaiders() {
+    setloc(LOC_TARGET, 944, 832, 1056, 992);
+    for (var i = 0; i < RAIDER_COUNT; i++) {
+        var r = spawnRaw(RAIDER_UIDS[i], P2, RAIDER_X[i], RAIDER_Y[i]);
+        if (r == 0) errors += 1;
+    }
+    setloc(WORK, 1220, 824, 1340, 1000);
+    Order(UID_ZERGLING, P2, WORK, Attack, LOC_TARGET);
+    Order(UID_MARINE,   P2, WORK, Attack, LOC_TARGET);
+    raidersSpawned = 1;
+}
+
+function runPrewarm() {
+    if (tick == 1) {
+        // Suppress off-screen minimap ping during silent cold-load buffer warmup
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        TalkingPortrait(UID_LARVA, 160);
+        setcurpl(cp);
+
+        for (var i = 0; i < WARMUP_COUNT; i++) {
+            var z = spawnRaw(UID_ZERGLING, P1, WARMUP_X[i], WARMUP_Y[i]);
+            warmupUnits[i] = z;
+            if (z != 0) {
+                if (T.triggerInstantMorphWarmup(z, WARMUP_BIDS[i]) == 0) errors += 1;
+            } else {
+                errors += 1;
+            }
+        }
+    } else if (tick == 3) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        TalkingPortrait(UID_LARVA, 1);
+        setcurpl(cp);
+
+        setloc(WORK, 64, 384, 704, 640);
+        RemoveUnitAt(All, "(any unit)", WORK, P1);
+        for (var j = 0; j < WARMUP_COUNT; j++) warmupUnits[j] = 0;
+        prevEventX = dwread(EVENT_X);
+        prevEventY = dwread(EVENT_Y);
+        prewarmDone = 1;
+    }
+}
+
+function checkEventAt(x, y) {
+    // Spacebar alert stores viewport top-left: (unit_x - viewW/2, unit_y - viewH/2).
+    // Verify it moved and matches the hatched building's viewport offset (resolution-independent).
+    var ex = dwread(EVENT_X);
+    var ey = dwread(EVENT_Y);
+    var changed = (ex != prevEventX || ey != prevEventY) ? 1 : 0;
+    prevEventX = ex;
+    prevEventY = ey;
+    if (changed == 0) return 0;
+    if (x < ex || y < ey) return 0;
+    var dx = x - ex;
+    var dy = y - ey;
+    if (dx >= 200 && dx <= 520 && dy >= 120 && dy <= 320) return 1;
+    return 0;
+}
+
+function tickSlots() {
+    var nEggs = 0;
+    var nCan = 0;
+    var nPow = 0;
+
+    for (var i = 0; i < slotCount; i++) {
+        var st = slotState[i];
+        if (st == 0) {
+            var l = findNurseryLarva();
+            if (l != 0) {
+                var lx = wread(l + 0x28);
+                var ly = wread(l + 0x2A);
+                setBox(WORK, lx, ly, 12);
+                setBox(WORK2, slotX[i], slotY[i], 12);
+                MoveUnit(1, UID_LARVA, P1, WORK, WORK2);
+                if (wread(l + 0x28) >= 740) {
+                    if (T.morphLarvaToBuilding(l, slotBid[i]) != 0) {
+                        slotUnit[i] = l;
+                        slotState[i] = 1;
+                    } else {
+                        errors += 1;
+                    }
+                }
+            }
+        } else if (st == 1) {
+            var u1 = slotUnit[i];
+            if (T.isAlive(u1)) {
+                if (wread(u1 + 0x64) == UID_EGG) {
+                    nEggs += 1;
+                    if (T.setEggBuildTimer(u1, slotTimer[i]) != 0) {
+                        slotState[i] = 2;
+                    }
+                }
+            } else {
+                // Retry if larva disappeared unexpectedly
+                slotUnit[i] = 0;
+                slotState[i] = 0;
+            }
+        } else if (st == 2) {
+            var u2 = slotUnit[i];
+            if (T.isAlive(u2)) {
+                var curUid = wread(u2 + 0x64);
+                if (curUid == UID_EGG) {
+                    nEggs += 1;
+                } else if (curUid == slotBid[i] && (dwread(u2 + 0xDC) & T.FLAG_COMPLETED) != 0) {
+                    slotState[i] = 3;
+                    hatchedTotal += 1;
+                    modeHatched += 1;
+                    seenBuildingMask |= buildingBit(curUid);
+                    lastHatchedBid = curUid;
+
+                    var bx = wread(u2 + 0x28);
+                    var by = wread(u2 + 0x2A);
+                    if (checkEventAt(bx, by) != 0) {
+                        readyEventHits += 1;
+                        lastEventMatch = 1;
+                    } else {
+                        lastEventMatch = 0;
+                    }
+                }
+            }
+        } else if (st == 3) {
+            var u3 = slotUnit[i];
+            if (T.isAlive(u3) && wread(u3 + 0x64) == UID_CANNON) {
+                nCan += 1;
+                if ((dwread(u3 + 0xDC) & T.FLAG_UNPOWERED) == 0) {
+                    nPow += 1;
+                }
+            }
+        }
+    }
+
+    eggsActive = nEggs;
+    cannonsAlive = nCan;
+    cannonsPowered = nPow;
+}
+
+function refreshCombatTelemetry() {
+    if (mode != 3 || raidersSpawned == 0) {
+        enemiesAlive = 0;
+        enemiesKilled = 0;
+        return;
+    }
+    var alive = 0;
+    var e = dwread(P2_UNIT_HEAD);
+    for (var g = 0; g < 64; g++) {
+        if (e == 0) break;
+        if (T.isAlive(e) && bread(e + 0x4C) == 1) {
+            var euid = wread(e + 0x64);
+            if (euid == UID_ZERGLING || euid == UID_MARINE) {
+                alive += 1;
+            }
+        }
+        e = dwread(e + 0x6C);
+    }
+    enemiesAlive = alive;
+    enemiesKilled = (alive <= RAIDER_COUNT) ? (RAIDER_COUNT - alive) : 0;
+}
+
+function initStage() {
+    T.captureBaseline();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    bwrite(ALLIANCE_BASE + 5, 0);
+    wwrite(ALLIANCE_BASE + 6, 0);
+
+    SetResources(P1, SetTo, 50000, OreAndGas);
+
+    // Off-stage Map Revealers strictly outside building placement area
+    setBox(WORK,  768,  704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024,  704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280,  704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK,  768, 1152, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 1152, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 1152, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible P1 Hatcheries (100% vanilla larva nursery) + Overlord supply
+    for (var i = 0; i < 4; i++) {
+        hatcheries[i] = spawnInvincible(UID_HATCHERY, P1, HATCH_X[i], HATCH_Y);
+    }
+    for (var j = 0; j < 4; j++) {
+        spawnInvincible(UID_OVERLORD, P1, 160 + j * 96, 304);
+    }
+
+    // Off-screen invincible P2 keep-alive anchor (prevents premature victory)
+    spawnInvincible(UID_PYLON, P2, 160, 768);
+
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+    accelerateNursery();
+
+    if (prewarmDone == 0) {
+        runPrewarm();
+        return;
+    }
+
+    // Wait briefly until off-screen Hatcheries produce initial larvae, then launch Mode 1 [H]
+    if (mode == 0) {
+        if (tick >= 10 && nurseryLarvae >= 3) {
+            beginMode(1);
+        }
+        return;
+    }
+
+    var cmd = readInput();
+    if (cmd != 0) {
+        if (cmd == 1)      beginMode(1);
+        else if (cmd == 2) beginMode(2);
+        else if (cmd == 3) beginMode(3);
+        else if (cmd == 4) beginMode(mode);
+        return;
+    }
+
+    modeAge += 1;
+    tickSlots();
+
+    if (mode == 3 && raidersSpawned == 0 && modeAge == 18) {
+        spawnRaiders();
+    }
+    refreshCombatTelemetry();
+}
+
+function checkAllConstrZero() {
+    for (var i = 0; i < WARMUP_COUNT; i++) {
+        if (T.getConstructionImage(WARMUP_BIDS[i]) != 0) return 0;
+    }
+    return 1;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                            200);
+    SetDeaths(P8, SetTo, mode,                            201);
+    SetDeaths(P8, SetTo, ready,                           202);
+    SetDeaths(P8, SetTo, roundNum,                        203);
+    SetDeaths(P8, SetTo, T.getDatWriteCount(),            204);
+    SetDeaths(P8, SetTo, T.isTablesUntouched(),           205);
+    SetDeaths(P8, SetTo, prewarmDone,                     206);
+    SetDeaths(P8, SetTo, hatchedTotal,                    207);
+    SetDeaths(P8, SetTo, seenBuildingMask,                208);
+    SetDeaths(P8, SetTo, readyEventHits,                  209);
+    SetDeaths(P8, SetTo, modeHatched,                     210);
+    SetDeaths(P8, SetTo, eggsActive,                      211);
+    SetDeaths(P8, SetTo, cannonsAlive,                    212);
+    SetDeaths(P8, SetTo, cannonsPowered,                  213);
+    SetDeaths(P8, SetTo, enemiesAlive,                    214);
+    SetDeaths(P8, SetTo, enemiesKilled,                   215);
+    SetDeaths(P8, SetTo, nurseryLarvae,                   216);
+    SetDeaths(P8, SetTo, T.getOobSoundId(UID_FORGE),      217);
+    SetDeaths(P8, SetTo, T.getOobSoundId(UID_PYLON),      218);
+    SetDeaths(P8, SetTo, T.getOobSoundId(UID_OBS),        219);
+    SetDeaths(P8, SetTo, T.getOobSoundId(UID_ZBEACON),    220);
+    SetDeaths(P8, SetTo, T.getOobSoundId(UID_DISRUPTER),  221);
+    SetDeaths(P8, SetTo, T.getOobSoundId(UID_COCOON),     222);
+    SetDeaths(P8, SetTo, T.getOobSoundId(UID_CANNON),     223);
+    SetDeaths(P8, SetTo, checkAllConstrZero(),            224);
+    SetDeaths(P8, SetTo, modeAge,                         225);
+    SetDeaths(P8, SetTo, errors,                          226);
+    SetDeaths(P8, SetTo, lastEventMatch,                  227);
+}
+
+function drawHud() {
+    observe();
+    if (mode == 0) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode == 1) {
+        if (lastHatchedBid == UID_FORGE) {
+            hud.printfAt(9, "\x03Hatched: \x07Protoss Forge\x04  |  Face: \x07Aldaris\x04  |  Voice: \x07Terran Valkyrie");
+        } else if (lastHatchedBid == UID_PYLON) {
+            hud.printfAt(9, "\x03Hatched: \x07Protoss Pylon\x04  |  Face: \x07Aldaris\x04  |  Voice: \x07Ultralisk Roar");
+        } else if (lastHatchedBid == UID_OBS) {
+            hud.printfAt(9, "\x03Hatched: \x07Observatory\x04  |  Face: \x07Aldaris\x04  |  Voice: \x07Infested Kerrigan");
+        } else {
+            hud.printfAt(9, "\x03No Sound Table Edits\x04  |  \x07{} Zerg Eggs Morphing\x04  |  Cross-Race Voice Possession", eggsActive);
+        }
+        hud.printAt(10, "\x07[H] Aldaris 3x   \x04[J] Cross-Race Bosses   [K] Cannon Combat   [L] Replay");
+    } else if (mode == 2) {
+        if (lastHatchedBid == UID_ZBEACON) {
+            hud.printfAt(9, "\x03Hatched: \x07Zerg Beacon\x04  |  Face: \x07Overmind\x04  |  Voice: \x07Protoss Arbiter");
+        } else if (lastHatchedBid == UID_DISRUPTER) {
+            hud.printfAt(9, "\x03Hatched: \x07Psi Disrupter\x04  |  Face: \x07Terran Adjutant\x04  |  Voice: \x07Gantrithor");
+        } else if (lastHatchedBid == UID_COCOON) {
+            hud.printfAt(9, "\x03Hatched: \x07Overmind Cocoon\x04  |  Face: \x07Overmind\x04  |  Voice: \x07Desert Scantid");
+        } else {
+            hud.printfAt(9, "\x03No Sound Table Edits\x04  |  \x07{} Zerg Eggs Morphing\x04  |  Cross-Race Bosses", eggsActive);
+        }
+        hud.printAt(10, "\x04[H] Aldaris 3x   \x07[J] Cross-Race Bosses   \x04[K] Cannon Combat   [L] Replay");
+    } else {
+        if (lastHatchedBid == UID_CANNON) {
+            hud.printfAt(9, "\x03Hatched: \x07Photon Cannon ({}/2)\x04 | Face: \x07Aldaris\x04 | Voice: \x07Zergling\x04 | Kills: \x07{}/5", cannonsAlive, enemiesKilled);
+        } else {
+            hud.printfAt(9, "\x03Live Combat Proof\x04  |  \x07{} Eggs -> Photon Cannons\x04  |  Kills: \x07{}/5", eggsActive, enemiesKilled);
+        }
+        hud.printAt(10, "\x04[H] Aldaris 3x   [J] Cross-Race Bosses   \x07[K] Cannon Combat   \x04[L] Replay");
+    }
+
+    setcurpl(cp);
+}

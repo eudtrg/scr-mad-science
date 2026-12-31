@@ -1,0 +1,36 @@
+// Single-slot bullet pool: writing 0 to both the free bullet list head and tail at frame 0
+// triggers the engine's free-list rebuild with N = 0 walked links. Because the rebuild always
+// allocates N + 1 slots, the entire game receives a single 112-byte projectile slot shared
+// across every unit and weapon on the map.
+//
+// Once that single slot is occupied by a live projectile (from launch through its death
+// animation), every other projectile creation call fails silently while units still play
+// their normal attack animation and weapon cooldown. As soon as the live projectile finishes
+// exploding and returns its slot to the free list, the next shot on the map succeeds.
+//
+// Safety rule: the head/tail pair must be written exactly once at startup while 0 bullets
+// exist. Writing them a second time while projectiles are active is forbidden.
+
+const FREE_BULLET_HEAD = 0x64EED8;   // Free Bullet List Head
+const FREE_BULLET_TAIL = 0x64EEDC;   // Free Bullet List Tail
+const BULLET_COUNT     = 0x64DEBC;   // Bullet Pool In-Use Count
+
+var committed;
+
+// Collapses the free bullet list to 0 links so the pool rebuild allocates 0 + 1 = 1 slot.
+// Guarded so it can never execute more than once per match.
+function initSingleBulletSlot() {
+    if (committed != 0) return 0;
+    committed = 1;
+    dwwrite(FREE_BULLET_HEAD, 0);
+    dwwrite(FREE_BULLET_TAIL, 0);
+    return 1;
+}
+
+function activeBullets() {
+    return dwread(BULLET_COUNT);
+}
+
+function isCommitted() {
+    return committed;
+}

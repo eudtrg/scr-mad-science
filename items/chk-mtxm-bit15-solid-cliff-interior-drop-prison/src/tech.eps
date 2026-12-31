@@ -1,0 +1,141 @@
+// Pure read-only telemetry helpers for Solid Cliff Interior Drop Prison (EUD 0B).
+//
+// Zero bytes of game memory, tile flags, pathing regions, contours, unit tables, or orders
+// are written anywhere. Both Twin 8x4 Solid Ice Mountains use pure stock Ice tileset (ERA=6):
+//   - Left Mountain  (tx 23..30, ty 26..29): Vanilla MTXM (bit 15 = 0).
+//   - Right Mountain (tx 33..40, ty 26..29): Identical MTXM with bit 15 (0x8000) set on the
+//     19 completely unwalkable (0/16) solid rock tiles inside the mountain.
+//   - Bit 15 sets gameplay creep on those impassable tiles while leaving visual graphics 100%
+//     identical and keeping the minitile perimeter contour completely impassable.
+
+const ERA_ICE = 6;
+
+const UID_MARINE     = 0;
+const UID_GOLIATH    = 3;
+const UID_TANK       = 5;
+const UID_DROPSHIP   = 11;
+const UID_SIEGE_MODE = 30;
+const UID_ZERGLING   = 37;
+const UID_ULTRALISK  = 39;
+const UID_ZEALOT     = 65;
+const UID_REVEALER   = 101;
+const UID_DEPOT      = 109;
+const UID_PYLON      = 156;
+
+const FLAG_IN_TRANSPORT = 0x00000040;
+
+const ORD_UNLOAD      = 111; // 0x6F
+const ORD_MOVE_UNLOAD = 112; // 0x70
+const ORD_SIEGE_MODE  = 89;  // 0x59
+
+const TILESET_ADDR = 0x57F1DC;
+const TECH_SC_ADDR = 0x58CF44; // P1 researched SC techs [0..23]
+const TECH_SIEGE   = 5;
+
+// Exact 19 w==0 (0/16 walkable) solid rock tiles of each Twin 8x4 Ice Mountain:
+//   Left Mountain  (ox=23, oy=26): ty=26 tx 26..27, ty=27 tx 25..28, ty=28 tx 23..29, ty=29 tx 24..29
+//   Right Mountain (ox=33, oy=26): ty=26 tx 36..37, ty=27 tx 35..38, ty=28 tx 33..39, ty=29 tx 34..39
+const R_CORE_X0 = 1056;
+const R_CORE_X1 = 1280;
+const CORE_Y0   = 832;
+const CORE_Y1   = 960;
+
+function getEudWriteCount() {
+    return 0;
+}
+
+function isIceTileset() {
+    if (wread(TILESET_ADDR) == ERA_ICE) return 1;
+    return 0;
+}
+
+function hasSiegeTech() {
+    if (bread(TECH_SC_ADDR + TECH_SIEGE) != 0) return 1;
+    return 0;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isInTransport(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_TRANSPORT) != 0) return 1;
+    return 0;
+}
+
+function isOnGround(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_TRANSPORT) != 0) return 0;
+    return 1;
+}
+
+function getUnitId(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getX(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getOrder(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function isUnloadOrder(ord) {
+    if (ord == ORD_UNLOAD || ord == ORD_MOVE_UNLOAD) return 1;
+    return 0;
+}
+
+function getGroundCd(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x55);
+}
+
+function getSubunitGroundCd(u) {
+    if (!isAliveUnit(u)) return 0;
+    var sub = dwread(u + 0x70);
+    if (!isAliveUnit(sub)) return 0;
+    return bread(sub + 0x55);
+}
+
+function getHpShield(u) {
+    if (!isAliveUnit(u)) return 0;
+    var hp = (dwread(u + 0x08) + 255) / 256;
+    var sh = (dwread(u + 0x60) + 255) / 256;
+    return hp + sh;
+}
+
+function isInsideLeftMountain(u) {
+    if (!isOnGround(u)) return 0;
+    var tx = wread(u + 0x28) >> 5;
+    var ty = wread(u + 0x2A) >> 5;
+    if (ty == 26 && tx >= 26 && tx <= 27) return 1;
+    if (ty == 27 && tx >= 25 && tx <= 28) return 1;
+    if (ty == 28 && tx >= 23 && tx <= 29) return 1;
+    if (ty == 29 && tx >= 24 && tx <= 29) return 1;
+    return 0;
+}
+
+function isInsideRightMountain(u) {
+    if (!isOnGround(u)) return 0;
+    var tx = wread(u + 0x28) >> 5;
+    var ty = wread(u + 0x2A) >> 5;
+    if (ty == 26 && tx >= 36 && tx <= 37) return 1;
+    if (ty == 27 && tx >= 35 && tx <= 38) return 1;
+    if (ty == 28 && tx >= 33 && tx <= 39) return 1;
+    if (ty == 29 && tx >= 34 && tx <= 39) return 1;
+    return 0;
+}

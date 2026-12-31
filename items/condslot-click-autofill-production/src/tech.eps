@@ -1,0 +1,112 @@
+// Auto-fill card: click a Gateway and its production queue fills up by itself, five Zealots deep.
+// It stays full for as long as the Gateway is selected.
+//
+// Every button on a command card has two functions: one that decides whether the button is shown,
+// and one that runs when it is pressed. Here the last button has the "train a unit" function in
+// both places. Drawing the card is now enough to give the order:
+//   1) Clicking the Gateway draws its card, and drawing the card orders a Zealot.
+//   2) It is the regular order, so the game checks it, takes the minerals and fills one queue slot.
+//   3) A new entry in the queue makes the game draw the card again, which orders the next Zealot.
+//   4) With five in the queue the game refuses, the card is not drawn again, and everything rests.
+//   5) A finished Zealot frees a slot and has the card drawn once more. Back to 1.
+// No trigger watches the queue. enable() writes the card once.
+//
+// Call enable() from the third frame on. The card belongs to every Gateway of every player, but it
+// only acts for the player who selects one of their own. Select one Gateway at a time.
+
+const FILL_UNIT  = 65;         // Zealot: what a click orders
+const LOCK_UNIT  = 61;         // Dark Templar: made at the Gateway too, but not used in this map
+const BUILDING   = 160;        // Gateway
+
+const CARD_TABLE = 0x5187E8;   // command card per unit type: button count, buttons, link
+const CARD_ROW   = CARD_TABLE + BUILDING * 12;
+const CARD_SPACE = 0x5166F8;   // room for 9 buttons, belongs to an unused hero
+const CARD_SHOWN = 0x68C14C;   // card on screen, 0xFFFF draws it again
+const BUTTON     = 20;         // bytes per button
+const CAN_TRAIN  = 0x428E60;   // regular "may I train this?" check
+const DO_TRAIN   = 0x4234B0;   // regular "train this" button
+
+const POS_CANCEL     = 9;
+const POS_CANCEL_NEW = 8;      // the last place has to stay free for the auto button
+const POS_AUTO       = 9;
+const POS_LOCK       = 10;     // there is no 10th place: never seen, but it hides all buttons after it
+
+const ALLOWED     = 0x57F27C;  // may this player train that unit type? 228 bytes per player
+const ORE         = 0x57F0F0;
+const COST_ORE    = 0x663888;  // 2 bytes per unit type
+const COST_SUPPLY = 0x663CE8;  // 1 byte per unit type, half points
+const SUPPLY_MAX  = 0x582264;  // Protoss
+const SUPPLY_USED = 0x582294;
+
+var saved, active;
+var oldCount, oldButtons;
+const oldAllowed = EUDArray(8);
+
+function redrawCard() {
+    SetMemoryX(CARD_SHOWN, SetTo, 0xFFFF, 0xFFFF);
+}
+
+function writeButton(b, pos, icon, showIf, value, text) {
+    dwwrite(b, pos + icon * 65536);
+    dwwrite(b + 0x04, showIf);
+    dwwrite(b + 0x08, DO_TRAIN);
+    dwwrite(b + 0x0C, value + value * 65536);
+    dwwrite(b + 0x10, text);
+}
+
+function enable() {
+    if (active != 0) return;
+    if (saved == 0) {
+        oldCount   = dwread(CARD_ROW);
+        oldButtons = dwread(CARD_ROW + 4);
+        saved = 1;
+    }
+    if (oldCount > 7) return;
+
+    // The regular buttons, with Cancel moved out of the last place.
+    for (var i = 0; i < oldCount * 5; i++) dwwrite(CARD_SPACE + i * 4, dwread(oldButtons + i * 4));
+    for (var k = 0; k < oldCount; k++) {
+        if (wread(CARD_SPACE + k * BUTTON) == POS_CANCEL) wwrite(CARD_SPACE + k * BUTTON, POS_CANCEL_NEW);
+    }
+
+    // The lock comes first: while a player may train the lock unit, the auto button is not reached.
+    var b = CARD_SPACE + oldCount * BUTTON;
+    writeButton(b,          POS_LOCK, LOCK_UNIT, CAN_TRAIN, LOCK_UNIT, 600);
+    writeButton(b + BUTTON, POS_AUTO, FILL_UNIT, DO_TRAIN,  FILL_UNIT, 600);
+    for (var p = 0; p < 8; p++) {
+        oldAllowed[p] = bread(ALLOWED + p * 228 + LOCK_UNIT);
+        bwrite(ALLOWED + p * 228 + LOCK_UNIT, 0);
+    }
+
+    dwwrite(CARD_ROW + 4, CARD_SPACE);
+    dwwrite(CARD_ROW, oldCount + 2);
+    active = 1;
+    redrawCard();
+}
+
+function disable() {
+    if (active == 0) return;
+    dwwrite(CARD_ROW, oldCount);
+    dwwrite(CARD_ROW + 4, oldButtons);
+    for (var p = 0; p < 8; p++) bwrite(ALLOWED + p * 228 + LOCK_UNIT, oldAllowed[p]);
+    active = 0;
+    redrawCard();
+}
+
+// Switch the filling off (1) or on (0) for one player.
+function setPaused(p, off) {
+    if (active == 0) return;
+    if (bread(ALLOWED + p * 228 + LOCK_UNIT) == off) return;
+    bwrite(ALLOWED + p * 228 + LOCK_UNIT, off);
+    if (getuserplayerid() == p) redrawCard();
+}
+
+// Optional, once per frame. An order that cannot be paid also draws the card again, so without this
+// the "not enough minerals" message would repeat until the Gateway is no longer selected.
+function pauseWhenPoor(p) {
+    var off = 0;
+    if (dwread(ORE + p * 4) < wread(COST_ORE + FILL_UNIT * 2)) off = 1;
+    if (dwread(SUPPLY_USED + p * 4) + bread(COST_SUPPLY + FILL_UNIT) > dwread(SUPPLY_MAX + p * 4)) off = 1;
+    setPaused(p, off);
+    return off;
+}

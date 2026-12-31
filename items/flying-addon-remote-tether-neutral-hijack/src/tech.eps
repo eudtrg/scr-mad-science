@@ -1,0 +1,187 @@
+// Pure 7-byte per-building table configuration for flying-building add-on tethering:
+//   1) Special ability flags (0x664080 + id*4): set Addon bit (0x02)
+//   2) Add-on placement offset (0x6626E0 + (id-106)*4): (128, 0) px = (+4, 0) tiles
+//   3) Unit requirement offset (0x660A70 + id*2): bind parent building
+//        - Infested Command Center (130) -> Command Center (106) via offset 257
+//        - Terran Factory (113)          -> Terran Barracks (111) via offset 2
+//        - Science Facility (116)        -> Terran Starport (114) via offset 305
+// Zero per-frame tether triggers; docking, ownership transfer, and liftoff neutralization
+// execute purely inside native engine add-on logic.
+
+const UID_CC          = 106;
+const UID_DEPOT       = 109;
+const UID_BARRACKS    = 111;
+const UID_FACTORY     = 113;
+const UID_STARPORT    = 114;
+const UID_SCI_FAC     = 116;
+const UID_INFESTED_CC = 130;
+const UID_REVEALER    = 101;
+
+const ADDR_FLAGS_BASE     = 0x664080;
+const ADDR_ADDON_POS_BASE = 0x6626E0;
+const ADDR_REQ_IDX_BASE   = 0x660A70;
+
+const FLAG_ADDON      = 0x00000002;
+const ADDON_POS_4X0   = 0x00000080; // u16 x=128, u16 y=0
+
+const REQ_IDX_CC       = 257; // parent 106 (Command Center)
+const REQ_IDX_BARRACKS = 2;   // parent 111 (Barracks)
+const REQ_IDX_STARPORT = 305; // parent 114 (Starport)
+
+var staticSaved = 0;
+var reqInited   = 0;
+var active      = 0;
+
+var origFlags130 = 0;
+var origFlags113 = 0;
+var origFlags116 = 0;
+
+var origPos130 = 0;
+var origPos113 = 0;
+var origPos116 = 0;
+
+var origReq130 = 0xFFFF;
+var origReq113 = 0xFFFF;
+var origReq116 = 0xFFFF;
+
+function saveStaticOriginals() {
+    if (staticSaved != 0) return;
+    origFlags130 = dwread(ADDR_FLAGS_BASE + UID_INFESTED_CC * 4);
+    origFlags113 = dwread(ADDR_FLAGS_BASE + UID_FACTORY * 4);
+    origFlags116 = dwread(ADDR_FLAGS_BASE + UID_SCI_FAC * 4);
+
+    origPos130 = dwread(ADDR_ADDON_POS_BASE + (UID_INFESTED_CC - 106) * 4);
+    origPos113 = dwread(ADDR_ADDON_POS_BASE + (UID_FACTORY - 106) * 4);
+    origPos116 = dwread(ADDR_ADDON_POS_BASE + (UID_SCI_FAC - 106) * 4);
+    staticSaved = 1;
+}
+
+function writeReqOverrides() {
+    wwrite(ADDR_REQ_IDX_BASE + UID_INFESTED_CC * 2, REQ_IDX_CC);
+    wwrite(ADDR_REQ_IDX_BASE + UID_FACTORY * 2,     REQ_IDX_BARRACKS);
+    wwrite(ADDR_REQ_IDX_BASE + UID_SCI_FAC * 2,     REQ_IDX_STARPORT);
+}
+
+// Re-apply requirement offsets once the engine completes lazy requirement-table initialization.
+function syncReqTable() {
+    var probe0 = wread(ADDR_REQ_IDX_BASE);
+    if (reqInited == 0 && probe0 != 0xFFFF) {
+        origReq130 = wread(ADDR_REQ_IDX_BASE + UID_INFESTED_CC * 2);
+        origReq113 = wread(ADDR_REQ_IDX_BASE + UID_FACTORY * 2);
+        origReq116 = wread(ADDR_REQ_IDX_BASE + UID_SCI_FAC * 2);
+        reqInited = 1;
+        if (active != 0) {
+            writeReqOverrides();
+        }
+    } else if (active != 0) {
+        if (wread(ADDR_REQ_IDX_BASE + UID_INFESTED_CC * 2) != REQ_IDX_CC
+            || wread(ADDR_REQ_IDX_BASE + UID_FACTORY * 2) != REQ_IDX_BARRACKS
+            || wread(ADDR_REQ_IDX_BASE + UID_SCI_FAC * 2) != REQ_IDX_STARPORT) {
+            writeReqOverrides();
+        }
+    }
+}
+
+function enableAddonTether() {
+    saveStaticOriginals();
+    dwwrite(ADDR_FLAGS_BASE + UID_INFESTED_CC * 4, origFlags130 | FLAG_ADDON);
+    dwwrite(ADDR_FLAGS_BASE + UID_FACTORY * 4,     origFlags113 | FLAG_ADDON);
+    dwwrite(ADDR_FLAGS_BASE + UID_SCI_FAC * 4,     origFlags116 | FLAG_ADDON);
+
+    dwwrite(ADDR_ADDON_POS_BASE + (UID_INFESTED_CC - 106) * 4, ADDON_POS_4X0);
+    dwwrite(ADDR_ADDON_POS_BASE + (UID_FACTORY - 106) * 4,     ADDON_POS_4X0);
+    dwwrite(ADDR_ADDON_POS_BASE + (UID_SCI_FAC - 106) * 4,     ADDON_POS_4X0);
+
+    active = 1;
+    syncReqTable();
+    writeReqOverrides();
+}
+
+function restoreAddonTether() {
+    if (staticSaved == 0) return;
+    dwwrite(ADDR_FLAGS_BASE + UID_INFESTED_CC * 4, origFlags130);
+    dwwrite(ADDR_FLAGS_BASE + UID_FACTORY * 4,     origFlags113);
+    dwwrite(ADDR_FLAGS_BASE + UID_SCI_FAC * 4,     origFlags116);
+
+    dwwrite(ADDR_ADDON_POS_BASE + (UID_INFESTED_CC - 106) * 4, origPos130);
+    dwwrite(ADDR_ADDON_POS_BASE + (UID_FACTORY - 106) * 4,     origPos113);
+    dwwrite(ADDR_ADDON_POS_BASE + (UID_SCI_FAC - 106) * 4,     origPos116);
+
+    wwrite(ADDR_REQ_IDX_BASE + UID_INFESTED_CC * 2, origReq130);
+    wwrite(ADDR_REQ_IDX_BASE + UID_FACTORY * 2,     origReq113);
+    wwrite(ADDR_REQ_IDX_BASE + UID_SCI_FAC * 2,     origReq116);
+    active = 0;
+}
+
+function checkPatchReadback() {
+    if (staticSaved == 0 || active == 0) return 0;
+    if ((dwread(ADDR_FLAGS_BASE + UID_INFESTED_CC * 4) & FLAG_ADDON) == 0) return 0;
+    if ((dwread(ADDR_FLAGS_BASE + UID_FACTORY * 4) & FLAG_ADDON) == 0) return 0;
+    if ((dwread(ADDR_FLAGS_BASE + UID_SCI_FAC * 4) & FLAG_ADDON) == 0) return 0;
+    if (dwread(ADDR_ADDON_POS_BASE + (UID_INFESTED_CC - 106) * 4) != ADDON_POS_4X0) return 0;
+    if (dwread(ADDR_ADDON_POS_BASE + (UID_FACTORY - 106) * 4) != ADDON_POS_4X0) return 0;
+    if (dwread(ADDR_ADDON_POS_BASE + (UID_SCI_FAC - 106) * 4) != ADDON_POS_4X0) return 0;
+    if (wread(ADDR_REQ_IDX_BASE + UID_INFESTED_CC * 2) != REQ_IDX_CC) return 0;
+    if (wread(ADDR_REQ_IDX_BASE + UID_FACTORY * 2) != REQ_IDX_BARRACKS) return 0;
+    if (wread(ADDR_REQ_IDX_BASE + UID_SCI_FAC * 2) != REQ_IDX_STARPORT) return 0;
+    return 1;
+}
+
+function getReqProbe0() {
+    return wread(ADDR_REQ_IDX_BASE);
+}
+
+function isReqInited() {
+    return reqInited;
+}
+
+// Read-only unit state helpers
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getOwner(u) {
+    if (isAlive(u) == 0) return 255;
+    return bread(u + 0x4C);
+}
+
+function getOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function getSecOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0xA6);
+}
+
+function getAddonPtr(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0xC0);
+}
+
+function getX(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+function isGrounded(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x00000002) != 0) return 1;
+    return 0;
+}
+
+function isAirborne(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x00000004) != 0) return 1;
+    return 0;
+}

@@ -1,0 +1,503 @@
+// Installation Steel Corridor: Human Drone Indoor Zerg Construction Showcase (R2)
+// 100% Pure Vanilla CHK (zero game memory writes in tech.eps or stage.eps):
+//   - All 6 starting workers line up along the top north wall (sy=68), leaving the entire
+//     central corridor (sy 100..215) 100% empty on both Left (0x4912/13) and Right (0xC962/63).
+//   - Human Drone sweeps Spawning Pool (3x2) across empty steel: Left RED <-> Right GREEN -> builds!
+//   - 3 more Drones plant 3 Creep Colonies -> 3 Sunken Colonies in a triangle formation (4 Zerg structures).
+//   - SCV & Probe walk toward center and flash giant 4x3 RED grids (CC & Nexus) on the exact same Right tiles.
+//   - Finale: 6 Marines + 3 Firebats (9 Terrans) rush down the bare-steel hallway -> wiped 9/9 by 3 Sunkens!
+import tech as T;
+
+const LOC_SRC   = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+const LOC_WORK  = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_L     = 0x4C;
+
+// Camera centered at (1024, 1040):
+//   screen_x = world_x - 704   (split tx=32 -> world_x 1024 -> screen_x 320)
+//   screen_y = world_y - 848   (safe stage sy 55..215 -> world_y 903..1063 -> video_y 82..322)
+const CAM_X = 1024;
+const CAM_Y = 1040;
+
+// All starting workers parked cleanly along top row (wy=916 -> sy=68), leaving center floor 100% empty!
+//   SCV     (800, 916) -> screen ( 96, 68)
+//   Probe   (840, 916) -> screen (136, 68)
+//   Drone 4 (888, 916) -> screen (184, 68) -> Creep #1 -> Sunken #1 (tx 33..34, ty 29..30 -> center 384, 112)
+//   Drone 3 (928, 916) -> screen (224, 68) -> Creep #3 -> Sunken #3 (tx 34..35, ty 31..32 -> center 416, 176)
+//   Drone 2 (968, 916) -> screen (264, 68) -> Creep #2 -> Sunken #2 (tx 32..33, ty 31..32 -> center 352, 176)
+//   Drone 1 (1008,916) -> screen (304, 68) -> Spawning Pool (tx 37..39, ty 31..32 -> center 528, 176)
+const SCV_X    = 800;
+const PROBE_X  = 840;
+const DRONE4_X = 888;
+const DRONE3_X = 928;
+const DRONE2_X = 968;
+const DRONE1_X = 1008;
+const TOP_Y    = 916;
+
+// Enemy Terran assault squad spawning in left steel corridor (6 Marines + 3 Firebats = 9, all sy 96..204)
+const SQUAD_UID = [0, 0, 0, 0, 0, 0, 32, 32, 32];
+const SQUAD_X   = [768, 784, 768, 784, 744, 744, 812, 820, 812];
+const SQUAD_Y   = [944, 976, 1008, 1040, 960, 1024, 956, 996, 1036];
+
+const PHASE_BOOT     = 0;
+const PHASE_READY    = 1;
+const PHASE_BUILDING = 2;
+const PHASE_MORPHING = 3;
+const PHASE_COMBAT   = 4;
+const PHASE_DONE     = 5;
+
+const hud = StringBuffer(1024);
+
+var uScv    = 0;
+var uProbe  = 0;
+var uDrone1 = 0;
+var uDrone2 = 0;
+var uDrone3 = 0;
+var uDrone4 = 0;
+
+var tick             = 0;
+var phase            = 0;
+var age              = 0;
+var ready            = 0;
+var pendingReset     = 0;
+var resetCount       = 0;
+var keyLPrev         = 0;
+var errors           = 0;
+
+var workersRetreated = 0;
+var combatStarted    = 0;
+var combatAge        = 0;
+var combatHoldTimer  = 0;
+var totalEnemiesMade = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var eudWriteCount     = 0;
+var poolStarted       = 0;
+var poolCompleted     = 0;
+var creepStarted      = 0;
+var creepCompleted    = 0;
+var sunkenStarted     = 0;
+var sunkenCompleted   = 0;
+var leftBuiltCount    = 0;
+var terranBuiltCount  = 0;
+var protossBuiltCount = 0;
+var zergRightTotal    = 0;
+var poolX             = 0;
+var sunkenMinX        = 9999;
+var sunkenKills       = 0;
+var enemiesKilled     = 0;
+var enemiesAlive      = 0;
+var scvSelectedSeen   = 0;
+var probeSelectedSeen = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function setMutualAlliance(a, b, status) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, status);
+    setcurpl(b); SetAllianceStatus(a, status);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors |= 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors |= 2;
+        return 0;
+    }
+    return u;
+}
+
+function pollKeyL() {
+    if (bread(VK_ARRAY + KEY_L) != 0) {
+        if (keyLPrev == 0) {
+            keyLPrev = 1;
+            return 1;
+        }
+        return 0;
+    }
+    keyLPrev = 0;
+    return 0;
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 576, 768, 1472, 1248);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+
+    uScv    = 0;
+    uProbe  = 0;
+    uDrone1 = 0;
+    uDrone2 = 0;
+    uDrone3 = 0;
+    uDrone4 = 0;
+}
+
+function resetMetrics() {
+    phase             = PHASE_BOOT;
+    age               = 0;
+    ready             = 0;
+    workersRetreated  = 0;
+    combatStarted     = 0;
+    combatAge         = 0;
+    combatHoldTimer   = 0;
+    totalEnemiesMade  = 0;
+
+    poolStarted       = 0;
+    poolCompleted     = 0;
+    creepStarted      = 0;
+    creepCompleted    = 0;
+    sunkenStarted     = 0;
+    sunkenCompleted   = 0;
+    leftBuiltCount    = 0;
+    terranBuiltCount  = 0;
+    protossBuiltCount = 0;
+    zergRightTotal    = 0;
+    poolX             = 0;
+    sunkenMinX        = 9999;
+    sunkenKills       = 0;
+    enemiesKilled     = 0;
+    enemiesAlive      = 0;
+    scvSelectedSeen   = 0;
+    probeSelectedSeen = 0;
+}
+
+function setupArena() {
+    clearArena();
+    resetMetrics();
+
+    SetResources(P1, SetTo, 2500, Ore);
+    SetResources(P1, SetTo, 500, Gas);
+    setMutualAlliance(P1, P2, Ally);
+
+    uScv    = spawnUnit(T.UID_SCV,   P1, SCV_X,    TOP_Y);
+    uProbe  = spawnUnit(T.UID_PROBE, P1, PROBE_X,  TOP_Y);
+    uDrone4 = spawnUnit(T.UID_DRONE, P1, DRONE4_X, TOP_Y);
+    uDrone3 = spawnUnit(T.UID_DRONE, P1, DRONE3_X, TOP_Y);
+    uDrone2 = spawnUnit(T.UID_DRONE, P1, DRONE2_X, TOP_Y);
+    uDrone1 = spawnUnit(T.UID_DRONE, P1, DRONE1_X, TOP_Y);
+
+    phase = PHASE_READY;
+    ready = 1;
+    aimCamera();
+}
+
+function triggerReset() {
+    resetCount += 1;
+    clearArena();
+    resetMetrics();
+    pendingReset = 6;
+}
+
+function retreatBystanderWorkers() {
+    workersRetreated = 1;
+    if (T.isAliveUnit(uScv)) {
+        boxLoc(LOC_SRC, T.getX(uScv), T.getY(uScv), 24);
+        boxLoc(LOC_DST, 1296, 924, 12);
+        Order(T.UID_SCV, P1, LOC_SRC, Move, LOC_DST);
+    }
+    if (T.isAliveUnit(uProbe)) {
+        boxLoc(LOC_SRC, T.getX(uProbe), T.getY(uProbe), 24);
+        boxLoc(LOC_DST, 1296, 964, 12);
+        Order(T.UID_PROBE, P1, LOC_SRC, Move, LOC_DST);
+    }
+}
+
+function igniteCorridorAssault() {
+    combatStarted = 1;
+    combatAge     = 0;
+
+    if (workersRetreated == 0) {
+        retreatBystanderWorkers();
+    }
+
+    for (var i = 0; i < 9; i++) {
+        if (spawnUnit(SQUAD_UID[i], P2, SQUAD_X[i], SQUAD_Y[i]) == 0) {
+            errors |= 16;
+        }
+    }
+    totalEnemiesMade = 9;
+
+    // Vanilla trigger HP trim (35%) so 3 Sunken Colonies deliver crisp 1-shot tentacle volleys
+    setloc(LOC_ARENA, 640, 864, 1024, 1152);
+    ModifyUnitHitPoints(All, "(any unit)", P2, LOC_ARENA, 35);
+
+    setMutualAlliance(P1, P2, Enemy);
+
+    // Charge eastward down the steel hallway into the 3-Sunken bare-steel fortress
+    boxLoc(LOC_DST, 1088, 992, 32);
+    Order("(any unit)", P2, LOC_ARENA, Attack, LOC_DST);
+
+    phase = PHASE_COMBAT;
+}
+
+function sampleTelemetry() {
+    var sel = T.getSelectedPrimary();
+    if (sel != 0) {
+        if (sel == uScv) scvSelectedSeen = 1;
+        if (sel == uProbe) probeSelectedSeen = 1;
+    }
+
+    var pStart  = 0;
+    var pComp   = 0;
+    var cStart  = 0;
+    var cComp   = 0;
+    var sStart  = 0;
+    var sComp   = 0;
+    var lBuilt  = 0;
+    var tBuilt  = 0;
+    var prBuilt = 0;
+    var zRight  = 0;
+    var sKills  = 0;
+    var minSX   = 9999;
+
+    var pu = dwread(T.P1_UNIT_HEAD);
+    var pGuard = 0;
+    while (pu != 0 && pGuard < 128) {
+        pGuard += 1;
+        if (T.isAliveUnit(pu)) {
+            var uid = T.getUnitId(pu);
+            var ux  = T.getX(pu);
+            var uy  = T.getY(pu);
+            var inArena = (ux >= 640 && ux <= 1440 && uy >= 800 && uy <= 1248) ? 1 : 0;
+            if (inArena != 0) {
+                if (uid == T.UID_POOL) {
+                    pStart += 1;
+                    poolX = ux;
+                    if (T.isCompleted(pu) != 0) pComp += 1;
+                    if (ux < T.SPLIT_WORLD_X) lBuilt += 1;
+                    else zRight += 1;
+                } else if (uid == T.UID_CREEP_COL) {
+                    cStart += 1;
+                    if (T.isCompleted(pu) != 0) cComp += 1;
+                    if (ux < T.SPLIT_WORLD_X) lBuilt += 1;
+                    else zRight += 1;
+                } else if (uid == T.UID_SUNKEN) {
+                    sStart += 1;
+                    if (ux < minSX) minSX = ux;
+                    if (T.isCompleted(pu) != 0) sComp += 1;
+                    sKills += T.getKills(pu);
+                    if (ux < T.SPLIT_WORLD_X) lBuilt += 1;
+                    else zRight += 1;
+                } else if (uid == T.UID_CC || uid == T.UID_DEPOT || uid == T.UID_BARRACKS) {
+                    tBuilt += 1;
+                } else if (uid == T.UID_NEXUS || uid == T.UID_PYLON) {
+                    prBuilt += 1;
+                }
+            }
+        }
+        pu = dwread(pu + 0x6C);
+    }
+
+    if (pStart  > poolStarted)       poolStarted = pStart;
+    if (pComp   > poolCompleted)     poolCompleted = pComp;
+    if (cStart  > creepStarted)      creepStarted = cStart;
+    if (cComp   > creepCompleted)    creepCompleted = cComp;
+    if (sStart  > sunkenStarted)     sunkenStarted = sStart;
+    if (sComp   > sunkenCompleted)   sunkenCompleted = sComp;
+    if (lBuilt  > leftBuiltCount)    leftBuiltCount = lBuilt;
+    if (tBuilt  > terranBuiltCount)  terranBuiltCount = tBuilt;
+    if (prBuilt > protossBuiltCount) protossBuiltCount = prBuilt;
+    if (zRight  > zergRightTotal)    zergRightTotal = zRight;
+    if (sKills  > sunkenKills)       sunkenKills = sKills;
+    if (minSX   < sunkenMinX)        sunkenMinX = minSX;
+
+    // Retreat SCV & Probe safely behind the fortress once Sunken morphing starts
+    if (workersRetreated == 0 && sunkenStarted >= 1) {
+        retreatBystanderWorkers();
+    }
+
+    // Count live P2 enemies in corridor
+    var aliveNow = 0;
+    var eu = dwread(T.P2_UNIT_HEAD);
+    var eGuard = 0;
+    while (eu != 0 && eGuard < 64) {
+        eGuard += 1;
+        if (T.isAliveUnit(eu)) {
+            var euid = T.getUnitId(eu);
+            if (euid == T.UID_MARINE || euid == T.UID_FIREBAT) {
+                aliveNow += 1;
+            }
+        }
+        eu = dwread(eu + 0x6C);
+    }
+    enemiesAlive = aliveNow;
+    if (totalEnemiesMade >= aliveNow) {
+        enemiesKilled = totalEnemiesMade - aliveNow;
+    }
+
+    // Phase progression
+    if (phase == PHASE_READY && (poolStarted >= 1 || creepStarted >= 1)) {
+        phase = PHASE_BUILDING;
+    }
+    if (phase >= PHASE_READY && phase < PHASE_MORPHING && sunkenStarted >= 1) {
+        phase = PHASE_MORPHING;
+    }
+
+    // Once all 3 Sunken Colonies finish morphing on bare steel, hold 6 frames then launch assault!
+    if (combatStarted == 0) {
+        if (sunkenCompleted >= 3) {
+            combatHoldTimer += 1;
+            if (combatHoldTimer >= 6) {
+                igniteCorridorAssault();
+            }
+        }
+    } else {
+        combatAge += 1;
+        if ((combatAge & 15) == 8 && aliveNow > 0) {
+            setloc(LOC_ARENA, 640, 864, 1344, 1152);
+            boxLoc(LOC_DST, 1088, 992, 32);
+            Order("(any unit)", P2, LOC_ARENA, Attack, LOC_DST);
+        }
+        if (phase == PHASE_COMBAT && ((combatAge >= 12 && aliveNow == 0) || combatAge >= 240)) {
+            phase = PHASE_DONE;
+        }
+    }
+}
+
+function initStage() {
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+
+    const cp = getcurpl();
+    for (var a = 0; a < 6; a++) {
+        setcurpl(a);
+        for (var b = 0; b < 6; b++) {
+            if (a != b) SetAllianceStatus(b, Ally);
+        }
+    }
+    setcurpl(cp);
+
+    SetResources(P1, SetTo, 2500, Ore);
+    SetResources(P1, SetTo, 500, Gas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible anchors (>20 tiles away from the corridor):
+    //   P1 Supply Depots x2 + Hatchery x1 (unlocks Spawning Pool tech off-screen; 0 creep in corridor!)
+    //   P2 Supply Depot x1 (prevents premature victory/defeat)
+    if (spawnUnit(T.UID_DEPOT,    P1, 144, 128) == 0) errors |= 4;
+    if (spawnUnit(T.UID_DEPOT,    P1, 256, 128) == 0) errors |= 4;
+    if (spawnUnit(T.UID_HATCHERY, P1, 192, 240) == 0) errors |= 4;
+    if (spawnUnit(T.UID_DEPOT,    P2, 384, 128) == 0) errors |= 4;
+
+    setloc(LOC_SRC, 32, 32, 480, 352);
+    SetInvincibility(Enable, "(any unit)", P1, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P2, LOC_SRC);
+
+    // Full daylight vision strictly outside the corridor viewport (zero build interference)
+    for (var vp = 0; vp < 2; vp++) {
+        boxLoc(LOC_SRC,  768,  736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1024,  736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1280,  736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC,  768, 1248, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1024, 1248, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1280, 1248, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+    }
+
+    eudWriteCount = T.getEudWriteCount();
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (tick == 2 && phase == PHASE_BOOT) {
+        setupArena();
+        sampleTelemetry();
+        return;
+    }
+
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) {
+            setupArena();
+            sampleTelemetry();
+        }
+        return;
+    }
+
+    if (ready == 0) return;
+
+    if (pollKeyL() == 1) {
+        triggerReset();
+        return;
+    }
+
+    age += 1;
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, phase,             201);
+    SetDeaths(P8, SetTo, ready,             202);
+    SetDeaths(P8, SetTo, eudWriteCount,     203);
+    SetDeaths(P8, SetTo, poolStarted,       204);
+    SetDeaths(P8, SetTo, poolCompleted,     205);
+    SetDeaths(P8, SetTo, creepStarted,      206);
+    SetDeaths(P8, SetTo, creepCompleted,    207);
+    SetDeaths(P8, SetTo, sunkenStarted,     208);
+    SetDeaths(P8, SetTo, sunkenCompleted,   209);
+    SetDeaths(P8, SetTo, leftBuiltCount,    210);
+    SetDeaths(P8, SetTo, terranBuiltCount,  211);
+    SetDeaths(P8, SetTo, protossBuiltCount, 212);
+    SetDeaths(P8, SetTo, zergRightTotal,    213);
+    SetDeaths(P8, SetTo, poolX,             214);
+    SetDeaths(P8, SetTo, sunkenMinX,        215);
+    SetDeaths(P8, SetTo, sunkenKills,       217);
+    SetDeaths(P8, SetTo, enemiesKilled,     218);
+    SetDeaths(P8, SetTo, enemiesAlive,      219);
+    SetDeaths(P8, SetTo, scvSelectedSeen,   220);
+    SetDeaths(P8, SetTo, probeSelectedSeen, 221);
+    SetDeaths(P8, SetTo, combatStarted,     222);
+    SetDeaths(P8, SetTo, resetCount,        225);
+    SetDeaths(P8, SetTo, errors,            226);
+    SetDeaths(P8, SetTo, age,               227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_READY) {
+        hud.printAt(9, "\x03Empty Indoor Steel (0 Creep): \x04Left RED vs Right \x07GREEN \x04for Human Zerg Drones Only");
+    } else if (phase == PHASE_BUILDING) {
+        hud.printfAt(9, "\x03Bare-Steel Zerg Base: \x07Pool {}/1  Creep {}/3 \x04| Terran SCV: \x07{} \x04| Protoss Probe: \x07{}",
+            poolCompleted, creepCompleted, terranBuiltCount, protossBuiltCount);
+    } else if (phase == PHASE_MORPHING) {
+        hud.printfAt(9, "\x03Zero-Creep Sunken Morph: \x07{}/3 \x04Sunken Colonies Growing on Indoor Steel Grating",
+            sunkenCompleted);
+    } else if (phase == PHASE_COMBAT) {
+        hud.printfAt(9, "\x03Hallway Ambush: \x073 \x04Bare-Steel Sunkens vs 9 Terrans | Kills: \x07{}/9 \x04| Creep: \x070",
+            enemiesKilled);
+    } else {
+        hud.printfAt(9, "\x03Indoor Zerg Fortress: \x07Pool + 3 Sunkens \x04Built by Human Drones | Squad Wiped: \x07{}/9",
+            enemiesKilled);
+    }
+
+    hud.printAt(10, "\x07Drone -> Build on Right Steel   \x04SCV / Probe Blocked   \x04[L] Reset");
+    setcurpl(cp);
+}

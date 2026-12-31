@@ -1,0 +1,153 @@
+// Forgetful bunker: one stock Bunker holds and fires with any number of Marines.
+//
+// A Bunker keeps a short list of its passengers. Each entry is a unit number plus a small reuse count,
+// and an entry whose count no longer matches is treated as an empty seat.
+//
+// A Marine inside does not need that list. It fires on its own, and it only remembers which Bunker it
+// sits in. So once a Marine has boarded, adding one to its reuse count makes the Bunker forget it: the
+// seat is free for the next Marine, and the forgotten one keeps shooting.
+//
+// Marines are forgotten only while others are still waiting. The last four stay on the list, so the
+// status screen and the Unload button keep working for them.
+//
+// The Bunker cannot let forgotten Marines out by itself, and they must not outlive it on the inside.
+// evacuate() sends them out through the engine's own "step out of a building" order, which finds a free
+// spot for each one. service() calls it by itself when the Bunker is about to fall.
+//
+// One write per Marine on the way in, six on the way out. No unit type data is changed.
+
+const UID_MARINE = 0;
+const UID_BUNKER = 125;
+
+const ORD_MOVE       = 6;
+const ORD_STEP_OUT   = 29;
+const ORD_BOARD      = 92;
+const ORD_UNLOAD_ALL = 111;
+
+const SEATS       = 4;
+const EVACUATE_HP = 115;      // one third of a Bunker, where it starts to burn
+const MAX_CREW    = 48;
+
+const FLAG_HIDDEN      = 0x40;
+const FLAG_IN_BUILDING = 0x20;
+const FLAG_NO_BRAKE    = 0x20000;
+
+const crew      = EUDArray(MAX_CREW);
+const forgotten = EUDArray(MAX_CREW);
+var crewCount, bunker, doorOpen, lastHp, listed;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function hitPoints(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x08) >> 8;
+}
+
+function isInside(m, k) {
+    if (k == 0) return 0;
+    if (isAlive(m) == 0) return 0;
+    if (dwread(m + 0x80) != k) return 0;
+    if ((dwread(m + 0xDC) & FLAG_HIDDEN) == 0) return 0;
+    return 1;
+}
+
+function isOutside(m) {
+    if (isAlive(m) == 0) return 0;
+    if ((dwread(m + 0xDC) & FLAG_HIDDEN) != 0) return 0;
+    return 1;
+}
+
+// The normal "enter this Bunker" order.
+function board(m, k) {
+    dwwrite(m + 0x58, dwread(k + 0x28));
+    dwwrite(m + 0x5C, k);
+    bwrite(m + 0x4E, 0);
+    bwrite(m + 0x4D, ORD_BOARD);
+}
+
+function moveTo(m, x, y) {
+    dwwrite(m + 0x58, x | (y << 16));
+    dwwrite(m + 0x5C, 0);
+    bwrite(m + 0x4E, 0);
+    bwrite(m + 0x4D, ORD_MOVE);
+}
+
+function openBunker(k) {
+    bunker = k;
+    crewCount = 0;
+    doorOpen = 1;
+    listed = 0;
+    lastHp = hitPoints(k);
+}
+
+function enlist(m) {
+    if (crewCount >= MAX_CREW) return;
+    crew[crewCount] = m;
+    forgotten[crewCount] = 0;
+    crewCount += 1;
+    board(m, bunker);
+}
+
+function forget(m) {
+    bwrite(m + 0xA5, (bread(m + 0xA5) + 1) & 0x1F);
+}
+
+function stepOut(m) {
+    dwwrite(m + 0x80, 0);
+    dwwrite(m + 0xDC, (dwread(m + 0xDC) & ~(FLAG_HIDDEN | FLAG_IN_BUILDING)) | FLAG_NO_BRAKE);
+    bwrite(m + 0x97, 0);
+    wwrite(m + 0xAC, 0);
+    bwrite(m + 0x4E, 3);
+    bwrite(m + 0x4D, ORD_STEP_OUT);
+}
+
+function evacuate() {
+    if (doorOpen == 0) return;
+    doorOpen = 0;
+    for (var i = 0; i < crewCount; i++) {
+        if (forgotten[i] != 0 && isAlive(crew[i])) stepOut(crew[i]);
+    }
+    if (isAlive(bunker)) {
+        bwrite(bunker + 0x4E, 0);
+        bwrite(bunker + 0x4D, ORD_UNLOAD_ALL);
+    }
+}
+
+// Call once per frame.
+function service() {
+    if (doorOpen == 0) return;
+
+    // Leave at one third, or as soon as one more volley like the last one would finish the Bunker.
+    var hp = hitPoints(bunker);
+    var lost = 0;
+    if (lastHp > hp) lost = lastHp - hp;
+    lastHp = hp;
+    if (hp <= EVACUATE_HP || hp <= lost) { evacuate(); return; }
+
+    var waiting = 0;
+    listed = 0;
+    for (var i = 0; i < crewCount; i++) {
+        var m = crew[i];
+        if (isAlive(m) == 0) continue;
+        if (isInside(m, bunker)) {
+            if (forgotten[i] == 0) listed += 1;
+        } else {
+            waiting += 1;
+            if (bread(m + 0x4D) != ORD_BOARD) board(m, bunker);   // came to the door while it was full
+        }
+    }
+    for (var n = 0; n < crewCount; n++) {
+        if (listed + waiting <= SEATS) break;
+        if (forgotten[n] != 0) continue;
+        if (isInside(crew[n], bunker) == 0) continue;
+        forget(crew[n]);
+        forgotten[n] = 1;
+        listed -= 1;
+    }
+}

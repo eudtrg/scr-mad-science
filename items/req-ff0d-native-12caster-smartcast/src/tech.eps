@@ -1,0 +1,424 @@
+// Native spell filtering. Never replay an order or save a target pointer.
+// FF0D tests the unit link before the engine issues the command.
+import sync as C;
+
+const SELECTED = 0x6284E8;
+const UNITS = 0x59CCA8;
+const UNIT_SIZE = 336;
+const CARD_SHOWN = 0x68C14C;
+const CARDS = 0x5187E8;
+const BTN_SIZE = 20;
+const ASK_LEAD = 0x4294E0;
+const ASK_ANY = 0x429470;
+const MIXED_CARD = 244;
+const SPELLS = 13;
+const CASTER_TYPES = 7;
+const TYPE_UID = [67, 12, 9, 46, 45, 71, 60];
+// Lowest legal cost for this type. The native check still enforces each spell's cost.
+const MIN_COST = [75, 150, 75, 100, 75, 100, 125];
+const SP_TECH = [19, 20, 8, 7, 2, 6, 15, 14, 18, 13, 22, 21, 25];
+const SP_UID = [67, 67, 12, 9, 9, 9, 46, 46, 45, 45, 71, 71, 60];
+const SP_ORDER = [142, 148, 113, 143, 122, 141, 144, 119, 120, 121, 147, 137, 181];
+// Requirement window = body_rva - 0x5ED6A0 + 2 * start word.
+// Replace only the final exception for Storm and Yamato. Earlier branches stay intact.
+const SP_AT = [
+    0x514C5A, 0x514C6E, 0x514B1C, 0x514AFC, 0x514ADA, 0x514AE8,
+    0x514BFC, 0x514BE6, 0x514BD8, 0x514BCA, 0x514C9A, 0x514C86, 0x514CB2
+];
+const SP_HERO = [51, 79, 102, 22, 22, 22, 52, 52, 49, 49, 86, 86, 98];
+const HERO_FIRST = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0];
+const savedWords = EUDArray(SPELLS * 5);
+const button = EUDArray(SPELLS);
+const savedCard = EUDArray(20);
+const kindCode = EUDArray(228);  // zero is unsupported, including every Ghost
+const orderTech = EUDArray(256);
+var active, anchor, mixedAt, mixedSize;
+
+function findButtons() {
+    for (var i = 0; i < SPELLS; i++) {
+        const card = CARDS + SP_UID[i] * 12;
+        const n = dwread(card);
+        var at = dwread(card + 4);
+        for (var k = 0; k < n; k++) {
+            if (dwread(at + 4) == ASK_LEAD && wread(at + 12) == SP_TECH[i]
+                && wread(at + 14) == SP_TECH[i]) {
+                button[i] = at;
+                break;
+            }
+            at += BTN_SIZE;
+        }
+    }
+}
+
+function init() {
+    for (var k = 0; k < CASTER_TYPES; k++) kindCode[TYPE_UID[k]] = k + 1;
+    for (var i = 0; i < SPELLS; i++) orderTech[SP_ORDER[i]] = SP_TECH[i];
+    orderTech[114] = 8;    // Yamato approach
+    findButtons();
+    mixedAt = dwread(CARDS + MIXED_CARD * 12 + 4) + BTN_SIZE;
+}
+
+function setButtons(ask) {
+    for (var i = 0; i < SPELLS; i++) dwwrite(button[i] + 4, ask);
+}
+
+function buttonsAre(ask) {
+    for (var i = 0; i < SPELLS; i++) {
+        if (button[i] == 0) return 0;
+        if (dwread(button[i] + 4) != ask) return 0;
+    }
+    return 1;
+}
+
+// The normal mixed card has only general commands. Keep Move and borrow
+// four records for J or the last two records for K. Copy native actions,
+// icons, hotkeys and tooltips. No injected orders or temporary selections.
+const J_BUTTON = [5, 0, 3, 2];   // Matrix, Storm, Irradiate, Yamato
+const K_BUTTON = [6, 10];        // Plague, Stasis
+function mixedButtons(scene) {
+    if (scene == 1) return;
+    mixedSize = 4;
+    if (scene == 3) mixedSize = 2;
+    for (var i = 0; i < mixedSize; i++) {
+        var source = J_BUTTON[i];
+        var pos = 6 + i;
+        if (scene == 3) { source = K_BUTTON[i]; pos = 7 + i; }
+        const dst = mixedAt + (4 - mixedSize + i) * BTN_SIZE;
+        for (var j = 0; j < 5; j++) {
+            savedCard[5 * i + j] = dwread(dst + 4 * j);
+            dwwrite(dst + 4 * j, dwread(button[source] + 4 * j));
+        }
+        wwrite(dst, pos);
+    }
+}
+
+// Verify the records consumed by a mixed selection after the engine commits them.
+// Do not read the local, currently displayed card or its transient tooltip state.
+function mixedReady(scene) {
+    if (scene == 1) return 1;
+    for (var i = 0; i < mixedSize; i++) {
+        var source = J_BUTTON[i];
+        var pos = 6 + i;
+        if (scene == 3) { source = K_BUTTON[i]; pos = 7 + i; }
+        const dst = mixedAt + (4 - mixedSize + i) * BTN_SIZE;
+        if (wread(dst) != pos || dwread(dst + 4) != ASK_ANY) return 0;
+        if (dwread(dst + 8) != dwread(button[source] + 8)) return 0;
+        if (wread(dst + 12) != SP_TECH[source] || wread(dst + 14) != SP_TECH[source]) return 0;
+    }
+    return 1;
+}
+
+function restoreMixed() {
+    const at = mixedAt + (4 - mixedSize) * BTN_SIZE;
+    for (var i = 0; i < mixedSize * 5; i++) dwwrite(at + 4 * i, savedCard[i]);
+    mixedSize = 0;
+}
+
+function checkWords(patched) {
+    for (var i = 0; i < SPELLS; i++) {
+        var at = SP_AT[i];
+        if (HERO_FIRST[i] != 0) {
+            if (wread(at) != 0xFF02) return 0;
+            if (patched == 0 && wread(at + 2) != SP_HERO[i]) return 0;
+            if (patched != 0 && wread(at + 2) != SP_UID[i]) return 0;
+            at += 4;
+        } else {
+            if (wread(at - 4) != 0xFF02) return 0;
+            // Storm and Yamato have intervening hero alternatives.
+            if (i != 0 && i != 2 && wread(at - 2) != SP_UID[i]) return 0;
+        }
+        if (patched == 0) {
+            if (wread(at) != 0xFF01 || wread(at + 2) != 0xFF02) return 0;
+            var last = SP_HERO[i];
+            if (HERO_FIRST[i] != 0) last = SP_UID[i];
+            if (wread(at + 4) != last) return 0;
+        } else {
+            for (var j = 0; j < 3; j++) if (wread(at + j * 2) != 0xFF0D) return 0;
+        }
+        if (SP_UID[i] == 46 && wread(at + 6) != 0xFF11) return 0;
+    }
+    return 1;
+}
+
+function isStock() { return checkWords(0); }
+function isPatched() { return checkWords(1); }
+
+function enable(anchorUnit, scene) {
+    if (active != 0) return 1;
+    if (anchorUnit == 0 || isStock() == 0 || buttonsAre(ASK_LEAD) == 0) return 0;
+    if (dwread(CARDS + MIXED_CARD * 12) != 5 || mixedAt <= BTN_SIZE) return 0;
+    anchor = anchorUnit;
+    for (var i = 0; i < SPELLS; i++) {
+        var at = SP_AT[i];
+        for (var j = 0; j < 3 + 2 * HERO_FIRST[i]; j++)
+            savedWords[i * 5 + j] = wread(at + j * 2);
+        if (HERO_FIRST[i] != 0) {
+            wwrite(at + 2, SP_UID[i]);
+            at += 4;
+        }
+        for (var k = 0; k < 3; k++) wwrite(at + k * 2, 0xFF0D);
+    }
+    setButtons(ASK_ANY);
+    mixedButtons(scene);
+    active = 1;
+    return 1;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 8) == 0 || dwread(u + 12) == 0) return 0;
+    return 1;
+}
+
+function owned(u, player) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4C) != player) return 0;
+    return isAlive(u);
+}
+
+function kindOf(u) {
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return CASTER_TYPES;
+    var code = kindCode[uid];
+    if (code == 0) return CASTER_TYPES;
+    return code - 1;
+}
+
+const locked = EUDArray(1700);
+const prevEnergy = EUDArray(1700);
+const justCast = EUDArray(1700);
+const stamp = EUDArray(1700);
+const lastTick = EUDArray(1700);
+const prevSpell = EUDArray(1700);
+const opened = EUDArray(8 * CASTER_TYPES);
+const closer = EUDArray(8 * CASTER_TYPES);
+const prior = EUDArray(4 * 12);
+var frame = 10;
+
+function isLocked(u) {
+    if (locked[(u - UNITS) / UNIT_SIZE] == 256 + bread(u + 0xA5)) return 1;
+    return 0;
+}
+
+// Worker type is needed only for the link write. Never touch a Ghost's nuke link.
+function setLock(u, idx, on) {
+    const mark = 256 + bread(u + 0xA5);
+    var link = 0;
+    if (on != 0) {
+        if (locked[idx] == mark) return;
+        link = anchor;
+        locked[idx] = mark;
+    } else {
+        if (locked[idx] != mark) return;
+        locked[idx] = 0;
+    }
+    const uid = wread(u + 0x64);
+    wwrite(u + 0x64, 64);
+    dwwrite(u + 0xD0, link);
+    wwrite(u + 0x64, uid);
+}
+
+function releasePrevious(player, u) {
+    if (owned(u, player) == 0) return;
+    if (kindOf(u) == CASTER_TYPES) return;
+    const idx = (u - UNITS) / UNIT_SIZE;
+    if (lastTick[idx] != frame) setLock(u, idx, 0);
+}
+
+function disable() {
+    if (active == 0) return;
+    frame += 8;
+    var redraw = 0;
+    for (var p = 0; p < 4; p++) {
+        for (var j = 0; j < 12; j++) {
+            releasePrevious(p, prior[12 * p + j]);
+            prior[12 * p + j] = 0;
+        }
+        for (var k = 0; k < CASTER_TYPES; k++) {
+            if (opened[p * CASTER_TYPES + k] != 0) redraw = 1;
+            opened[p * CASTER_TYPES + k] = 0;
+            closer[p * CASTER_TYPES + k] = 0;
+        }
+    }
+    for (var i = 0; i < SPELLS; i++) {
+        const at = SP_AT[i];
+        for (var j = 0; j < 3 + 2 * HERO_FIRST[i]; j++)
+            wwrite(at + j * 2, savedWords[i * 5 + j]);
+    }
+    restoreMixed();
+    setButtons(ASK_LEAD);
+    active = 0;
+    if (redraw != 0) wwrite(CARD_SHOWN, 0xFFFF);
+}
+
+// One 12-slot working set reused across players. Retain the previous
+// winner through the observation pass so a cast is attributed to the
+// cursor sample which actually opened it, never the next cursor packet.
+const candidate = EUDArray(12);
+const slotKind = EUDArray(12);
+const slotIndex = EUDArray(12);
+const best = EUDArray(CASTER_TYPES);
+const bestDist = EUDArray(CASTER_TYPES);
+const bestEnergy = EUDArray(CASTER_TYPES);
+const maxEnergy = EUDArray(CASTER_TYPES);
+const fresh = EUDArray(CASTER_TYPES);
+const smartPeak = EUDArray(4);
+const rapidCount = EUDArray(4);   // starts on distinct ticks, at most five ticks apart
+const lastStart = EUDArray(4);
+const closestPickedCount = EUDArray(4);
+const spent = EUDArray(4);
+const instant = EUDArray(4);
+const casts = EUDArray(4);
+const castByTech = EUDArray(4 * 44);
+const unexpected = EUDArray(4);
+const foreignSelections = EUDArray(4);
+const picked = EUDArray(4);
+const openCount = EUDArray(4);
+const moves = EUDArray(4);
+const kept = EUDArray(4);
+
+function resetStats() {
+    for (var p = 0; p < 4; p++) {
+        rapidCount[p] = 0; lastStart[p] = 0;
+        smartPeak[p] = 0; closestPickedCount[p] = 0;
+        casts[p] = 0; unexpected[p] = 0; spent[p] = 0; instant[p] = 0;
+        foreignSelections[p] = 0; openCount[p] = 0; picked[p] = 0;
+        moves[p] = 0; kept[p] = 0;
+        for (var i = 0; i < SPELLS; i++) castByTech[p * 44 + SP_TECH[i]] = 0;
+    }
+}
+
+function distance(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function canCast(u, idx, kind, energy, spell) {
+    if (spell != 0 || justCast[idx] != 0) return 0;
+    if (energy < MIN_COST[kind] * 256) return 0;
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+    return 1;
+}
+
+function sample(player, u, idx, kind, energy, spell) {
+    const tag = 256 + bread(u + 0xA5) + (player << 9) + (kind << 12);
+    const dt = frame - lastTick[idx];
+    var waitLeft = justCast[idx];
+    var old = prevSpell[idx];
+    var drop = 0;
+    if (stamp[idx] != tag) {
+        stamp[idx] = tag;
+        waitLeft = 0;
+        old = 0;
+    } else {
+        if (waitLeft > dt) waitLeft -= dt;
+        else waitLeft = 0;
+        if (dt != 1) old = 0;
+        else if (prevEnergy[idx] >= energy + 25 * 256) {
+            // Include a delayed payment after the order took the baton away.
+            if (old != 0 || u == opened[player * CASTER_TYPES + kind]) drop = 1;
+        }
+    }
+    // An order can span many frames. The subsequent payment must not
+    // count as another click, including when payment clears the order.
+    if (drop != 0) spent[player] += 1;
+    if (drop != 0 || (spell != 0 && spell != old)) {
+        waitLeft = 6;
+        if ((spell != 0 && spell != old) || (spell == 0 && old == 0)) {
+            const baton = player * CASTER_TYPES + kind;
+            fresh[kind] += 1;
+            const last = lastStart[player];
+            if (last != 0 && frame > last && frame - last <= 5) rapidCount[player] += 1;
+            lastStart[player] = frame;
+            casts[player] += 1;
+            if (u != opened[baton]) unexpected[player] += 1;
+            else if (closer[baton] != 0) closestPickedCount[player] += 1;
+            if (spell != 0) castByTech[player * 44 + spell] += 1;
+            else instant[player] += 1;
+        }
+    }
+    justCast[idx] = waitLeft;
+    prevEnergy[idx] = energy;
+    prevSpell[idx] = spell;
+    lastTick[idx] = frame;
+}
+
+function step(player) {
+    const base = SELECTED + player * 48;
+    const group = player * CASTER_TYPES;
+    const seen = C.cursorSeen[player];
+    const cx = C.cursorX[player];
+    const cy = C.cursorY[player];
+    var count = 0;
+    var moving = 0;
+    for (var k = 0; k < CASTER_TYPES; k++) {
+        best[k] = 0; bestDist[k] = 0xFFFFFFFF;
+        bestEnergy[k] = 0; maxEnergy[k] = 0; fresh[k] = 0;
+    }
+    for (var i = 0; i < 12; i++) {
+        candidate[i] = 0;
+        const u = dwread(base + i * 4);
+        if (u == 0) continue;
+        if (bread(u + 0x4C) != player) {
+            foreignSelections[player] += 1;
+            continue;
+        }
+        if (isAlive(u) == 0) continue;
+        count += 1;
+        if (active == 0) continue;
+        const kind = kindOf(u);
+        if (kind == CASTER_TYPES) continue;
+        const idx = (u - UNITS) / UNIT_SIZE;
+        candidate[i] = u; slotKind[i] = kind; slotIndex[i] = idx;
+        const energy = wread(u + 0xA2);
+        const order = bread(u + 0x4D);
+        if (order == 6) moving += 1;
+        const spell = orderTech[order];
+        sample(player, u, idx, kind, energy, spell);
+        if (canCast(u, idx, kind, energy, spell) == 0) continue;
+        var d = 0;
+        if (seen != 0) d = distance(wread(u + 0x28), cx) + distance(wread(u + 0x2A), cy);
+        if (energy > maxEnergy[kind]) maxEnergy[kind] = energy;
+        if (d < bestDist[kind] || (d == bestDist[kind] && energy > bestEnergy[kind])) {
+            best[kind] = u; bestDist[kind] = d; bestEnergy[kind] = energy;
+        }
+    }
+    picked[player] = count;
+    moves[player] = moving;
+    if (active == 0) return;
+    const actions = casts[player];
+    var redraw = 0;
+    var free = 0;
+    for (var kind = 0; kind < CASTER_TYPES; kind++) {
+        const key = group + kind;
+        const winner = best[kind];
+        if (winner != opened[key]) { opened[key] = winner; redraw = 1; }
+        // Only credit a real cast when a strictly higher-energy alternative lost.
+        closer[key] = 0;
+        if (seen != 0 && bestEnergy[kind] < maxEnergy[kind]) closer[key] = 1;
+        if (winner != 0) free += 1;
+        if (fresh[kind] > smartPeak[player]) smartPeak[player] = fresh[kind];
+        if (fresh[kind] != 0 && moving + actions >= 12) kept[player] += 1;
+    }
+    openCount[player] = free;
+    for (var j = 0; j < 12; j++) {
+        const offset = 12 * player + j;
+        const v = candidate[j];
+        if (prior[offset] != v) {
+            releasePrevious(player, prior[offset]);
+            prior[offset] = v;
+        }
+        if (v == 0) continue;
+        if (bread(v + 0x4C) != player) continue;
+        if (v == best[slotKind[j]]) setLock(v, slotIndex[j], 0);
+        else setLock(v, slotIndex[j], 1);
+    }
+    if (redraw != 0 && getuserplayerid() == player) wwrite(CARD_SHOWN, 0xFFFF);
+}
+
+function stepAll() {
+    frame += 1;
+    for (var p = 0; p < 4; p++) {
+        if (C.human[p] != 0) step(p);
+    }
+}

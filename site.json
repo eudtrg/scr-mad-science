@@ -37,7 +37,55 @@
   },
   "items": [
     {
+      "slug": "army-240-pixel-live-screen",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "battlecr-lox-7battery-broadside",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "beta-1997-obsidian-stealth-missile-turret-hd4",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "beta-1998-bw-orphaned-excavation-drill-outpost",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "beta-archon-emshit-5layer-lightning-cage",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "beta-devourer-1998-lost-cocoon-hd4",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "beta-dust-bilateral-mirror-bloom",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "beta-floor-hatch-204-selfcloak-vault",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "beta-plasma-flamethrower-4khd-suite",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "brightness-62-fow-photonegative-eclipse",
+      "category": "01-render-visual"
+    },
+    {
       "slug": "charon-sprol505-projectile-fx-split",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "chk-invisible-nuke-emp-recall",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "chk-thg2-owner176-customscore-zero-eud-256color-disco",
       "category": "01-render-visual"
     },
     {
@@ -53,6 +101,10 @@
       "category": "01-render-visual"
     },
     {
+      "slug": "creategasoverlays-lol-combat-exhaust-and-dual-smoke",
+      "category": "01-render-visual"
+    },
+    {
       "slug": "cross-iscript-ring-burst",
       "category": "01-render-visual"
     },
@@ -65,11 +117,35 @@
       "category": "01-render-visual"
     },
     {
+      "slug": "directional-shield-petal-crown",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "drawmode2-4-cloaking-tick-self-cloak-and-anti-cloak-strip",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "drawmode5-d3d11-red-channel-xray-prism",
+      "category": "01-render-visual"
+    },
+    {
       "slug": "floating-turret-frame-oob-invis",
       "category": "01-render-visual"
     },
     {
+      "slug": "fog-snapshot-mode13-vanish-and-xray-mirror-city",
+      "category": "01-render-visual"
+    },
+    {
       "slug": "images2-bit20-clickthrough-and-weakpoint-hitbox",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "imgolorig-lo-lockon-turret-compass",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "imgstack-color-stamp-composite-engine",
       "category": "01-render-visual"
     },
     {
@@ -85,7 +161,15 @@
       "category": "01-render-visual"
     },
     {
+      "slug": "mirror-skin-22color-zealot-army",
+      "category": "01-render-visual"
+    },
+    {
       "slug": "move-orphan-sprite",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "multipart-boss-same-frame-death-latch",
       "category": "01-render-visual"
     },
     {
@@ -121,11 +205,19 @@
       "category": "01-render-visual"
     },
     {
+      "slug": "selcircle-snapshot-quadcolor-black-ring",
+      "category": "01-render-visual"
+    },
+    {
       "slug": "shadow-height-control",
       "category": "01-render-visual"
     },
     {
       "slug": "spell-id-overlay-detach-detonate",
+      "category": "01-render-visual"
+    },
+    {
+      "slug": "subunit-chain-zero-frame-explosion-dissection-shutter",
       "category": "01-render-visual"
     },
     {
@@ -141,7 +233,15 @@
       "category": "01-render-visual"
     },
     {
+      "slug": "acid-spore-sixth-stack-living-bomb",
+      "category": "02-combat-weapon"
+    },
+    {
       "slug": "asymmetric-subunit-dag-movingshot-gunner-bullet-hijack",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "battle-rewind-fallen-army-returns",
       "category": "02-combat-weapon"
     },
     {
@@ -153,11 +253,43 @@
       "category": "02-combat-weapon"
     },
     {
+      "slug": "beta-corsair-elbfirec-wing-laser-and-ground-attack",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "beta-queen-1997-combat-attack-turning-parasite-and-green-burst",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "broodling-closed-loop-outbreak",
+      "category": "02-combat-weapon"
+    },
+    {
       "slug": "bullet-bounce-underflow-255",
       "category": "02-combat-weapon"
     },
     {
+      "slug": "bullet-freelist-single-slot",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "bullet-impact-orbital-drop-portal-gun",
+      "category": "02-combat-weapon"
+    },
+    {
       "slug": "bullet-split-owner-midair-parry",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "bunker-flag-scapegoat-retaliation",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "burrowed-defiler-oneclick-popup-cast",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "burrowed-lurker-subterranean-bunker-fire",
       "category": "02-combat-weapon"
     },
     {
@@ -181,11 +313,19 @@
       "category": "02-combat-weapon"
     },
     {
+      "slug": "chk-aiscript-dwhe-human-notech-corsair-web",
+      "category": "02-combat-weapon"
+    },
+    {
       "slug": "chk-pupx-upgrade60-psistorm-building-armor",
       "category": "02-combat-weapon"
     },
     {
       "slug": "chk-unix-negative-hp-shield-pierce-1hit-burn",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "chk-unix-pupx-128-damage-overflow-donut-splash",
       "category": "02-combat-weapon"
     },
     {
@@ -225,6 +365,14 @@
       "category": "02-combat-weapon"
     },
     {
+      "slug": "forward-offset-255-backstab",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "glaive-skip-front-kill-back",
+      "category": "02-combat-weapon"
+    },
+    {
       "slug": "hallucination-bullet-spell-bypass-and-invincible-purge",
       "category": "02-combat-weapon"
     },
@@ -233,7 +381,27 @@
       "category": "02-combat-weapon"
     },
     {
+      "slug": "interceptor-dim73-magnetic-meridian-strafe",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "launchspin-180-butterfly-boomerang-and-90deg-lurker-wings",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "medic-triage-nova",
+      "category": "02-combat-weapon"
+    },
+    {
       "slug": "modular-damage-factor",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "mortal-nuke-intercept-stasis-airburst-recall-capture",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "moveunit-fail-stationary-missile-shed",
       "category": "02-combat-weapon"
     },
     {
@@ -242,6 +410,10 @@
     },
     {
       "slug": "negative-topspeed-repulsor-bullet",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "nuke-dim14-reverse-launch-and-tomahawk-cruise",
       "category": "02-combat-weapon"
     },
     {
@@ -277,6 +449,18 @@
       "category": "02-combat-weapon"
     },
     {
+      "slug": "order155-wire-guided-live-missile",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "order66-vampiric-enemy-mana-shield-siphon",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "order98-siege-overlap-selfkill",
+      "category": "02-combat-weapon"
+    },
+    {
       "slug": "orders15-declared-slot-phantom-strike-and-living-nova",
       "category": "02-combat-weapon"
     },
@@ -286,6 +470,10 @@
     },
     {
       "slug": "orders15-medic-valkyrie-4salvo-barrage",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "orders7-zerobrake-vulture-mine-carpet",
       "category": "02-combat-weapon"
     },
     {
@@ -305,11 +493,23 @@
       "category": "02-combat-weapon"
     },
     {
+      "slug": "recall-lockdown-cryo-detonator",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "rolling-volley-countermarch-line",
+      "category": "02-combat-weapon"
+    },
+    {
       "slug": "scarab-machinegun-carrier",
       "category": "02-combat-weapon"
     },
     {
       "slug": "scarab-speed",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "self-heartbeat-frozen-barrage-thaw",
       "category": "02-combat-weapon"
     },
     {
@@ -321,6 +521,14 @@
       "category": "02-combat-weapon"
     },
     {
+      "slug": "spawn-broodling-targetflags-base-air-detonator",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "spider-mine-mindcontrol-betrayal-and-stasis-burrow-homing",
+      "category": "02-combat-weapon"
+    },
+    {
       "slug": "spidermine-spell-homing",
       "category": "02-combat-weapon"
     },
@@ -329,7 +537,35 @@
       "category": "02-combat-weapon"
     },
     {
+      "slug": "stasis-baptism-permanent-invincibility",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "stasis-cryo-warp-cannon",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "storm-latch-boss-focusfire-cap",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "tank-fortify-turret-crowned-bastion",
+      "category": "02-combat-weapon"
+    },
+    {
       "slug": "targetfinder-movsx-ghost-hitbox-and-oneway-wall",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "two-post-electric-fence-autolink",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "unburrow-mc-standing-spellproof-lurker",
+      "category": "02-combat-weapon"
+    },
+    {
+      "slug": "units10-hover-c1-mine-polarity-flip",
       "category": "02-combat-weapon"
     },
     {
@@ -377,6 +613,10 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "air-border-clamp-subpixel-slingshot",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "air-unit-ground-navmesh-bind",
       "category": "03-unit-order"
     },
@@ -413,7 +653,19 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "arbiter-auto-rescue-recall",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "arbiter-lockdown-unveils-hidden-army",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "astar-blind-door-wall",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "battlecruiser-deck-sea-bridge",
       "category": "03-unit-order"
     },
     {
@@ -429,11 +681,31 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "bunker-slot-amnesia-unlimited-garrison",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "burning-factory-embryo-swap-rubble-birth",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "cancel-to-drone-crossrace-hatch",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "carrier-hangar-triage-remote-nanite",
       "category": "03-unit-order"
     },
     {
+      "slug": "carrier-reaver-stop-swap",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "carrierless-dogfight",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "chk-convoy-dismount-fight-remount",
       "category": "03-unit-order"
     },
     {
@@ -457,6 +729,26 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "crossrace-addon-dock-nexus-hatchery",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "dragoon-harvest-mineral-and-gas",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "enemy-refinery-gas-heist",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "ensnare-antimatter-hyperdrive-fleet",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "fallen-worker-loot-economy",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "flagship-outhangar-armada-relay",
       "category": "03-unit-order"
     },
@@ -465,11 +757,23 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "flying-addon-remote-tether-neutral-hijack",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "flying-attack-turrets",
       "category": "03-unit-order"
     },
     {
       "slug": "flying-carrier-secorder38-airborne-factory",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "flying-refinery-airborne-geyser-delivery",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "goliath-native-ctf-flag-run",
       "category": "03-unit-order"
     },
     {
@@ -486,6 +790,10 @@
     },
     {
       "slug": "human-cyborg-ai-copilot",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "human-medic-mapwide-triage",
       "category": "03-unit-order"
     },
     {
@@ -509,6 +817,10 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "infested-cc-5slot-fortress-printer",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "instant-modeswitch-6order-suite",
       "category": "03-unit-order"
     },
@@ -525,7 +837,27 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "liftoff-button-feral-junkyard-dog-stampede",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "living-army-rolling-ball",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "living-mineral-titan-airborne-harvest",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "living-unit-self-research",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "matryoshka-nested-air-transport",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "midair-passenger-rescue-transfer",
       "category": "03-unit-order"
     },
     {
@@ -545,7 +877,15 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "obstacle-unlocked-narrow-drop-teleport",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "opmove-isolated-physics-infantry",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "orbital-base-slam-one-frame-truce",
       "category": "03-unit-order"
     },
     {
@@ -569,11 +909,23 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "order77-creep-bound-larva-syndrome-shrinking-ring",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "order78-mobile-brood-mother",
       "category": "03-unit-order"
     },
     {
+      "slug": "order97-mineral-heist-relocation",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "orderqueuecount-gate-command-lock-and-undying",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "orders-unk9-stasis-icecube-archon-devour",
       "category": "03-unit-order"
     },
     {
@@ -613,11 +965,23 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "predatory-enemy-archon-assimilation",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "queen-infest-flying-cc-carrier-mothership",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "reaver-homing-infested",
       "category": "03-unit-order"
     },
     {
       "slug": "repulse-map-air-windfield",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "requirescreep-3tile-depot-bypass-trirace-hug",
       "category": "03-unit-order"
     },
     {
@@ -629,7 +993,27 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "sc2-garrison-refinery-auto-mining",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "scv-drydock-battlecruiser-weld",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "scv-universal-architect-build",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "self-hostility-civil-war-amnesty",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "severed-centipede-new-head",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "shuttle-midair-hangar-portal-and-airlifted-base",
       "category": "03-unit-order"
     },
     {
@@ -638,6 +1022,22 @@
     },
     {
       "slug": "spawn-subunit-flag-unselectable-nocollide",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "starport-stargate-anti-air-recall-firewall",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "subunit-chain-mindcontrol-domino",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "terran-34pct-burn-trirace-scv-extinguisher",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "terran-self-building-scv-free",
       "category": "03-unit-order"
     },
     {
@@ -661,11 +1061,27 @@
       "category": "03-unit-order"
     },
     {
+      "slug": "zealot-self-morph-photon-cannon",
+      "category": "03-unit-order"
+    },
+    {
+      "slug": "zerg-lob-twin-mitosis-morph",
+      "category": "03-unit-order"
+    },
+    {
       "slug": "active-tile-occupancy",
       "category": "04-terrain-vision"
     },
     {
       "slug": "black-fog-build",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "chk-cv5-4000-bit15-human-drone-indoor-zerg-build",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "chk-grayfog-ramp-probe-enemy-creep-cannon-warp",
       "category": "04-terrain-vision"
     },
     {
@@ -677,11 +1093,35 @@
       "category": "04-terrain-vision"
     },
     {
+      "slug": "chk-mtxm-bit15-solid-cliff-interior-drop-prison",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "chk-vf4-minitile-16px-unit-size-sieve-corridor",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "chk-vx4-identical-flat-rampless-elevation-curtain",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "chk-water-0x64f0-ocean-and-cliff-buildable-fortress",
+      "category": "04-terrain-vision"
+    },
+    {
       "slug": "creep-highway",
       "category": "04-terrain-vision"
     },
     {
       "slug": "creep-paint-erase",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "cthingy-sprite129-explored-fog-sonar",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "cv5-bit4-identical-flat-tile-ghost-cover",
       "category": "04-terrain-vision"
     },
     {
@@ -697,7 +1137,15 @@
       "category": "04-terrain-vision"
     },
     {
+      "slug": "geyser-parasite-ward-after-demolition",
+      "category": "04-terrain-vision"
+    },
+    {
       "slug": "global-passive-truesight",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "grdsprol-marine-box-lidar-contour",
       "category": "04-terrain-vision"
     },
     {
@@ -717,11 +1165,27 @@
       "category": "04-terrain-vision"
     },
     {
+      "slug": "optical-flare-2byte-building-detector-lobotomy-and-bunker-myopia",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "order133-live-fog-eye-sensor",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "parasite-enemy-detector-betrayal",
+      "category": "04-terrain-vision"
+    },
+    {
       "slug": "pathingflags-bit0-remote-chasm-build",
       "category": "04-terrain-vision"
     },
     {
       "slug": "placement-oracle",
+      "category": "04-terrain-vision"
+    },
+    {
+      "slug": "placement-size-signed-overflow-fog-xray-and-freeze",
       "category": "04-terrain-vision"
     },
     {
@@ -737,6 +1201,10 @@
       "category": "04-terrain-vision"
     },
     {
+      "slug": "addon-bit-probe-hologram-decoy-warp",
+      "category": "05-ui-input"
+    },
+    {
       "slug": "aiscript-live-dynamic-chat",
       "category": "05-ui-input"
     },
@@ -746,6 +1214,10 @@
     },
     {
       "slug": "bgm-safe-speech-mute",
+      "category": "05-ui-input"
+    },
+    {
+      "slug": "campaign-index-57f244-28-32-mass-advisor-portrait-morph",
       "category": "05-ui-input"
     },
     {
@@ -765,7 +1237,27 @@
       "category": "05-ui-input"
     },
     {
+      "slug": "condslot-click-autofill-production",
+      "category": "05-ui-input"
+    },
+    {
+      "slug": "cursor-god-hand-grab-throw",
+      "category": "05-ui-input"
+    },
+    {
+      "slug": "cursor-marker-iscript-click-ring-hijack",
+      "category": "05-ui-input"
+    },
+    {
       "slug": "death-table-train-req",
+      "category": "05-ui-input"
+    },
+    {
+      "slug": "disabled-4race-powerdown-and-neutral-hallucination-alarm",
+      "category": "05-ui-input"
+    },
+    {
+      "slug": "dragbox-elevation-index0-priority-magnet",
       "category": "05-ui-input"
     },
     {
@@ -774,6 +1266,10 @@
     },
     {
       "slug": "ghost-party-panel",
+      "category": "05-ui-input"
+    },
+    {
+      "slug": "hallucination-cmdcard-tripling-mitosis",
       "category": "05-ui-input"
     },
     {
@@ -801,6 +1297,10 @@
       "category": "05-ui-input"
     },
     {
+      "slug": "mineral-cost-oob-portrait-transmission",
+      "category": "05-ui-input"
+    },
+    {
       "slug": "noclick-hpbar-persist",
       "category": "05-ui-input"
     },
@@ -810,6 +1310,10 @@
     },
     {
       "slug": "order106-dynamic-1144-sfx-synthesizer",
+      "category": "05-ui-input"
+    },
+    {
+      "slug": "order125-ghostless-trirace-nuke-advisor",
       "category": "05-ui-input"
     },
     {
@@ -825,11 +1329,23 @@
       "category": "05-ui-input"
     },
     {
+      "slug": "portrait61-1997-beta-nbiker-debug-f00-t00-and-orphan-casc-voice-vault",
+      "category": "05-ui-input"
+    },
+    {
       "slug": "pure-read-per-player-leaderboard",
       "category": "05-ui-input"
     },
     {
       "slug": "pylon-warp-cop-boundary-blink",
+      "category": "05-ui-input"
+    },
+    {
+      "slug": "readysound-106-oob-building-hatch-crossrace-voice-possession",
+      "category": "05-ui-input"
+    },
+    {
+      "slug": "req-ff0d-native-12caster-smartcast",
       "category": "05-ui-input"
     },
     {
@@ -842,6 +1358,10 @@
     },
     {
       "slug": "selection-safe-command",
+      "category": "05-ui-input"
+    },
+    {
+      "slug": "sfx1144-1645-paid-announcer-5cast-live-unit-lipsync-booth",
       "category": "05-ui-input"
     },
     {
@@ -881,7 +1401,15 @@
       "category": "05-ui-input"
     },
     {
+      "slug": "acid-spore4-global-ai-frenzy",
+      "category": "06-engine-meta"
+    },
+    {
       "slug": "active-list-timestop",
+      "category": "06-engine-meta"
+    },
+    {
+      "slug": "ai-50pct-cowardice-vs-6-expendables",
       "category": "06-engine-meta"
     },
     {
@@ -897,7 +1425,27 @@
       "category": "06-engine-meta"
     },
     {
+      "slug": "chk-aiscript-rscu-neutral-mineral-geyser-rescue",
+      "category": "06-engine-meta"
+    },
+    {
       "slug": "chk-forc-ff-shadow-force-zero-multi-hidden-ai",
+      "category": "06-engine-meta"
+    },
+    {
+      "slug": "chk-order-slot3-sleeping-guards",
+      "category": "06-engine-meta"
+    },
+    {
+      "slug": "chk-thg2-id214-live-start-location-depot",
+      "category": "06-engine-meta"
+    },
+    {
+      "slug": "chk-thg2-pre-unix-overhp-500-of-10-and-heal-kill",
+      "category": "06-engine-meta"
+    },
+    {
+      "slug": "chk-trig-alliance12-oob-enemy-betrayal",
       "category": "06-engine-meta"
     },
     {
@@ -929,6 +1477,14 @@
       "category": "06-engine-meta"
     },
     {
+      "slug": "hallucinated-pylon-1byte-phantom-powergrid",
+      "category": "06-engine-meta"
+    },
+    {
+      "slug": "live-expansion-flag-original-bw-timeslip",
+      "category": "06-engine-meta"
+    },
+    {
       "slug": "local-to-sync-channels-suite",
       "category": "06-engine-meta"
     },
@@ -937,11 +1493,27 @@
       "category": "06-engine-meta"
     },
     {
+      "slug": "open-door-global-ai-wakeup",
+      "category": "06-engine-meta"
+    },
+    {
+      "slug": "order162-friendly-fire-ally-betrayal",
+      "category": "06-engine-meta"
+    },
+    {
       "slug": "order165-same-tick-survival-ai-order-purge",
       "category": "06-engine-meta"
     },
     {
       "slug": "parallel-multibay-upgrade-pipeline",
+      "category": "06-engine-meta"
+    },
+    {
+      "slug": "pylon-head-fuse-grid-decapitation",
+      "category": "06-engine-meta"
+    },
+    {
+      "slug": "rally-unit-psi-power-switchboard",
       "category": "06-engine-meta"
     },
     {
@@ -962,6 +1534,10 @@
     },
     {
       "slug": "silo-order37-direct-owner-conduit",
+      "category": "06-engine-meta"
+    },
+    {
+      "slug": "trirace-pylon-powergrid-bunker-paradox",
       "category": "06-engine-meta"
     },
     {

@@ -1,0 +1,129 @@
+// One-byte images.dat[5] (Drawing Function, 0x669E28) Red-Channel X-Ray Prism control.
+//
+// Setting images.dat[5] = 5 (VisionCloaking) assigns the 2-pass cloaking dissolve shader
+// to every newly created unit image using that image ID:
+//   - Pass 1 draws the full sprite at 50% translucent alpha.
+//   - Pass 2 discards pixels whose measured brightness falls below step * 0.125 (steps 1..8
+//     advancing once every 4 frames, completing in 29 frames).
+//   - Under Direct3D 11 with Real-Time Lighting off, the HLSL part-solid fragment shader
+//     replicates the Red channel into all three RGB inputs (spriteColor.xxx) before team
+//     color is applied. Consequently, low-Red blue/cyan energy sprites melt into 50% glass
+//     within steps 1..3, while high-Red crimson and golden armor pixels remain 100% opaque
+//     X-Ray shells through steps 5..7.
+//
+// Because CImage copies images.dat[5] at sprite creation time, toggling images.dat[5] = 5
+// around unit creation and restoring 0 allows stock draw_mode 0 units and draw_mode 5 X-Ray
+// units of the exact same unit types to coexist side-by-side in the same frame.
+//
+// Safety rule: only 100% unit-owned image IDs are patched (never standalone effect sprites),
+// so the active unit pointer is always valid when step 8 finishes at frame 29.
+
+const IMAGES_DRAW_FUNC = 0x669E28;
+
+const DRAW_NORMAL          = 0;
+const DRAW_VISION_CLOAKING = 5;
+
+const CLOAK_MASK           = 0x300;
+const UNPOWERED_BIT        = 0x400;
+
+// 100% unit-owned images (all stock values == 0)
+const IMG_MINERAL1     = 347;  // neutral\min01.grp    (sapphire blue: melts at step 2)
+const IMG_ARCHON       = 134;  // protoss\archon.grp   (electric blue: outer aura melts at step 2-4)
+const IMG_ARCHON_BODY  = 135;  // protoss\archonT.grp  (Archon inner overlay)
+const IMG_ARCHON_CORE  = 136;  // protoss\archonT2.grp (Archon inner core overlay)
+const IMG_DARK_ARCHON  = 925;  // protoss\darchn.grp   (pure crimson: stays solid through step 7)
+const IMG_DARCHON_BODY = 926;  // protoss\darchnT.grp  (Dark Archon inner overlay)
+const IMG_DARCHON_CORE = 927;  // protoss\darchnT2.grp (Dark Archon inner core overlay)
+const IMG_PYLON        = 189;  // protoss\pylon.grp    (two-tone: blue crystal melts, gold ring solid)
+const IMG_WARPGATE     = 208;  // protoss\warp.grp     (two-tone: cyan portal melts, gold frame solid)
+const IMG_FORGE        = 167;  // protoss\forge.grp    (two-tone: blue vents melt, gold armor solid)
+
+const IMG_COUNT = 10;
+const XRAY_IMGS = [
+    IMG_MINERAL1,
+    IMG_ARCHON,
+    IMG_ARCHON_BODY,
+    IMG_ARCHON_CORE,
+    IMG_DARK_ARCHON,
+    IMG_DARCHON_BODY,
+    IMG_DARCHON_CORE,
+    IMG_PYLON,
+    IMG_WARPGATE,
+    IMG_FORGE
+];
+
+const savedDrawModes = EUDArray(10);
+var hasSaved = 0;
+
+function saveStock() {
+    if (hasSaved != 0) return;
+    for (var i = 0; i < IMG_COUNT; i++) {
+        savedDrawModes[i] = bread(IMAGES_DRAW_FUNC + XRAY_IMGS[i]);
+    }
+    hasSaved = 1;
+}
+
+function enableXrayMode5() {
+    saveStock();
+    for (var i = 0; i < IMG_COUNT; i++) {
+        bwrite(IMAGES_DRAW_FUNC + XRAY_IMGS[i], DRAW_VISION_CLOAKING);
+    }
+    return 1;
+}
+
+function restoreAll() {
+    saveStock();
+    for (var i = 0; i < IMG_COUNT; i++) {
+        bwrite(IMAGES_DRAW_FUNC + XRAY_IMGS[i], savedDrawModes[i]);
+    }
+    return 1;
+}
+
+// Surgical spawn bracket: briefly applies draw_mode 5 during CreateUnit so stock draw_mode 0
+// reference units and patched draw_mode 5 units of the same type can coexist side-by-side.
+function beginPatchedSpawn() {
+    enableXrayMode5();
+}
+
+function endPatchedSpawn() {
+    restoreAll();
+}
+
+function getDrawMode(imgId) {
+    return bread(IMAGES_DRAW_FUNC + imgId);
+}
+
+function isXrayActive() {
+    for (var i = 0; i < IMG_COUNT; i++) {
+        if (bread(IMAGES_DRAW_FUNC + XRAY_IMGS[i]) != DRAW_VISION_CLOAKING) return 0;
+    }
+    return 1;
+}
+
+function isStockActive() {
+    saveStock();
+    for (var i = 0; i < IMG_COUNT; i++) {
+        if (bread(IMAGES_DRAW_FUNC + XRAY_IMGS[i]) != savedDrawModes[i]) return 0;
+    }
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isFullCloaked(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & CLOAK_MASK) == CLOAK_MASK) return 1;
+    return 0;
+}
+
+function isUnpowered(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & UNPOWERED_BIT) != 0) return 1;
+    return 0;
+}

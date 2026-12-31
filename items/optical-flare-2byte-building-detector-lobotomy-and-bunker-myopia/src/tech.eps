@@ -1,0 +1,86 @@
+// Pure Reversible 2-Byte DAT Patch: Optical Flare Building Targeting
+//
+// In stock StarCraft: Brood War, Order 185 (Cast Optical Flare) has
+// orders.dat[1][185] (Use Weapon Targeting) = 0, routing every cast through
+// the spell target validator, which rejects structures.
+//
+// Meanwhile, weapons.dat[3][107] (Optical Flare Target Flags) already lacks
+// the Non-Building bit (0x10) and is stored as 0x0002 (Ground only):
+//   1) orders.dat[1][185] (0x664BB9, 1B): 0 -> 1
+//      Switches Order 185 to weapon target-flag validation, immediately
+//      unlocking Optical Flare on every ground building (Photon Cannon,
+//      Missile Turret, Spore Colony, Bunker, etc.).
+//   2) weapons.dat[3][107] low byte (0x657A6E, 1B): 0x02 -> 0x03
+//      Adds Air (0x01) so lifted structures and air units remain valid too.
+//
+// On impact, the engine sets CUnit+0x123 (isBlind) on the target building:
+//   - isDetector() returns 0 whenever isBlind != 0 -> permanent detector loss
+//   - getSightRange() returns 2 tiles whenever isBlind != 0 -> Bunker myopia
+//
+// Zero per-frame hooks; init() saves stock bytes and restoreStock() restores them.
+
+const ORD_USE_WPN_TGT = 0x664B00; // orders.dat[1]: Use Weapon Targeting (1B x 189)
+const WPN_TGT_FLAGS   = 0x657998; // weapons.dat[3]: Target Flags (2B x 130)
+
+const ORD_OPTICAL_FLARE = 185;
+const WPN_OPTICAL_FLARE = 107;
+
+const ADDR_ORD185_USE_WPN = ORD_USE_WPN_TGT + ORD_OPTICAL_FLARE;       // 0x664BB9
+const ADDR_WPN107_FLAGS   = WPN_TGT_FLAGS   + WPN_OPTICAL_FLARE * 2;   // 0x657A6E
+
+var saved          = 0;
+var origUseWpnTgt  = 0;
+var origTgtFlagsLo = 2;
+
+function init() {
+    if (saved != 0) return;
+    origUseWpnTgt  = bread(ADDR_ORD185_USE_WPN);
+    origTgtFlagsLo = bread(ADDR_WPN107_FLAGS);
+    saved = 1;
+}
+
+function applyBuildingFlare() {
+    if (saved == 0) init();
+    bwrite(ADDR_ORD185_USE_WPN, 1);
+    bwrite(ADDR_WPN107_FLAGS,   origTgtFlagsLo | 1); // 0x02 -> 0x03 (Ground | Air, buildings allowed)
+}
+
+function restoreStock() {
+    if (saved == 0) init();
+    bwrite(ADDR_ORD185_USE_WPN, origUseWpnTgt);
+    bwrite(ADDR_WPN107_FLAGS,   origTgtFlagsLo);
+}
+
+function getUseWeaponTargeting() {
+    return bread(ADDR_ORD185_USE_WPN);
+}
+
+function getTargetFlagsLo() {
+    return bread(ADDR_WPN107_FLAGS);
+}
+
+function isPatchApplied() {
+    if (saved == 0) return 0;
+    if (bread(ADDR_ORD185_USE_WPN) != 1) return 0;
+    if (bread(ADDR_WPN107_FLAGS) != (origTgtFlagsLo | 1)) return 0;
+    return 1;
+}
+
+function isStockRestored() {
+    if (saved == 0) return 0;
+    if (bread(ADDR_ORD185_USE_WPN) != origUseWpnTgt) return 0;
+    if (bread(ADDR_WPN107_FLAGS) != origTgtFlagsLo) return 0;
+    return 1;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isBlind(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x123) != 0) return 1;
+    return 0;
+}

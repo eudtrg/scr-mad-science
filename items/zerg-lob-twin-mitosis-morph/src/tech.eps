@@ -1,0 +1,112 @@
+// Zerg .lob Twin Mitosis Morph via units.dat Special Ability Flags + Construction Animation.
+//
+// In Order 41 (ZergBirth), setting bit 0x400 (Two Units in 1 Egg) in units.dat[22]
+// (0x664080 + uid * 4) makes the hatching routine spawn a second real unit using two
+// spawn offsets read from the construction animation's landing-dust overlay (.lob,
+// overlay type 3 during unit birth). Stock birth images for Hydralisk (31), Ultralisk (52),
+// Mutalisk (40), Guardian (27), and Lurker (919) have no .lob file, causing a NULL
+// dereference crash if 0x400 is set alone.
+//
+// Pairing 0x400 with a stock 2-slot .lob birth image in units.dat[4] (0x6610B0 + uid * 4):
+//   - Ground (Ultralisk 39, Hydralisk 38, Lurker 103) -> image 56 (zzebirth.grp + zzebirth.lob)
+//   - Air    (Mutalisk 43, Guardian 44)               -> image  2 (zavBirth.grp + zavbirth.lob)
+// eliminates the crash completely and unlocks two-stage exponential mitosis:
+//   1 Larva -> 2 Ultralisks
+//   1 Larva -> 2 Hydralisks -> 4 Lurkers
+//   1 Larva -> 2 Mutalisks  -> 4 Guardians
+//
+// Zero per-frame hooks, zero fake spawn triggers, zero order injection.
+// One-time table patch with full stock restoration on [K].
+
+const UID_HYDRALISK     = 38;
+const UID_ULTRALISK     = 39;
+const UID_MUTALISK      = 43;
+const UID_GUARDIAN      = 44;
+const UID_LURKER        = 103;
+
+const U_SPECIAL_FLAGS   = 0x664080; // units.dat[22]: Special Ability Flags (4B x 228)
+const U_CONSTR_IMAGE    = 0x6610B0; // units.dat[4]:  Construction Animation (4B x 228)
+const U_BUILD_TIME      = 0x660428; // units.dat[42]: Build Time (2B x 228)
+
+const FLAG_TWO_IN_EGG   = 0x00000400;
+const IMG_ZZEBIRTH      = 56;       // zerg\zzebirth.grp (2-slot zzebirth.lob)
+const IMG_ZAVBIRTH      = 2;        // zerg\zavBirth.grp (2-slot zavbirth.lob)
+const DEMO_BUILD_TIME   = 40;       // ~1.67s egg/cocoon timer for brisk 2-stage showcase
+
+const TARGET_UIDS       = [UID_ULTRALISK, UID_HYDRALISK, UID_LURKER, UID_MUTALISK, UID_GUARDIAN];
+const TARGET_LOB_IMG    = [IMG_ZZEBIRTH,  IMG_ZZEBIRTH,  IMG_ZZEBIRTH, IMG_ZAVBIRTH, IMG_ZAVBIRTH];
+
+const bakFlags          = EUDArray(5);
+const bakConstrImg      = EUDArray(5);
+const bakBuildTime      = EUDArray(5);
+
+var saved               = 0;
+var enabled             = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function saveStockTables() {
+    if (saved != 0) return 1;
+    for (var i = 0; i < 5; i++) {
+        var uid = TARGET_UIDS[i];
+        bakFlags[i]     = dwread(U_SPECIAL_FLAGS + uid * 4);
+        bakConstrImg[i] = dwread(U_CONSTR_IMAGE  + uid * 4);
+        bakBuildTime[i] = wread(U_BUILD_TIME     + uid * 2);
+    }
+    saved = 1;
+    return 1;
+}
+
+function enableTwinMitosis() {
+    saveStockTables();
+    for (var i = 0; i < 5; i++) {
+        var uid = TARGET_UIDS[i];
+        dwwrite(U_SPECIAL_FLAGS + uid * 4, bakFlags[i] | FLAG_TWO_IN_EGG);
+        dwwrite(U_CONSTR_IMAGE  + uid * 4, TARGET_LOB_IMG[i]);
+        wwrite(U_BUILD_TIME     + uid * 2, DEMO_BUILD_TIME);
+    }
+    enabled = 1;
+    return 1;
+}
+
+function restoreStockTables() {
+    if (saved == 0) return 0;
+    for (var i = 0; i < 5; i++) {
+        var uid = TARGET_UIDS[i];
+        dwwrite(U_SPECIAL_FLAGS + uid * 4, bakFlags[i]);
+        dwwrite(U_CONSTR_IMAGE  + uid * 4, bakConstrImg[i]);
+        wwrite(U_BUILD_TIME     + uid * 2, bakBuildTime[i]);
+    }
+    enabled = 0;
+    return 1;
+}
+
+function countPatchedFlags() {
+    var n = 0;
+    for (var i = 0; i < 5; i++) {
+        var uid = TARGET_UIDS[i];
+        if ((dwread(U_SPECIAL_FLAGS + uid * 4) & FLAG_TWO_IN_EGG) != 0) n += 1;
+    }
+    return n;
+}
+
+function countPatchedLob() {
+    var n = 0;
+    for (var i = 0; i < 5; i++) {
+        var uid = TARGET_UIDS[i];
+        if (dwread(U_CONSTR_IMAGE + uid * 4) == TARGET_LOB_IMG[i]) n += 1;
+    }
+    return n;
+}
+
+function getUltraliskBuildTime() {
+    return wread(U_BUILD_TIME + UID_ULTRALISK * 2);
+}
+
+function isMitosisEnabled() {
+    return enabled;
+}

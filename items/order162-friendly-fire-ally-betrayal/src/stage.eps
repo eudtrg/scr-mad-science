@@ -1,0 +1,606 @@
+// Left vs Right symmetric comparison for Order 162 friendly-fire ally betrayal:
+//   Left  (Vanilla Ally, P3 Blue)   : Red squad (4 Marines + 1 Tank) vs Blue Goliath sentry + rear army
+//                                     (2 Siege Tanks + 3 Goliaths + 1 Battlecruiser).
+//   Right (Order 162 Ally, P2 Blue) : Identical symmetric formation, with a single-byte Idle (Neutral)
+//                                     order written once to the front Blue Goliath sentry.
+// Both sides start mutually allied with Red (P1) and stand peacefully inside weapon range for 2.5s.
+// Then one Red Marine on each side fires a single stray shot at its front Blue sentry.
+// Left stays completely peaceful; Right's engine automatically tears down both directions of the
+// alliance table and unleashes the entire rear Blue garrison on the Red squad.
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+
+// Camera & safe playfield bounds (world_y in [904, 1044] -> inside [CAM_Y - 125, CAM_Y + 25], video_y in [108, 318]).
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+const LEFT_X  = 804;
+const RIGHT_X = 1244;
+
+// Rear Blue army offsets (6 units per side: 2 Siege Tanks + 3 Goliaths + 1 Battlecruiser)
+const ARMY_UID = [5, 5, 3, 3, 3, 12];
+const ARMY_DX  = [-48,  48, -44,   0,  44,   0];
+const ARMY_Y   = [920, 920, 952, 944, 952, 904];
+
+// Front Blue sentry (1 Goliath per side)
+const SENTRY_UID = 3;
+const SENTRY_DX  = 0;
+const SENTRY_Y   = 972;
+
+// Red squad (5 units per side: 4 Marines + 1 Siege Tank; index 1 is the single stray-shot shooter)
+const RED_UID = [0, 0, 0, 0, 5];
+const RED_DX  = [-40, -14,  14,  40,    0];
+const RED_Y   = [1022, 1016, 1016, 1022, 1044];
+const SHOOTER_IDX = 1;
+
+// Supporting unit IDs
+const MARINE_UID   = 0;
+const GOLIATH_UID  = 3;
+const TANK_UID     = 5;
+const BC_UID       = 12;
+const REVEALER_UID = 101;
+const DEPOT_UID    = 109;
+
+// Flags & logical addresses
+const INVINCIBLE  = 0x04000000;
+const NEXT_UNIT   = 0x628438;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8; // Player struct +0x08 (stride 36 bytes): 1=Computer, 2=Human
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT    = 0;
+const PHASE_SETUP   = 1;
+const PHASE_STANDBY = 2;
+const PHASE_FIRE    = 3;
+const PHASE_REVOLT  = 4;
+const PHASE_DONE    = 5;
+
+const PEACE_CHECK_TICK = 48;    // t=2.0s peaceful standoff check before friendly fire
+const STANDBY_FRAMES   = 72;    // t=3.0s peaceful standoff before simultaneous 1-shot stray fire
+const FIRE_MAX_FRAMES  = 36;    // safety cap for 1-shot release
+const REVOLT_MAX_AGE   = 312;   // 13s cap -> total showcase ~14.5-15.5s
+const END_HOLD_FRAMES  = 144;   // 6.0s aftermath hold showing Right wiped vs Left peaceful
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Arena unit handles
+var leftSentry  = 0;
+var rightSentry = 0;
+var leftSentryInitHp  = 0;
+var rightSentryInitHp = 0;
+
+const leftArmy       = EUDArray(6);
+const rightArmy      = EUDArray(6);
+const leftArmyInitHp = EUDArray(6);
+const rightArmyInitHp = EUDArray(6);
+
+const leftRed        = EUDArray(5);
+const rightRed       = EUDArray(5);
+const leftRedInitHp  = EUDArray(5);
+const rightRedInitHp = EUDArray(5);
+
+// State & telemetry
+var tick = 0;
+var phase = 0;
+var phaseAge = 0;
+var age = 0;
+var autoRun = 1;
+var ready = 0;
+var request = 0;
+var pendingSetup = 0;
+var runCount = 0;
+var resetCount = 0;
+var settleAge = 0;
+
+var rightArmedOk = 0;
+var rightSentryAiOk = 0;
+var p1P2AllyBefore = 0;
+var p2P1AllyBefore = 0;
+var p1P3AllyBefore = 0;
+var p3P1AllyBefore = 0;
+var peacefulBefore = 0;
+var peaceCheckDone = 0;
+var peaceFailMask = 0;
+
+var leftShotFired = 0;
+var rightShotFired = 0;
+var p1P2AllyNow = 0;
+var p2P1AllyNow = 0;
+var p1P3AllyNow = 0;
+var p3P1AllyNow = 0;
+
+const rightArmyEng = EUDArray(6);
+var rightArmyEngaged = 0;
+var rightSentryEngaged = 0;
+var leftRedAlive = 0;
+var leftRedHpLost = 0;
+var rightRedAlive = 0;
+var leftSentryHpLost = 0;
+var rightBlueAlive = 0;
+var errors = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function setMutualAlly(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Ally);
+    setcurpl(b); SetAllianceStatus(a, Ally);
+    setcurpl(cp);
+}
+
+// Sync key request via unused P7/P8 slots in P1's alliance row (preserves P2/P3 bits).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function orderOneShot(shooter, target) {
+    if (!alive(shooter) || !alive(target)) return;
+    bwrite(shooter + 0x4D, 10);
+    bwrite(shooter + 0x4E, 0);
+    dwwrite(shooter + 0x5C, target);
+    wwrite(shooter + 0x58, wread(target + 0x28));
+    wwrite(shooter + 0x5A, wread(target + 0x2A));
+    bwrite(shooter + 0x85, 0);
+}
+
+function releaseShooter(shooter) {
+    if (!alive(shooter)) return;
+    bwrite(shooter + 0x4D, 2);
+    bwrite(shooter + 0x4E, 0);
+    dwwrite(shooter + 0x5C, 0);
+    dwwrite(shooter + 0x7C, 0);
+    bwrite(shooter + 0x85, 0);
+}
+
+function unitEngaged(u) {
+    if (!alive(u)) return 0;
+    if (bread(u + 0x55) > 0 || bread(u + 0x56) > 0) return 1;
+    if (bread(u + 0x4D) == 10 || dwread(u + 0x5C) != 0) return 1;
+    var sub = dwread(u + 0x70);
+    if (sub != 0) {
+        if (bread(sub + 0x55) > 0 || bread(sub + 0x56) > 0) return 1;
+        if (dwread(sub + 0x5C) != 0) return 1;
+        var so = bread(sub + 0x4D);
+        if (so == 10 || so == 136) return 1;
+    }
+    return 0;
+}
+
+function clearArena() {
+    RemoveUnit(MARINE_UID, P1);
+    RemoveUnit(TANK_UID, P1);
+    RemoveUnit(GOLIATH_UID, P2);
+    RemoveUnit(TANK_UID, P2);
+    RemoveUnit(BC_UID, P2);
+    RemoveUnit(GOLIATH_UID, P3);
+    RemoveUnit(TANK_UID, P3);
+    RemoveUnit(BC_UID, P3);
+
+    leftSentry = 0;
+    rightSentry = 0;
+    for (var i = 0; i < 6; i++) {
+        leftArmy[i] = 0;
+        rightArmy[i] = 0;
+    }
+    for (var j = 0; j < 5; j++) {
+        leftRed[j] = 0;
+        rightRed[j] = 0;
+    }
+}
+
+function resetMetrics() {
+    ready = 0;
+    age = 0;
+    phaseAge = 0;
+    settleAge = 0;
+    rightArmedOk = 0;
+    rightSentryAiOk = 0;
+    p1P2AllyBefore = 0;
+    p2P1AllyBefore = 0;
+    p1P3AllyBefore = 0;
+    p3P1AllyBefore = 0;
+    peacefulBefore = 0;
+    peaceCheckDone = 0;
+    peaceFailMask = 0;
+    leftShotFired = 0;
+    rightShotFired = 0;
+    p1P2AllyNow = 0;
+    p2P1AllyNow = 0;
+    p1P3AllyNow = 0;
+    p3P1AllyNow = 0;
+    for (var m = 0; m < 6; m++) rightArmyEng[m] = 0;
+    rightArmyEngaged = 0;
+    rightSentryEngaged = 0;
+    leftRedAlive = 0;
+    leftRedHpLost = 0;
+    rightRedAlive = 0;
+    leftSentryHpLost = 0;
+    rightBlueAlive = 0;
+}
+
+function startScene(runAuto) {
+    autoRun = runAuto;
+    if (runAuto) runCount += 1;
+    else resetCount += 1;
+    clearArena();
+    resetMetrics();
+    // Restore initial mutual alliance state before spawning the new scene.
+    setMutualAlly(P1, P2);
+    setMutualAlly(P1, P3);
+    setMutualAlly(P2, P3);
+    wwrite(ALLIES + 6, 0);
+    phase = PHASE_SETUP;
+    pendingSetup = 3;
+    aimCamera();
+}
+
+function buildScene() {
+    pendingSetup = 0;
+
+    // Ensure P2 and P3 are Computer (1) at spawn so the engine attaches real Guard AI records
+    // to both garrisons and both sentries identically on every run and reset.
+    bwrite(PLAYER_TYPE + P2 * 36, 1);
+    bwrite(PLAYER_TYPE + P3 * 36, 1);
+
+    // 1) Rear Blue garrisons (6 units each: 2 Siege Tanks, 3 Goliaths, 1 Battlecruiser)
+    for (var i = 0; i < 6; i++) {
+        var lu = spawn(ARMY_UID[i], P3, LEFT_X + ARMY_DX[i], ARMY_Y[i]);
+        leftArmy[i] = lu;
+        if (alive(lu)) leftArmyInitHp[i] = dwread(lu + 0x08);
+
+        var ru = spawn(ARMY_UID[i], P2, RIGHT_X + ARMY_DX[i], ARMY_Y[i]);
+        rightArmy[i] = ru;
+        if (alive(ru)) rightArmyInitHp[i] = dwread(ru + 0x08);
+    }
+
+    // 2) Front Blue sentries (1 Goliath each)
+    leftSentry = spawn(SENTRY_UID, P3, LEFT_X + SENTRY_DX, SENTRY_Y);
+    if (alive(leftSentry)) leftSentryInitHp = dwread(leftSentry + 0x08);
+
+    rightSentry = spawn(SENTRY_UID, P2, RIGHT_X + SENTRY_DX, SENTRY_Y);
+    if (alive(rightSentry)) {
+        rightSentryInitHp = dwread(rightSentry + 0x08);
+        if (T.getPlayerType(P2) == 1) rightSentryAiOk = 1;
+        // Single-byte technique on Right sentry ONLY: assign Order 162 (Idle Neutral).
+        if (!T.armNeutralSentry(rightSentry)) errors += 1;
+        if (T.isNeutralSentryArmed(rightSentry)) rightArmedOk = 1;
+        else errors += 1;
+    }
+
+    // Switch both allied slots (P2 and P3 symmetrically) to Human (2) after Guard AI attachment
+    // so the computer on-hit defense interrupt does not overwrite Order 162 before its slow tick
+    // runs. Order 162 itself flips P2 back to Computer (1) when triggered.
+    bwrite(PLAYER_TYPE + P2 * 36, 2);
+    bwrite(PLAYER_TYPE + P3 * 36, 2);
+
+    // 3) Red squads (5 units each: 4 Marines + 1 Siege Tank, both owned by P1)
+    for (var j = 0; j < 5; j++) {
+        var lr = spawn(RED_UID[j], P1, LEFT_X + RED_DX[j], RED_Y[j]);
+        leftRed[j] = lr;
+        if (alive(lr)) leftRedInitHp[j] = dwread(lr + 0x08);
+
+        var rr = spawn(RED_UID[j], P1, RIGHT_X + RED_DX[j], RED_Y[j]);
+        rightRed[j] = rr;
+        if (alive(rr)) rightRedInitHp[j] = dwread(rr + 0x08);
+    }
+
+    ready = 1;
+    phase = PHASE_STANDBY;
+    phaseAge = 0;
+}
+
+function checkPeacefulStandoff() {
+    var mask = 0;
+    p1P2AllyBefore = T.isAllied(P1, P2);
+    p2P1AllyBefore = T.isAllied(P2, P1);
+    p1P3AllyBefore = T.isAllied(P1, P3);
+    p3P1AllyBefore = T.isAllied(P3, P1);
+
+    if (p1P2AllyBefore == 0 || p2P1AllyBefore == 0) mask |= 1;
+    if (p1P3AllyBefore == 0 || p3P1AllyBefore == 0) mask |= 2;
+    if (!T.isNeutralSentryArmed(rightSentry)) mask |= 4;
+    if (!alive(leftSentry) || dwread(leftSentry + 0x08) < leftSentryInitHp) mask |= 8;
+    if (!alive(rightSentry) || dwread(rightSentry + 0x08) < rightSentryInitHp) mask |= 16;
+
+    for (var i = 0; i < 6; i++) {
+        var lu = leftArmy[i];
+        if (!alive(lu) || dwread(lu + 0x08) < leftArmyInitHp[i]) mask |= 32;
+        var ru = rightArmy[i];
+        if (!alive(ru) || dwread(ru + 0x08) < rightArmyInitHp[i]) mask |= 64;
+    }
+    for (var j = 0; j < 5; j++) {
+        var lr = leftRed[j];
+        if (!alive(lr) || dwread(lr + 0x08) < leftRedInitHp[j]) mask |= 128;
+        var rr = rightRed[j];
+        if (!alive(rr) || dwread(rr + 0x08) < rightRedInitHp[j]) mask |= 256;
+    }
+
+    peaceFailMask = mask;
+    if (mask == 0) peacefulBefore = 1;
+    else peacefulBefore = 0;
+    peaceCheckDone = 1;
+}
+
+function refreshMetrics() {
+    p1P2AllyNow = T.isAllied(P1, P2);
+    p2P1AllyNow = T.isAllied(P2, P1);
+    p1P3AllyNow = T.isAllied(P1, P3);
+    p3P1AllyNow = T.isAllied(P3, P1);
+
+    var lRedAl = 0;
+    var lRedLost = 0;
+    var rRedAl = 0;
+    for (var j = 0; j < 5; j++) {
+        var lr = leftRed[j];
+        if (alive(lr)) {
+            lRedAl += 1;
+            var lhp = dwread(lr + 0x08);
+            if (lhp < leftRedInitHp[j]) lRedLost += leftRedInitHp[j] - lhp;
+        } else {
+            lRedLost += leftRedInitHp[j];
+        }
+
+        var rr = rightRed[j];
+        if (alive(rr)) rRedAl += 1;
+    }
+    leftRedAlive = lRedAl;
+    leftRedHpLost = lRedLost / 256;
+    rightRedAlive = rRedAl;
+
+    if (alive(leftSentry)) {
+        var lshp = dwread(leftSentry + 0x08);
+        if (lshp < leftSentryInitHp) leftSentryHpLost = (leftSentryInitHp - lshp) / 256;
+        else leftSentryHpLost = 0;
+    } else {
+        leftSentryHpLost = leftSentryInitHp / 256;
+    }
+
+    var rBlueAl = 0;
+    if (alive(rightSentry)) {
+        rBlueAl += 1;
+        if (phase >= PHASE_FIRE && unitEngaged(rightSentry)) rightSentryEngaged = 1;
+    }
+    var engCount = 0;
+    for (var i = 0; i < 6; i++) {
+        var ru = rightArmy[i];
+        if (alive(ru)) {
+            rBlueAl += 1;
+            if (phase >= PHASE_FIRE && unitEngaged(ru)) {
+                rightArmyEng[i] = 1;
+            }
+        }
+        if (rightArmyEng[i] != 0) engCount += 1;
+    }
+    rightBlueAlive = rBlueAl;
+    rightArmyEngaged = engCount;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 6 && phase == PHASE_BOOT) {
+        startScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1);
+        else startScene(0);
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) buildScene();
+        return;
+    }
+
+    age += 1;
+    phaseAge += 1;
+
+    if (phase == PHASE_STANDBY) {
+        if (phaseAge == PEACE_CHECK_TICK) checkPeacefulStandoff();
+        if (autoRun != 0 && phaseAge >= STANDBY_FRAMES) {
+            orderOneShot(leftRed[SHOOTER_IDX], leftSentry);
+            orderOneShot(rightRed[SHOOTER_IDX], rightSentry);
+            phase = PHASE_FIRE;
+            phaseAge = 0;
+        }
+    } else if (phase == PHASE_FIRE) {
+        var ls = leftRed[SHOOTER_IDX];
+        if (leftShotFired == 0) {
+            if (!alive(ls) || !alive(leftSentry) || dwread(leftSentry + 0x08) < leftSentryInitHp) {
+                leftShotFired = 1;
+                releaseShooter(ls);
+            }
+        }
+        var rs = rightRed[SHOOTER_IDX];
+        if (rightShotFired == 0) {
+            if (!alive(rs) || !alive(rightSentry) || dwread(rightSentry + 0x08) < rightSentryInitHp) {
+                rightShotFired = 1;
+                releaseShooter(rs);
+            }
+        }
+        if ((leftShotFired != 0 && rightShotFired != 0) || phaseAge >= FIRE_MAX_FRAMES) {
+            releaseShooter(ls);
+            releaseShooter(rs);
+            phase = PHASE_REVOLT;
+            phaseAge = 0;
+        }
+    } else if (phase == PHASE_REVOLT) {
+        refreshMetrics();
+        if (rightRedAlive == 0) {
+            if (settleAge == 0) settleAge = phaseAge;
+            if (phaseAge - settleAge >= END_HOLD_FRAMES) {
+                phase = PHASE_DONE;
+                phaseAge = 0;
+            }
+        } else if (phaseAge >= REVOLT_MAX_AGE) {
+            phase = PHASE_DONE;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    refreshMetrics();
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+
+    setMutualAlly(P1, P2);
+    setMutualAlly(P1, P3);
+    setMutualAlly(P2, P3);
+    wwrite(ALLIES + 6, 0);
+
+    // Full arena vision for P1 viewer; lane-local revealers for P3 (Left) and P2 (Right).
+    setBox(LOC_SRC, 804,  972, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P1);
+    setBox(LOC_SRC, 1024, 972, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P1);
+    setBox(LOC_SRC, 1244, 972, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P1);
+
+    setBox(LOC_SRC, 740,  972, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P3);
+    setBox(LOC_SRC, 1308, 972, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P2);
+
+    // Off-screen invincible depots keep P1..P3 alive across resets and P4 active as a distant
+    // non-combat enemy anchor so the default victory condition never fires during allied peace.
+    for (var k = 0; k < 4; k++) {
+        var anchor = make(DEPOT_UID, k, 160 + k * 128, 160);
+        if (anchor != 0) dwwrite(anchor + 0xDC, dwread(anchor + 0xDC) | INVINCIBLE);
+    }
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, phase,              201);
+    SetDeaths(P8, SetTo, ready,              202);
+    SetDeaths(P8, SetTo, runCount,           203);
+    SetDeaths(P8, SetTo, resetCount,         204);
+    SetDeaths(P8, SetTo, rightArmedOk,       205);
+    SetDeaths(P8, SetTo, rightSentryAiOk,    206);
+    SetDeaths(P8, SetTo, p1P2AllyBefore,     207);
+    SetDeaths(P8, SetTo, p2P1AllyBefore,     208);
+    SetDeaths(P8, SetTo, p1P3AllyBefore,     209);
+    SetDeaths(P8, SetTo, p3P1AllyBefore,     210);
+    SetDeaths(P8, SetTo, peacefulBefore,     211);
+    SetDeaths(P8, SetTo, peaceCheckDone,     212);
+    SetDeaths(P8, SetTo, leftShotFired,      213);
+    SetDeaths(P8, SetTo, rightShotFired,     214);
+    SetDeaths(P8, SetTo, p1P2AllyNow,        215);
+    SetDeaths(P8, SetTo, p2P1AllyNow,        216);
+    SetDeaths(P8, SetTo, p1P3AllyNow,        217);
+    SetDeaths(P8, SetTo, p3P1AllyNow,        218);
+    SetDeaths(P8, SetTo, rightArmyEngaged,   219);
+    SetDeaths(P8, SetTo, rightSentryEngaged, 220);
+    SetDeaths(P8, SetTo, leftRedAlive,       221);
+    SetDeaths(P8, SetTo, leftRedHpLost,      222);
+    SetDeaths(P8, SetTo, rightRedAlive,      223);
+    SetDeaths(P8, SetTo, leftSentryHpLost,   224);
+    SetDeaths(P8, SetTo, rightBlueAlive,     225);
+    SetDeaths(P8, SetTo, errors,             226);
+    SetDeaths(P8, SetTo, peaceFailMask,      227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_SETUP || phase == PHASE_STANDBY) {
+        hud.printAt(9, "\x03Standby: \x04Left Vanilla Ally vs Right Idle-Neutral Sentry | Both allied");
+    } else if (phase == PHASE_FIRE) {
+        hud.printAt(9, "\x03Friendly Fire: \x04One stray marine shot strikes each blue sentry");
+    } else if (phase == PHASE_REVOLT) {
+        if (p1P2AllyNow == 0) {
+            hud.printfAt(9, "\x03Mutiny: \x04Left Allied (\x07{}/5\x04) | Right Alliance Broken (\x07{}/5\x04, \x07{}/6\x04 awakened)",
+                leftRedAlive, rightRedAlive, rightArmyEngaged);
+        } else {
+            hud.printfAt(9, "\x03Hit: \x04Left Allied (\x07{}/5\x04) | Right Checking (\x07{}/5\x04)",
+                leftRedAlive, rightRedAlive);
+        }
+    } else {
+        hud.printfAt(9, "\x03Result: \x04Left Peace (\x07{}/5\x04) | Right Alliance Broken & Wiped (\x07{}/5\x04)",
+            leftRedAlive, rightRedAlive);
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Replay   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Replay   \x07[L] Reset");
+    setcurpl(cp);
+}

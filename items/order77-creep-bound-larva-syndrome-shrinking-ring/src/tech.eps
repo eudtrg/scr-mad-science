@@ -1,0 +1,116 @@
+// Creep-Bound Larva Syndrome: two bytes per unit type, full backup and restore.
+//
+// Every unit type has two idle entries: the order a human player's unit starts with, and the order
+// it falls back to whenever a command is finished. Both normally point at a plain guard order.
+//
+// Order 77 is the idle order of a Larva. It keeps a unit twitching around its spot, and each time the
+// unit is standing still it looks at the tile below. No creep there means the unit is killed on the
+// spot. The check never asks what kind of unit it is, so it also takes flying ships, and the kill does
+// not go through damage, so invincible units are not spared.
+//
+// A unit that is still travelling is safe. It dies when it stops, because that is when it goes idle.
+
+const HUMAN_IDLE  = 0x662268;   // idle order a human player's unit starts with (1 byte per type)
+const RETURN_IDLE = 0x664898;   // idle order after a finished command       (1 byte per type)
+
+const ORD_IDLE_LARVA = 77;
+
+const UID_TANK          = 5;
+const UID_BATTLECRUISER = 12;
+const UID_ULTRALISK     = 39;
+const UID_ZEALOT        = 65;
+const UID_DRAGOON       = 66;
+const UID_ARCHON        = 68;
+const UID_CARRIER       = 72;
+
+const TARGET_COUNT = 7;
+const TARGETS = [
+    UID_TANK, UID_BATTLECRUISER, UID_ULTRALISK, UID_ZEALOT, UID_DRAGOON, UID_ARCHON, UID_CARRIER,
+];
+
+const savedHuman  = EUDArray(TARGET_COUNT);
+const savedReturn = EUDArray(TARGET_COUNT);
+var saved = 0;
+
+function backupOriginals() {
+    if (saved != 0) return;
+    for (var i = 0; i < TARGET_COUNT; i++) {
+        var uid = TARGETS[i];
+        savedHuman[i]  = bread(HUMAN_IDLE + uid);
+        savedReturn[i] = bread(RETURN_IDLE + uid);
+    }
+    saved = 1;
+}
+
+function enableLarvaIdle() {
+    backupOriginals();
+    for (var i = 0; i < TARGET_COUNT; i++) {
+        var uid = TARGETS[i];
+        bwrite(HUMAN_IDLE + uid,  ORD_IDLE_LARVA);
+        bwrite(RETURN_IDLE + uid, ORD_IDLE_LARVA);
+    }
+}
+
+function restoreAll() {
+    if (saved == 0) return;
+    for (var i = 0; i < TARGET_COUNT; i++) {
+        var uid = TARGETS[i];
+        bwrite(HUMAN_IDLE + uid,  savedHuman[i]);
+        bwrite(RETURN_IDLE + uid, savedReturn[i]);
+    }
+}
+
+function isEnabled() {
+    for (var i = 0; i < TARGET_COUNT; i++) {
+        var uid = TARGETS[i];
+        if (bread(HUMAN_IDLE + uid)  != ORD_IDLE_LARVA) return 0;
+        if (bread(RETURN_IDLE + uid) != ORD_IDLE_LARVA) return 0;
+    }
+    return 1;
+}
+
+function isRestored() {
+    if (saved == 0) return 0;
+    for (var i = 0; i < TARGET_COUNT; i++) {
+        var uid = TARGETS[i];
+        if (bread(HUMAN_IDLE + uid)  != savedHuman[i])  return 0;
+        if (bread(RETURN_IDLE + uid) != savedReturn[i]) return 0;
+    }
+    return 1;
+}
+
+// True while a unit type still has its own idle orders.
+function isStockType(uid) {
+    if (bread(HUMAN_IDLE + uid)  == ORD_IDLE_LARVA) return 0;
+    if (bread(RETURN_IDLE + uid) == ORD_IDLE_LARVA) return 0;
+    return 1;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getX(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+function getOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function isInvincible(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x04000000) != 0) return 1;
+    return 0;
+}

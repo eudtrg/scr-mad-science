@@ -24,7 +24,7 @@
 ### ① Chain repair — a Carrier with an empty queue heals the first wounded unit on its chain
 → Concept card: [Transport slots and subunits](../../concepts/transport-and-subunits.md), [Build queue](../../concepts/build-queue.md)
 
-A Carrier's secondary order [Training (Subunit)](ref:dat-orders-63) enters its repair step (state 3) on its own when the current slot (pointed to by `CUnit+0xA4`) among [Build Queue 1](ref:cunit-98) to [Build Queue 5](ref:cunit-a0) is empty (`0xE4`). Normally this step repairs the Interceptors inside the hangar.
+A Carrier's secondary order [Training (Subunit)](ref:dat-orders-63) enters its repair step (state 3) on its own when the current slot (pointed to by [Build Queue Slot](ref:cunit-a4)) among [Build Queue 1](ref:cunit-98) to [Build Queue 5](ref:cunit-a0) is empty (`0xE4`). Normally this step repairs the Interceptors inside the hangar.
 - The repair step does not check the in-hangar count ([Carrier/Reaver - In Hangar Count](ref:cunit-c8)); it starts at the hangar chain head and follows the next links.
 - It adds `+0.5 HP` (`0x80`) per tick to the first unit on the chain whose current [HP](ref:cunit-08) is below the Interceptor's [Units.dat - Max HP](ref:eud-662350) `[73]`, and clamps it to that unit's own type max HP.
 - Hang Dragoons or buildings on the chain instead of Interceptors and those units get repaired, with no range limit and no resources or workers.

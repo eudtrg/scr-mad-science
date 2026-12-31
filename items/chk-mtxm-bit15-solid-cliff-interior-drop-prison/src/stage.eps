@@ -1,0 +1,645 @@
+// Solid Cliff Interior Drop Prison Stage (100% Pure Vanilla CHK, EUD 0B)
+//
+// Twin 100% visually identical 8x4 snow-capped solid Ice rock mountains on bright Snow (ERA=6):
+//   - Left Mountain  (Control — Vanilla MTXM):
+//       Loaded Blue Dropship (1 Siege Tank + 2 Goliaths) hovers dead center ->
+//       Unload All rejected (0/3 dropped, 3/3 stay trapped in Dropship!).
+//   - Right Mountain (Experiment — MTXM |= 0x8000 on 19 w==0 solid rock tiles):
+//       Identical Blue Dropship hovers dead center -> Unload All drops ALL 3/3 mechs straight
+//       into the solid impassable jagged cliff interior!
+//       Siege Tank deploys Siege Mode inside the rock -> 10-unit Red melee swarm (Ultralisk +
+//       4 Zealots + 5 Zerglings in 2 surges) charges from around the snowfield, slams into the
+//       impassable outer cliff contour (0 enemies breach, 0 melee hits!), and gets wiped out!
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_LEFT  = $L("Location 2");
+const LOC_RIGHT = $L("Location 3");
+const LOC_ARENA = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_L     = 0x4C;
+
+// Camera: screen_x = wx - 704, screen_y = wy - 764
+//   Safe blind-crop (960x384): screen_y 0..256 (wy 764..1020)
+//   Twin 8x4 Mountains (ty 26..29, wy 832..960): screen_y 68..196 (video_y 102..294)
+//   Left  Mountain Center: (864, 884)  -> screen (160, 120)
+//   Right Mountain Center: (1184, 884) -> screen (480, 120)
+const CAM_X = 1024;
+const CAM_Y = 956;
+
+const L_CX = 864;
+const R_CX = 1184;
+const M_CY = 884;
+
+// On-screen loading pads directly north of each mountain on bright white snow (wy=808 -> screen_y=44)
+const LOAD_Y = 808;
+
+// Cargo per Dropship: Slot 0 = Siege Tank (4), Slots 1..2 = 2 Goliaths (2+2) = 8/8 full Dropship!
+const CARGO_N = 3;
+
+// Red melee horde (10 units in 2 rapid surges: Surge 1 = Ultralisk + 2 Zealots + 3 Zerglings,
+// Surge 2 at +3.15s = 2 Zealots + 2 Zerglings rushing in from West & East right into Siege Shell #2!)
+// Every spawn is on open snow outside the 19-tile w==0 rock mountain and inside blind-crop screen_y 60..236!
+const ENEMY_N = 10;
+const SURGE1_N = 6;
+const EN_UID  = [
+    39,             // 0: Ultralisk (SE foreground -> claws cliff base!)
+    65, 65,         // 1..2: 2 Surge 1 Zealots (W, E)
+    37, 37, 37,     // 3..5: 3 Surge 1 Zerglings (SW, S, SE)
+    65, 65,         // 6..7: 2 Surge 2 Zealots (W, E -> arrive right for Siege Shell #2!)
+    37, 37          // 8..9: 2 Surge 2 Zerglings (WSW, ESE)
+];
+const EN_X = [
+    1272,               // 0: Ultralisk (SE foreground snow)
+    1048, 1324,         // 1..2: Surge 1 Zealots (W, E)
+    1064, 1184, 1304,   // 3..5: Surge 1 Zerglings (SW, S, SE)
+    1012, 1336,         // 6..7: Surge 2 Zealots (W, E -> 152..172px from Tank!)
+    1032, 1320          // 8..9: Surge 2 Zerglings (WSW, ESE)
+];
+const EN_Y = [
+     992,               // 0: Ultralisk
+     916,  912,         // 1..2: Surge 1 Zealots
+     976,  996,  972,   // 3..5: Surge 1 Zerglings
+     912,  912,         // 6..7: Surge 2 Zealots
+     968,  968          // 8..9: Surge 2 Zerglings
+];
+
+// Phases
+const PHASE_BOARDING     = 1;
+const PHASE_READY        = 2;
+const PHASE_LEFT_FAIL    = 3;
+const PHASE_RIGHT_DROP   = 4;
+const PHASE_SIEGE_BATTLE = 5;
+const PHASE_FINALE       = 6;
+
+const leftCargo   = EUDArray(4);
+const rightCargo  = EUDArray(4);
+const rightPrevCd = EUDArray(4);
+const rightPrevSC = EUDArray(4);
+const rightInitHp = EUDArray(4);
+const enemies     = EUDArray(10);
+const enemyPrevCd = EUDArray(10);
+
+const hud = StringBuffer(1024);
+
+var uLeftDrop  = 0;
+var uRightDrop = 0;
+
+var tick            = 0;
+var phase           = 0;
+var phaseAge        = 0;
+var ready           = 0;
+var bootSubStep     = 0;
+var leftDispatched  = 0;
+var rightDispatched = 0;
+var leftUnloadSeen  = 0;
+var leftSettle      = 0;
+var enemiesSpawned  = 0;
+var surge2Spawned   = 0;
+var pendingReset    = 0;
+var resetCount      = 0;
+var keyLPrev        = 0;
+var errors          = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var eudWriteCount       = 0;
+var iceTilesetOk        = 0;
+var siegeTechOk         = 0;
+var leftLoaded          = 0;
+var rightLoaded         = 0;
+var leftDroppedCount    = 0;
+var rightInsideCount    = 0;
+var rightOutsideCount   = 0;
+var leftUnloadAttempted = 0;
+var rightUnloadAttempted= 0;
+var rightTankSieged     = 0;
+var rightTankX          = 0;
+var rightTankY          = 0;
+var rightGolX           = 0;
+var rightGolY           = 0;
+var prisonShots         = 0;
+var prisonTankShots     = 0;
+var prisonDamageTaken   = 0;
+var prisonAlive         = 0;
+var enemyKills          = 0;
+var enemyAlive          = 0;
+var enemyInsideRight    = 0;
+var enemyMeleeHits      = 0;
+var leftDropOrder       = 0;
+var rightDropOrder      = 0;
+var rightDropX          = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(LOC_WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 640, 736, 1408, 1088);
+    RemoveUnitAt(All, T.UID_DROPSHIP,   LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_TANK,       LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_SIEGE_MODE, LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_GOLIATH,    LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_MARINE,     LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_ZEALOT,     LOC_ARENA, P2);
+    RemoveUnitAt(All, T.UID_ZERGLING,   LOC_ARENA, P2);
+    RemoveUnitAt(All, T.UID_ULTRALISK,  LOC_ARENA, P2);
+
+    uLeftDrop  = 0;
+    uRightDrop = 0;
+    for (var i = 0; i < CARGO_N; i++) {
+        leftCargo[i]   = 0;
+        rightCargo[i]  = 0;
+        rightPrevCd[i] = 0;
+        rightPrevSC[i] = 0;
+        rightInitHp[i] = 0;
+    }
+    for (var k = 0; k < ENEMY_N; k++) {
+        enemies[k]     = 0;
+        enemyPrevCd[k] = 0;
+    }
+}
+
+function resetMetrics() {
+    phase                = PHASE_BOARDING;
+    phaseAge             = 0;
+    ready                = 0;
+    bootSubStep          = 0;
+    leftDispatched       = 0;
+    rightDispatched      = 0;
+    leftUnloadSeen       = 0;
+    leftSettle           = 0;
+    enemiesSpawned       = 0;
+    surge2Spawned        = 0;
+
+    leftLoaded           = 0;
+    rightLoaded          = 0;
+    leftDroppedCount     = 0;
+    rightInsideCount     = 0;
+    rightOutsideCount    = 0;
+    leftUnloadAttempted  = 0;
+    rightUnloadAttempted = 0;
+    rightTankSieged      = 0;
+    rightTankX           = 0;
+    rightTankY           = 0;
+    rightGolX            = 0;
+    rightGolY            = 0;
+    prisonShots          = 0;
+    prisonTankShots      = 0;
+    prisonDamageTaken    = 0;
+    prisonAlive          = 0;
+    enemyKills           = 0;
+    enemyAlive           = 0;
+    enemyInsideRight     = 0;
+    enemyMeleeHits       = 0;
+    leftDropOrder        = 0;
+    rightDropOrder       = 0;
+    rightDropX           = 0;
+}
+
+function startBoardingWave1() {
+    // Spawn Dropships + Slot 0 Siege Tank directly underneath each Dropship so Tank ALWAYS boards Slot 0!
+    uLeftDrop     = spawnUnit(T.UID_DROPSHIP, P1, L_CX, LOAD_Y, 4);
+    leftCargo[0]  = spawnUnit(T.UID_TANK,     P1, L_CX, LOAD_Y, 4);
+
+    uRightDrop    = spawnUnit(T.UID_DROPSHIP, P1, R_CX, LOAD_Y, 4);
+    rightCargo[0] = spawnUnit(T.UID_TANK,     P1, R_CX, LOAD_Y, 4);
+    rightInitHp[0] = T.getHpShield(rightCargo[0]);
+
+    setloc(LOC_LEFT,  L_CX - 64, LOAD_Y - 32, L_CX + 64, LOAD_Y + 32);
+    setloc(LOC_RIGHT, R_CX - 64, LOAD_Y - 32, R_CX + 64, LOAD_Y + 32);
+    const cp = getcurpl();
+    setcurpl(P1);
+    RunAIScriptAt("Enter Transport", LOC_LEFT);
+    RunAIScriptAt("Enter Transport", LOC_RIGHT);
+    setcurpl(cp);
+
+    bootSubStep = 1;
+    phase       = PHASE_BOARDING;
+    phaseAge    = 0;
+    aimCamera();
+}
+
+function spawnBoardingWave2() {
+    // Spawn 2 Goliaths (Slots 1..2) right under each Dropship once Siege Tanks are aboard!
+    leftCargo[1]  = spawnUnit(T.UID_GOLIATH, P1, L_CX - 20, LOAD_Y, 4);
+    leftCargo[2]  = spawnUnit(T.UID_GOLIATH, P1, L_CX + 20, LOAD_Y, 4);
+
+    rightCargo[1] = spawnUnit(T.UID_GOLIATH, P1, R_CX - 20, LOAD_Y, 4);
+    rightCargo[2] = spawnUnit(T.UID_GOLIATH, P1, R_CX + 20, LOAD_Y, 4);
+    for (var i = 1; i < CARGO_N; i++) {
+        rightInitHp[i] = T.getHpShield(rightCargo[i]);
+    }
+
+    setloc(LOC_LEFT,  L_CX - 64, LOAD_Y - 32, L_CX + 64, LOAD_Y + 32);
+    setloc(LOC_RIGHT, R_CX - 64, LOAD_Y - 32, R_CX + 64, LOAD_Y + 32);
+    const cp = getcurpl();
+    setcurpl(P1);
+    RunAIScriptAt("Enter Transport", LOC_LEFT);
+    RunAIScriptAt("Enter Transport", LOC_RIGHT);
+    setcurpl(cp);
+
+    bootSubStep = 2;
+}
+
+function spawnEnemyHorde() {
+    if (enemiesSpawned != 0) return;
+    enemiesSpawned = 1;
+    for (var k = 0; k < SURGE1_N; k++) {
+        enemies[k]     = spawnUnit(EN_UID[k], P2, EN_X[k], EN_Y[k], 4);
+        enemyPrevCd[k] = T.getGroundCd(enemies[k]);
+    }
+    setloc(LOC_ARENA, 980, 768, 1368, 1048);
+    ModifyUnitHitPoints(All, T.UID_ULTRALISK, P2, LOC_ARENA, 30);
+    ModifyUnitHitPoints(All, T.UID_ZEALOT,    P2, LOC_ARENA, 28);
+    ModifyUnitShields(All,   T.UID_ZEALOT,    P2, LOC_ARENA, 18);
+    ModifyUnitHitPoints(All, T.UID_ZERGLING,  P2, LOC_ARENA, 45);
+
+    boxLoc(LOC_WORK, R_CX, M_CY, 16);
+    Order("(men)", P2, LOC_ARENA, Attack, LOC_WORK);
+}
+
+function spawnEnemySurge2() {
+    if (surge2Spawned != 0) return;
+    surge2Spawned = 1;
+    for (var k = SURGE1_N; k < ENEMY_N; k++) {
+        enemies[k]     = spawnUnit(EN_UID[k], P2, EN_X[k], EN_Y[k], 4);
+        enemyPrevCd[k] = T.getGroundCd(enemies[k]);
+    }
+    setloc(LOC_ARENA, 980, 768, 1368, 1048);
+    ModifyUnitHitPoints(All, T.UID_ZEALOT,   P2, LOC_ARENA, 26);
+    ModifyUnitShields(All,   T.UID_ZEALOT,   P2, LOC_ARENA, 16);
+    ModifyUnitHitPoints(All, T.UID_ZERGLING, P2, LOC_ARENA, 40);
+
+    boxLoc(LOC_WORK, R_CX, M_CY, 16);
+    Order("(men)", P2, LOC_ARENA, Attack, LOC_WORK);
+}
+
+function pollKeyL() {
+    if (bread(VK_ARRAY + KEY_L) != 0) {
+        if (keyLPrev == 0) {
+            keyLPrev = 1;
+            return 1;
+        }
+        return 0;
+    }
+    keyLPrev = 0;
+    return 0;
+}
+
+function triggerReset() {
+    resetCount += 1;
+    clearArena();
+    resetMetrics();
+    pendingReset = 6;
+}
+
+function sampleTelemetry() {
+    eudWriteCount = T.getEudWriteCount();
+    iceTilesetOk  = T.isIceTileset();
+    siegeTechOk   = T.hasSiegeTech();
+
+    leftDropOrder  = T.getOrder(uLeftDrop);
+    rightDropOrder = T.getOrder(uRightDrop);
+    rightDropX     = T.getX(uRightDrop);
+
+    if (phase >= PHASE_READY) {
+        if (T.isUnloadOrder(leftDropOrder))  leftUnloadAttempted  = 1;
+        if (T.isUnloadOrder(rightDropOrder)) rightUnloadAttempted = 1;
+    }
+
+    var lIn  = 0;
+    var lOut = 0;
+    var rIn  = 0;
+    var rCore = 0;
+    var rOut  = 0;
+    var rAl   = 0;
+    var rDmg  = 0;
+
+    for (var i = 0; i < CARGO_N; i++) {
+        var lu = leftCargo[i];
+        if (T.isInTransport(lu)) {
+            lIn += 1;
+        } else if (T.isOnGround(lu) && phase >= PHASE_READY) {
+            lOut += 1;
+        }
+
+        var ru = rightCargo[i];
+        if (T.isAliveUnit(ru)) {
+            rAl += 1;
+            if (T.isInTransport(ru)) {
+                rIn += 1;
+            } else {
+                if (phase >= PHASE_READY) {
+                    if (T.isInsideRightMountain(ru)) rCore += 1;
+                    else                             rOut  += 1;
+                }
+                if (i == 0) {
+                    rightTankX = T.getX(ru);
+                    rightTankY = T.getY(ru);
+                    if (T.getUnitId(ru) == T.UID_SIEGE_MODE) rightTankSieged = 1;
+                } else if (i == 1) {
+                    rightGolX = T.getX(ru);
+                    rightGolY = T.getY(ru);
+                }
+
+                var cd  = T.getGroundCd(ru);
+                var scd = T.getSubunitGroundCd(ru);
+                if (cd > rightPrevCd[i] || scd > rightPrevSC[i]) {
+                    prisonShots += 1;
+                    if (i == 0) prisonTankShots += 1;
+                }
+                rightPrevCd[i] = cd;
+                rightPrevSC[i] = scd;
+
+                var hp = T.getHpShield(ru);
+                if (rightInitHp[i] > hp) rDmg += rightInitHp[i] - hp;
+            }
+        } else if (rightInitHp[i] > 0) {
+            rDmg += rightInitHp[i];
+            rightPrevCd[i] = 0;
+            rightPrevSC[i] = 0;
+        }
+    }
+
+    leftLoaded        = lIn;
+    leftDroppedCount  = lOut;
+    rightLoaded       = rIn;
+    rightInsideCount  = rCore;
+    rightOutsideCount = rOut;
+    prisonAlive       = rAl;
+    if (rDmg > prisonDamageTaken) prisonDamageTaken = rDmg;
+
+    if (enemiesSpawned != 0) {
+        var spawnedCnt = SURGE1_N;
+        if (surge2Spawned != 0) spawnedCnt = ENEMY_N;
+        var eAl = 0;
+        var eIn = 0;
+        for (var k = 0; k < spawnedCnt; k++) {
+            var eu = enemies[k];
+            if (T.isAliveUnit(eu)) {
+                eAl += 1;
+                if (T.isInsideRightMountain(eu)) eIn += 1;
+                var ecd = T.getGroundCd(eu);
+                if (ecd > enemyPrevCd[k]) enemyMeleeHits += 1;
+                enemyPrevCd[k] = ecd;
+            } else {
+                enemyPrevCd[k] = 0;
+            }
+        }
+        enemyAlive = eAl;
+        enemyKills = spawnedCnt - eAl;
+        if (eIn > enemyInsideRight) enemyInsideRight = eIn;
+    }
+}
+
+function initStage() {
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // Off-screen invincible Supply Depots & Pylon keep P1/P2 alive and supply full
+    spawnUnit(T.UID_DEPOT, P1, 160, 160, 16);
+    spawnUnit(T.UID_DEPOT, P1, 256, 160, 16);
+    spawnUnit(T.UID_DEPOT, P1, 352, 160, 16);
+    setloc(LOC_WORK, 96, 96, 416, 224);
+    SetInvincibility(Enable, T.UID_DEPOT, P1, LOC_WORK);
+
+    spawnUnit(T.UID_PYLON, P2, 160, 1856, 16);
+    boxLoc(LOC_WORK, 160, 1856, 48);
+    SetInvincibility(Enable, T.UID_PYLON, P2, LOC_WORK);
+
+    // Full bright arena vision via off-screen Map Revealers outside the mountains
+    for (var vp = 0; vp < 2; vp++) {
+        boxLoc(LOC_WORK,  832, 720, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, vp);
+        boxLoc(LOC_WORK, 1024, 720, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, vp);
+        boxLoc(LOC_WORK, 1216, 720, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, vp);
+        boxLoc(LOC_WORK,  832, 1088, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, vp);
+        boxLoc(LOC_WORK, 1216, 1088, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, vp);
+    }
+
+    aimCamera();
+    sampleTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (tick == 4) {
+        resetMetrics();
+        startBoardingWave1();
+        sampleTelemetry();
+        return;
+    }
+    if (tick < 5) return;
+
+    if (pollKeyL() == 1) {
+        triggerReset();
+        return;
+    }
+
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) {
+            startBoardingWave1();
+            sampleTelemetry();
+        }
+        return;
+    }
+
+    phaseAge += 1;
+    sampleTelemetry();
+
+    // Phase 1: Board Tanks (Slot 0) -> Board Goliath + 2 Marines (Slots 1..3) -> Fly onto Twin Mountains!
+    if (phase == PHASE_BOARDING) {
+        if (bootSubStep == 1) {
+            if (T.isInTransport(leftCargo[0]) && T.isInTransport(rightCargo[0])) {
+                spawnBoardingWave2();
+            } else if (phaseAge == 24) {
+                const cp1 = getcurpl();
+                setcurpl(P1);
+                RunAIScriptAt("Enter Transport", LOC_LEFT);
+                RunAIScriptAt("Enter Transport", LOC_RIGHT);
+                setcurpl(cp1);
+            }
+            return;
+        }
+
+        if (bootSubStep == 2) {
+            if (leftLoaded == CARGO_N && leftDispatched == 0) {
+                leftDispatched = 1;
+                setloc(LOC_LEFT, L_CX - 64, LOAD_Y - 48, L_CX + 64, LOAD_Y + 48);
+                boxLoc(LOC_WORK, L_CX, M_CY, 4);
+                Order(T.UID_DROPSHIP, P1, LOC_LEFT, Move, LOC_WORK);
+            }
+            if (rightLoaded == CARGO_N && rightDispatched == 0) {
+                rightDispatched = 1;
+                setloc(LOC_RIGHT, R_CX - 64, LOAD_Y - 48, R_CX + 64, LOAD_Y + 48);
+                boxLoc(LOC_WORK, R_CX, M_CY, 4);
+                Order(T.UID_DROPSHIP, P1, LOC_RIGHT, Move, LOC_WORK);
+            }
+            if ((phaseAge == 36 || phaseAge == 60) && (leftLoaded < CARGO_N || rightLoaded < CARGO_N)) {
+                const cp2 = getcurpl();
+                setcurpl(P1);
+                if (leftLoaded < CARGO_N)  RunAIScriptAt("Enter Transport", LOC_LEFT);
+                if (rightLoaded < CARGO_N) RunAIScriptAt("Enter Transport", LOC_RIGHT);
+                setcurpl(cp2);
+            }
+            if (leftDispatched == 1 && rightDispatched == 1) {
+                if (absDiff(T.getX(uLeftDrop), L_CX) <= 4 && absDiff(T.getY(uLeftDrop), M_CY) <= 4 &&
+                    absDiff(T.getX(uRightDrop), R_CX) <= 4 && absDiff(T.getY(uRightDrop), M_CY) <= 4) {
+                    ready    = 1;
+                    phase    = PHASE_READY;
+                    phaseAge = 0;
+                }
+            }
+        }
+        return;
+    }
+
+    // Phase 2 -> 3: Left Control Dropship attempts Unload All over Vanilla Solid Mountain -> 0/4!
+    if (phase == PHASE_READY) {
+        if (leftUnloadAttempted == 1) leftUnloadSeen = 1;
+        if (leftUnloadSeen == 1 && !T.isUnloadOrder(leftDropOrder)) {
+            leftSettle += 1;
+            if (leftSettle >= 6 && leftLoaded == CARGO_N && leftDroppedCount == 0) {
+                phase    = PHASE_LEFT_FAIL;
+                phaseAge = 0;
+            }
+        }
+        if (rightInsideCount >= 2) {
+            phase    = PHASE_RIGHT_DROP;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // Phase 3 -> 4: Right Experiment Dropship drops 3/3 heavy mechs straight INSIDE Solid Cliff Mountain!
+    if (phase == PHASE_LEFT_FAIL) {
+        if (rightInsideCount >= CARGO_N && rightLoaded == 0) {
+            phase    = PHASE_RIGHT_DROP;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // Phase 4 -> 5: Siege Tank deploys Siege Mode inside the rock -> Red melee swarm charges all 4 sides!
+    if (phase == PHASE_RIGHT_DROP) {
+        if (rightTankSieged == 1) {
+            spawnEnemyHorde();
+            phase    = PHASE_SIEGE_BATTLE;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // Phase 5 -> 6: Keep Red melee horde aggressively swarming the outer cliff rim until obliterated!
+    if (phase == PHASE_SIEGE_BATTLE) {
+        if (surge2Spawned == 0 && phaseAge >= 76) {
+            spawnEnemySurge2();
+        }
+        if ((tick & 15) == 0 && enemyAlive > 0) {
+            setloc(LOC_ARENA, 960, 768, 1376, 1056);
+            boxLoc(LOC_WORK, R_CX, M_CY, 16);
+            Order("(men)", P2, LOC_ARENA, Attack, LOC_WORK);
+        }
+        if ((surge2Spawned != 0 && enemyKills >= ENEMY_N) || phaseAge >= 210) {
+            phase    = PHASE_FINALE;
+            phaseAge = 0;
+        }
+        return;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, phase,                201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, eudWriteCount,        203);
+    SetDeaths(P8, SetTo, iceTilesetOk,         204);
+    SetDeaths(P8, SetTo, siegeTechOk,          205);
+    SetDeaths(P8, SetTo, leftLoaded,           206);
+    SetDeaths(P8, SetTo, rightLoaded,          207);
+    SetDeaths(P8, SetTo, leftDroppedCount,     208);
+    SetDeaths(P8, SetTo, rightInsideCount,     209);
+    SetDeaths(P8, SetTo, rightOutsideCount,    210);
+    SetDeaths(P8, SetTo, leftUnloadAttempted,  211);
+    SetDeaths(P8, SetTo, rightUnloadAttempted, 212);
+    SetDeaths(P8, SetTo, rightTankSieged,      213);
+    SetDeaths(P8, SetTo, rightTankX,           214);
+    SetDeaths(P8, SetTo, rightTankY,           215);
+    SetDeaths(P8, SetTo, enemyMeleeHits,       216);
+    SetDeaths(P8, SetTo, rightGolX,            217);
+    SetDeaths(P8, SetTo, prisonShots,          218);
+    SetDeaths(P8, SetTo, prisonTankShots,      219);
+    SetDeaths(P8, SetTo, prisonDamageTaken,    220);
+    SetDeaths(P8, SetTo, prisonAlive,          221);
+    SetDeaths(P8, SetTo, enemyKills,           222);
+    SetDeaths(P8, SetTo, enemyAlive,           223);
+    SetDeaths(P8, SetTo, enemyInsideRight,     224);
+    SetDeaths(P8, SetTo, rightDropX,           225);
+    SetDeaths(P8, SetTo, resetCount,           226);
+    SetDeaths(P8, SetTo, errors,               227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 4) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase <= PHASE_BOARDING) {
+        hud.printfAt(9, "\x03Solid Ice Mountains (Impassable): \x04Loading Twin Dropships \x07Left {}/3 \x04| \x07Right {}/3",
+            leftLoaded, rightLoaded);
+    } else if (phase == PHASE_READY) {
+        hud.printAt(9, "\x03Identical Solid Mountains: \x04Left Vanilla vs Right Hidden Tile Flag \x04| Unload Left First!");
+    } else if (phase == PHASE_LEFT_FAIL) {
+        hud.printfAt(9, "\x03Left Vanilla Mountain: \x070/3 Dropped \x04(Blocked!) | Now Unload Right Dropship!");
+    } else if (phase == PHASE_RIGHT_DROP) {
+        hud.printfAt(9, "\x03Right Cliff Interior Drop! \x07{}/3 \x04Mechs Inside Solid Rock vs Left \x070/3 \x04| Deploy Siege Mode!",
+            rightInsideCount);
+    } else if (phase == PHASE_SIEGE_BATTLE) {
+        hud.printfAt(9, "\x03Invincible Cliff Prison: \x07{}/10 \x04Swarm Wiped | Breached: \x07{} \x04| Enemy Hits: \x07{}",
+            enemyKills, enemyInsideRight, enemyMeleeHits);
+    } else {
+        hud.printfAt(9, "\x03Solid Rock Fortress Victory: \x07{}/10 \x04Wiped | \x070 \x04Breached | \x070 \x04Enemy Hits!",
+            enemyKills);
+    }
+
+    hud.printAt(10, "\x07Dropship -> Unload All   \x07Siege Tank -> Siege Mode   \x04[L] Reset");
+    setcurpl(cp);
+}

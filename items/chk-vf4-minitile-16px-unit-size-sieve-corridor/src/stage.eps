@@ -1,0 +1,474 @@
+// 100% Pure Vanilla (EUD 0B) Showcase for 2-Stage Unit-Size Sieve Corridor.
+//
+// Zero bytes of game memory, unit tables, terrain arrays, or collision data are modified.
+// All combat, spawns, invincibility, HP scaling, and alliances use pure standard triggers
+// on bright golden Desert (ERA = 5) sand corridors.
+//
+// Scene 1 ([J] 2-Lane Simultaneous Contrast — North Arena, CAM=(1024, 960)):
+//   - TOP LANE (Control, 64px open flat sand, ty=26..27):
+//       12 mixed units (1 Ultralisk, 1 Tank, 1 Dragoon, 2 Zealots, 2 Marines, 5 Zerglings)
+//       charge east past both gates -> ALL 12 pass straight through and crush the enemy base!
+//   - BOTTOM LANE (2-Stage Sieve, identical-looking flat sand, ty=29..30):
+//       Identical 12 mixed units charge east with one order:
+//       * Gate 1 (tx=28, 24px sieve): Ultralisk, Tank & Dragoon are trapped!
+//         Only Zealots, Marines & Zerglings slip through!
+//       * Gate 2 (tx=34, 16px sieve): Zealots & Marines are trapped!
+//         ONLY the 5 Zerglings slip through to overrun the enemy workers & Pylon!
+//
+// Scene 2 ([K] Wide 4-Tile Sieve Stampede — South Arena, CAM=(1024, 1472)):
+//   Single 4-tile wide 2-stage sieve corridor (ty=43..46) with 12 mixed units charging together.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_SRC  = $L("Location 2");
+const LOC_DST  = $L("Location 3");
+const LOC_AREA = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+// Cameras:
+//   Scene 1 (North Arena): screen_x = wx - 704, screen_y = wy - 768
+//     Top lane wy = 832..896 -> screen_y = 64..128 (CAM_Y - 128 .. CAM_Y - 64)
+//     Bot lane wy = 928..992 -> screen_y = 160..224 (CAM_Y - 32 .. CAM_Y + 32)
+//   Scene 2 (South Arena): screen_x = wx - 704, screen_y = wy - 1280
+//     Wide lane wy = 1376..1504 -> screen_y = 96..224 (CAM_Y - 96 .. CAM_Y + 32)
+const CAM1_X = 1024;
+const CAM1_Y = 960;
+const CAM2_X = 1024;
+const CAM2_Y = 1472;
+
+// 12-unit mixed army per lane:
+//   idx 0..2: Large  (Ultralisk 38x32, Tank 32x32, Dragoon 32x32) -> blocked at Gate 1 (24px)
+//   idx 3..6: Medium (2 Zealots 23x19, 2 Marines 17x20)           -> pass Gate 1, blocked at Gate 2 (16px)
+//   idx 7..11: Small (5 Zerglings 16x16)                          -> pass Gate 1 AND Gate 2!
+const SQUAD_N   = 12;
+const SQUAD_UID = [39, 5, 66, 65, 65, 0, 0, 37, 37, 37, 37, 37];
+
+// X positions inside starting plaza (tx = 23..27, wx = 736..896, screen_x = 32..192):
+//   Large units spawn inside Region 1 (tx <= 24, wx <= 799) so the pathfinder immediately
+//   charges them right up to Gate 1 (tx=28, wx=896) and slams them against the 24px sieve!
+const LANE_DX   = [784, 746, 746, 850, 850, 826, 826, 882, 882, 868, 868, 882];
+const TOP_Y     = [864, 848, 879, 848, 879, 848, 879, 844, 882, 852, 874, 864];
+const BOT_Y     = [960, 944, 975, 944, 975, 944, 975, 940, 978, 948, 970, 960];
+
+// South Arena (Scene 2) 4-tile wide plaza (tx = 23..27, wy = 1376..1504):
+const S2_X      = [784, 746, 746, 850, 850, 826, 826, 880, 880, 880, 866, 866];
+const S2_Y      = [1440, 1400, 1480, 1408, 1472, 1424, 1456, 1392, 1424, 1456, 1488, 1440];
+
+// Enemy targets at right base (tx = 38..41, wx = 1216..1344 -> strictly out of Marine range from Gate 2 tx=33!):
+//   2 Probes (tx=38, wx=1230) + 1 Pylon (tx=39..40, center wx=1280) + 2 Probes (tx=41, wx=1324)
+const ENEMY_N   = 5;
+const ENEMY_UID = [64, 64, 64, 64, 156];
+const ENEMY_X   = [1230, 1230, 1324, 1324, 1280];
+const TOP_EY    = [846, 880, 846, 880, 864];
+const BOT_EY    = [942, 976, 942, 976, 960];
+const S2_EX     = [1230, 1230, 1324, 1324, 1280];
+const S2_EY     = [1408, 1472, 1408, 1472, 1440];
+
+// Phases
+const PHASE_STAGING  = 1;
+const PHASE_CHARGING = 2;
+const PHASE_FILTERED = 3;
+const PHASE_FINALE   = 4;
+
+const hud = StringBuffer(1024);
+
+const topUnits   = EUDArray(12);
+const botUnits   = EUDArray(12);
+const topEnemies = EUDArray(5);
+const botEnemies = EUDArray(5);
+
+var p1Anchor = 0;
+var p2Anchor = 0;
+
+var tick      = 0;
+var phase     = 1;
+var phaseAge  = 0;
+var ready     = 0;
+var roundNum  = 0;
+var scene     = 1;
+var setupStep = 0;
+
+var keyJPrev = 0;
+var keyKPrev = 0;
+var keyLPrev = 0;
+
+// Quantitative telemetry exported to P8 Deaths 200..227
+var eudWriteCount   = 0;
+var desertTilesetOk = 0;
+var upgradesOk      = 0;
+var topLargePassG2  = 0;
+var topMedPassG2    = 0;
+var topSmallPassG2  = 0;
+var topEnemyKills   = 0;
+var botLargeMaxX    = 0;
+var botLargePassG1  = 0;
+var botMedPassG1    = 0;
+var botMedMaxX      = 0;
+var botMedPassG2    = 0;
+var botSmallPassG1  = 0;
+var botSmallPassG2  = 0;
+var botSmallMaxX    = 0;
+var botEnemyKills   = 0;
+var botMovingCount  = 0;
+var botUltraMaxX    = 0;
+var botTankMaxX     = 0;
+var botDragoonMaxX  = 0;
+var botUltraOrdPeak = 0;
+var errors          = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    if (scene == 1) boxLoc(LOC_WORK, CAM1_X, CAM1_Y, 16);
+    else            boxLoc(LOC_WORK, CAM2_X, CAM2_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function setupAlliancesAndVision() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(LOC_WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearCombatUnits() {
+    RemoveUnit(T.UID_ULTRALISK, P1);
+    RemoveUnit(T.UID_TANK,      P1);
+    RemoveUnit(T.UID_DRAGOON,   P1);
+    RemoveUnit(T.UID_ZEALOT,    P1);
+    RemoveUnit(T.UID_MARINE,    P1);
+    RemoveUnit(T.UID_ZERGLING,  P1);
+
+    RemoveUnit(T.UID_PROBE,     P2);
+    RemoveUnit(T.UID_SCV,       P2);
+    // Only remove combat Pylons (in right arena), keep off-screen P2 anchor at (160, 1856)
+    setloc(LOC_AREA, 1184, 768, 1408, 1600);
+    RemoveUnitAt(All, T.UID_PYLON, LOC_AREA, P2);
+
+    for (var i = 0; i < SQUAD_N; i++) {
+        topUnits[i] = 0;
+        botUnits[i] = 0;
+    }
+    for (var j = 0; j < ENEMY_N; j++) {
+        topEnemies[j] = 0;
+        botEnemies[j] = 0;
+    }
+}
+
+function resetMetrics() {
+    phaseAge        = 0;
+    ready           = 0;
+    topLargePassG2  = 0;
+    topMedPassG2    = 0;
+    topSmallPassG2  = 0;
+    topEnemyKills   = 0;
+    botLargeMaxX    = 0;
+    botLargePassG1  = 0;
+    botMedPassG1    = 0;
+    botMedMaxX      = 0;
+    botMedPassG2    = 0;
+    botSmallPassG1  = 0;
+    botSmallPassG2  = 0;
+    botSmallMaxX    = 0;
+    botEnemyKills   = 0;
+    botMovingCount  = 0;
+    botUltraMaxX    = 0;
+    botTankMaxX     = 0;
+    botDragoonMaxX  = 0;
+    botUltraOrdPeak = 0;
+}
+
+function spawnScene1() {
+    for (var i = 0; i < SQUAD_N; i++) {
+        topUnits[i] = spawnUnit(SQUAD_UID[i], P1, LANE_DX[i], TOP_Y[i], 4);
+        botUnits[i] = spawnUnit(SQUAD_UID[i], P1, LANE_DX[i], BOT_Y[i], 4);
+    }
+    for (var j = 0; j < ENEMY_N; j++) {
+        var r = 4;
+        if (ENEMY_UID[j] == T.UID_PYLON) r = 32;
+        topEnemies[j] = spawnUnit(ENEMY_UID[j], P2, ENEMY_X[j], TOP_EY[j], r);
+        botEnemies[j] = spawnUnit(ENEMY_UID[j], P2, ENEMY_X[j], BOT_EY[j], r);
+    }
+    // Scale Pylon HP/shields via pure vanilla triggers so Zerglings shred cleanly within ~4s
+    setloc(LOC_AREA, 1200, 800, 1360, 1024);
+    ModifyUnitHitPoints(All, T.UID_PYLON, P2, LOC_AREA, 25);
+    ModifyUnitShields(All,   T.UID_PYLON, P2, LOC_AREA, 10);
+    ModifyUnitHitPoints(All, T.UID_PROBE, P2, LOC_AREA, 70);
+    ModifyUnitShields(All,   T.UID_PROBE, P2, LOC_AREA, 10);
+}
+
+function spawnScene2() {
+    for (var i = 0; i < SQUAD_N; i++) {
+        botUnits[i] = spawnUnit(SQUAD_UID[i], P1, S2_X[i], S2_Y[i], 4);
+    }
+    for (var j = 0; j < ENEMY_N; j++) {
+        var r = 4;
+        if (ENEMY_UID[j] == T.UID_PYLON) r = 32;
+        botEnemies[j] = spawnUnit(ENEMY_UID[j], P2, S2_EX[j], S2_EY[j], r);
+    }
+    setloc(LOC_AREA, 1200, 1344, 1360, 1536);
+    ModifyUnitHitPoints(All, T.UID_PYLON, P2, LOC_AREA, 25);
+    ModifyUnitShields(All,   T.UID_PYLON, P2, LOC_AREA, 10);
+    ModifyUnitHitPoints(All, T.UID_PROBE, P2, LOC_AREA, 70);
+    ModifyUnitShields(All,   T.UID_PROBE, P2, LOC_AREA, 10);
+}
+
+function beginScene(sc) {
+    roundNum += 1;
+    scene = sc;
+    clearCombatUnits();
+    resetMetrics();
+    phase = PHASE_STAGING;
+    setupStep = 1;
+    aimCamera();
+}
+
+function pollKeys() {
+    var jDown = bread(VK_ARRAY + KEY_J);
+    var kDown = bread(VK_ARRAY + KEY_K);
+    var lDown = bread(VK_ARRAY + KEY_L);
+    var res = 0;
+    if (jDown != 0 && keyJPrev == 0)      res = 1;
+    else if (kDown != 0 && keyKPrev == 0) res = 2;
+    else if (lDown != 0 && keyLPrev == 0) res = 3;
+    keyJPrev = jDown;
+    keyKPrev = kDown;
+    keyLPrev = lDown;
+    return res;
+}
+
+function sampleTelemetry() {
+    eudWriteCount   = T.getEudWriteCount();
+    desertTilesetOk = T.isDesertTileset();
+    upgradesOk      = T.hasChkUpgrades();
+
+    if (scene == 1) {
+        var tl2 = 0;
+        var tm2 = 0;
+        var ts2 = 0;
+        for (var i = 0; i < SQUAD_N; i++) {
+            var u = topUnits[i];
+            if (T.isAliveOfType(u, SQUAD_UID[i]) != 0) {
+                var x = T.getX(u);
+                if (x >= T.GATE2_PASS_X) {
+                    if (i < 3)      tl2 += 1;
+                    else if (i < 7) tm2 += 1;
+                    else            ts2 += 1;
+                }
+            }
+        }
+        if (tl2 > topLargePassG2) topLargePassG2 = tl2;
+        if (tm2 > topMedPassG2)   topMedPassG2   = tm2;
+        if (ts2 > topSmallPassG2) topSmallPassG2 = ts2;
+
+        var teAlive = 0;
+        for (var j = 0; j < ENEMY_N; j++) {
+            if (T.isAliveOfType(topEnemies[j], ENEMY_UID[j]) != 0) teAlive += 1;
+        }
+        topEnemyKills = ENEMY_N - teAlive;
+    }
+
+    // Sieve lane telemetry (bottom lane in Scene 1, main wide lane in Scene 2)
+    var bl1 = 0;
+    var bm1 = 0;
+    var bm2 = 0;
+    var bs1 = 0;
+    var bs2 = 0;
+    var mov = 0;
+    for (var k = 0; k < SQUAD_N; k++) {
+        var b = botUnits[k];
+        if (T.isAliveOfType(b, SQUAD_UID[k]) != 0) {
+            var bx = T.getX(b);
+            var ord = T.getMainOrder(b);
+            if (ord != 2 && ord != 3 && ord != 107) mov += 1;
+
+            if (k < 3) {
+                if (bx > botLargeMaxX) botLargeMaxX = bx;
+                if (bx >= T.GATE1_PASS_X) bl1 += 1;
+                if (k == 0) {
+                    if (bx > botUltraMaxX) botUltraMaxX = bx;
+                    if (ord != 2 && ord != 3 && botUltraOrdPeak == 0) botUltraOrdPeak = ord;
+                } else if (k == 1) {
+                    if (bx > botTankMaxX) botTankMaxX = bx;
+                } else if (k == 2) {
+                    if (bx > botDragoonMaxX) botDragoonMaxX = bx;
+                }
+            } else if (k < 7) {
+                if (bx > botMedMaxX) botMedMaxX = bx;
+                if (bx >= T.GATE1_PASS_X) bm1 += 1;
+                if (bx >= T.GATE2_PASS_X) bm2 += 1;
+            } else {
+                if (bx > botSmallMaxX) botSmallMaxX = bx;
+                if (bx >= T.GATE1_PASS_X) bs1 += 1;
+                if (bx >= T.GATE2_PASS_X) bs2 += 1;
+            }
+        }
+    }
+    if (bl1 > botLargePassG1) botLargePassG1 = bl1;
+    if (bm1 > botMedPassG1)   botMedPassG1   = bm1;
+    if (bm2 > botMedPassG2)   botMedPassG2   = bm2;
+    if (bs1 > botSmallPassG1) botSmallPassG1 = bs1;
+    if (bs2 > botSmallPassG2) botSmallPassG2 = bs2;
+    botMovingCount = mov;
+
+    var beAlive = 0;
+    for (var e = 0; e < ENEMY_N; e++) {
+        if (T.isAliveOfType(botEnemies[e], ENEMY_UID[e]) != 0) beAlive += 1;
+    }
+    botEnemyKills = ENEMY_N - beAlive;
+}
+
+function initStage() {
+    SetResources(P1, SetTo, 0, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+    setupAlliancesAndVision();
+
+    p1Anchor = spawnUnit(T.UID_DEPOT, P1, 160, 160, 8);
+    boxLoc(LOC_WORK, 160, 160, 48);
+    SetInvincibility(Enable, T.UID_DEPOT, P1, LOC_WORK);
+
+    p2Anchor = spawnUnit(T.UID_PYLON, P2, 160, 1856, 8);
+    boxLoc(LOC_WORK, 160, 1856, 48);
+    SetInvincibility(Enable, T.UID_PYLON, P2, LOC_WORK);
+
+    beginScene(1);
+    sampleTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+
+    var key = pollKeys();
+    if (key == 1) {
+        beginScene(1);
+        sampleTelemetry();
+        return;
+    } else if (key == 2) {
+        beginScene(2);
+        sampleTelemetry();
+        return;
+    } else if (key == 3) {
+        beginScene(scene);
+        sampleTelemetry();
+        return;
+    }
+
+    if (setupStep > 0) {
+        if (setupStep == 1) {
+            setupAlliancesAndVision();
+            setupStep = 2;
+        } else if (setupStep == 2) {
+            if (scene == 1) spawnScene1();
+            else            spawnScene2();
+            setupStep = 3;
+        } else if (setupStep == 3) {
+            setupStep = 0;
+            ready = 1;
+        }
+        sampleTelemetry();
+        return;
+    }
+
+    phaseAge += 1;
+    sampleTelemetry();
+
+    if (phase == PHASE_STAGING) {
+        if (botMovingCount >= 4 || botSmallPassG1 >= 1) {
+            phase = PHASE_CHARGING;
+            phaseAge = 0;
+        }
+    } else if (phase == PHASE_CHARGING) {
+        if (botSmallPassG2 >= 1 || phaseAge >= 90) {
+            phase = PHASE_FILTERED;
+            phaseAge = 0;
+        }
+    } else if (phase == PHASE_FILTERED) {
+        if (botEnemyKills >= ENEMY_N || phaseAge >= 180) {
+            phase = PHASE_FINALE;
+            phaseAge = 0;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,            200);
+    SetDeaths(P8, SetTo, phase,           201);
+    SetDeaths(P8, SetTo, ready,           202);
+    SetDeaths(P8, SetTo, roundNum,        203);
+    SetDeaths(P8, SetTo, eudWriteCount,   204);
+    SetDeaths(P8, SetTo, desertTilesetOk, 205);
+    SetDeaths(P8, SetTo, upgradesOk,      206);
+    SetDeaths(P8, SetTo, scene,           207);
+    SetDeaths(P8, SetTo, botMovingCount,  208);
+    SetDeaths(P8, SetTo, topLargePassG2,  210);
+    SetDeaths(P8, SetTo, topMedPassG2,    211);
+    SetDeaths(P8, SetTo, topSmallPassG2,  212);
+    SetDeaths(P8, SetTo, topEnemyKills,   213);
+    SetDeaths(P8, SetTo, botLargeMaxX,    214);
+    SetDeaths(P8, SetTo, botLargePassG1,  215);
+    SetDeaths(P8, SetTo, botMedPassG1,    216);
+    SetDeaths(P8, SetTo, botMedMaxX,      217);
+    SetDeaths(P8, SetTo, botMedPassG2,    218);
+    SetDeaths(P8, SetTo, botSmallPassG1,  219);
+    SetDeaths(P8, SetTo, botSmallPassG2,  220);
+    SetDeaths(P8, SetTo, botSmallMaxX,    221);
+    SetDeaths(P8, SetTo, botEnemyKills,   222);
+    SetDeaths(P8, SetTo, botUltraMaxX,    223);
+    SetDeaths(P8, SetTo, botTankMaxX,     224);
+    SetDeaths(P8, SetTo, botDragoonMaxX,  225);
+    SetDeaths(P8, SetTo, botUltraOrdPeak, 226);
+    SetDeaths(P8, SetTo, errors,          227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == 1) {
+        if (phase == PHASE_STAGING) {
+            hud.printfAt(9, "\x032-Stage Unit-Size Sieve: \x07Top Open Sand\x04 vs \x07Bottom 24px -> 16px Invisible Filter");
+        } else if (phase == PHASE_CHARGING) {
+            hud.printfAt(9, "\x03Stage 1 (24px Sieve): \x07Large Blocked ({}/3)\x04 | Medium Pass: \x07{}/4\x04 | Zerglings: \x07{}/5", 3 - botLargePassG1, botMedPassG1, botSmallPassG1);
+        } else if (phase == PHASE_FILTERED) {
+            hud.printfAt(9, "\x03Stage 2 (16px Sieve): \x07Med Blocked ({}/4)\x04 | \x07ONLY Zerglings Pass: {}/5\x04 | Kills: \x07{}/5", 4 - botMedPassG2, botSmallPassG2, botEnemyKills);
+        } else {
+            hud.printfAt(9, "\x03Sieve Result: \x07Top {}/12 Passed\x04 | \x07Bot G1:{}/3  G2:{}/4  Zerglings:{}/5 -> Wipe!", topLargePassG2 + topMedPassG2 + topSmallPassG2, botLargePassG1, botMedPassG2, botSmallPassG2);
+        }
+        hud.printAt(10, "\x07[J] 2-Lane Size Sieve   \x04[K] Wide 4-Tile Sieve   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Wide 4-Tile Sieve: \x07Large {}/3\x04 | \x07Med G1:{}/4 G2:{}/4\x04 | \x07Zerglings {}/5\x04 | Kills: \x07{}/5", botLargePassG1, botMedPassG1, botMedPassG2, botSmallPassG2, botEnemyKills);
+        hud.printAt(10, "\x04[J] 2-Lane Size Sieve   \x07[K] Wide 4-Tile Sieve   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

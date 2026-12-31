@@ -1,0 +1,419 @@
+// 무대: 왼쪽은 매 프레임 MoveUnit 으로 모으는 대조군, 오른쪽은 산 채로 붙어 구르는 공.
+// 두 쪽 모두 같은 병력, 같은 길, 같은 목표 자리를 쓴다. 다른 것은 옮기는 방법뿐이다.
+import tech as T;
+
+const LOC_A = $L("Location 1");
+const LOC_B = $L("Location 2");
+const NEXT_UNIT = 0x628438;
+const MAX_HP    = 0x662350;           // units.dat 최대 체력 (1/256)
+const N = 40;
+const PANE = 336;                     // 왼쪽 무대 = 오른쪽 무대 - PANE
+const R_START = 28;
+const R_FULL  = 56;
+const UID_ARCHON = 68;
+
+const T_GO    = 34;                   // 공이 구르기 시작
+const T_PAN   = 124;                  // 카메라가 기지로 간다
+const T_BURST = 284;
+const CAM_X0  = 752;
+const CAM_X1  = 1328;
+const CAM_Y   = 832;
+
+// 공이 지나는 점과 속도 (1/256 px)
+const WAY_N = 12;
+const WAY_X = [808, 850, 910, 966, 1008, 1012, 1130, 1230, 1330, 1450, 1400, 1330];
+const WAY_Y = [840, 714, 822, 716,  818,  768,  768,  752,  784,  752,  780,  764];
+const WAY_V = [1920, 1920, 1920, 1920, 1920, 1280, 1408, 1280, 1152, 1280, 1152, 896];
+
+// 기지: 서플라이, 배럭, 팩토리, 터렛
+const B_N = 9;
+const B_UID = [109, 124, 111, 109, 113, 124, 109, 111, 124];
+const B_X   = [1184, 1200, 1296, 1296, 1424, 1408, 1504, 1552, 1600];
+const B_Y   = [ 688,  864,  704,  864,  704,  864,  864,  720,  864];
+const B_HP  = [  60,   60,   90,   70,  100,   70,   80,  100,   70];
+const D_N = 8;                        // 기지를 지키는 마린
+const D_X = [1160, 1168, 1248, 1344, 1360, 1456, 1472, 1560];
+const D_Y = [ 770,  800,  790,  780,  800,  776,  800,  800];
+
+const FOE_N = 14;                     // 공이 터질 때 몰려오는 저글링
+const hud = StringBuffer(512);
+const rec   = EUDArray(80);           // 0..39 오른쪽, 40..79 왼쪽
+const recId = EUDArray(80);
+const got   = EUDArray(80);           // 0 적, 1 막 넘어옴, 2 붙음
+const seat  = EUDArray(80);
+const bU = EUDArray(B_N);
+const bGone = EUDArray(B_N);
+const hpOf = EUDArray(80);
+const foeU = EUDArray(FOE_N);
+const cdOld = EUDArray(N);
+const freeX = EUDArray(N);
+const freeY = EUDArray(N);
+const acted = EUDArray(N);            // 풀려난 뒤 걸었거나 쐈다
+
+var tick, errors, arcR, arcL, posX, posY, velX, velY, way, radius, camX;
+var stuck, stuckL, maxErr, breaks, shots, razed, landed, walked, freeShots, foeDead, freeAt;
+var freeBusy;
+var leftOnSpot, leftSeen, rightOnSpot, fullAt, ridersAlive, razedByBall, seenFront, seenBack, burstDone;
+
+function boxLoc(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+
+function aimCamera() {
+    boxLoc(LOC_A, camX, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_A);
+    setcurpl(cp);
+}
+
+function gap(a, b) {
+    var d = a - b;
+    if (d >= 0x80000000) d = 0 - d;
+    return d;
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_A, x, y, 4);
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_A, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function holdU(u) {
+    if (u != 0) T.hold(EPD(u));
+}
+
+function makeAllies(p, q) {
+    const cp = getcurpl();
+    setcurpl(p);
+    SetAllianceStatus(q, Ally);
+    setcurpl(cp);
+}
+
+function kindOf(i) {
+    const k = i % 8;
+    if (k == 2 || k == 5 || k == 7) return 38;    // 히드라 15
+    if (k == 3) return 65;                        // 질럿 5
+    if (k == 6) return 32;                        // 파이어뱃 5
+    return 0;                                     // 마린 15
+}
+
+function initStage() {
+    T.setup();
+    // 중립 진영끼리는 싸우지 않게, 공은 아직 안 붙은 병력을 쏘지 않게 한다
+    makeAllies(P2, P3); makeAllies(P2, P4);
+    makeAllies(P3, P2); makeAllies(P3, P4);
+    makeAllies(P4, P2); makeAllies(P4, P3);
+    makeAllies(P1, P2); makeAllies(P1, P4);
+
+    for (var v = 0; v < 4; v++) {
+        boxLoc(LOC_A, 512 + 320 * v, 600, 8);
+        CreateUnit(1, 101, LOC_A, P1);
+    }
+    arcR = spawnU(UID_ARCHON, P1, WAY_X[0], WAY_Y[0]);
+    arcL = spawnU(UID_ARCHON, P1, WAY_X[0] - PANE, WAY_Y[0]);
+    posX = WAY_X[0] * 256;
+    posY = WAY_Y[0] * 256;
+    way = 1;
+    radius = R_START;
+    camX = CAM_X0;
+    aimCamera();
+
+    // 8 x 5 로 흩어 놓는다
+    for (var i = 0; i < N; i++) {
+        const col = i % 8;
+        const row = i / 8;
+        var x = 846 + col * 27 + (row & 1) * 8;
+        var y = 690 + row * 39 + (col & 1) * 12;
+        const id = kindOf(i + row * 3);
+        var owner = P2;
+        if (id == 38 || id == 65) owner = P4;
+        recId[i] = id;
+        recId[i + N] = id;
+        rec[i] = spawnU(id, owner, x, y);
+        rec[i + N] = spawnU(id, owner, x - PANE, y);
+        holdU(rec[i]);
+        holdU(rec[i + N]);
+    }
+    for (var b = 0; b < B_N; b++) {
+        const keep = dwread(MAX_HP + B_UID[b] * 4);
+        dwwrite(MAX_HP + B_UID[b] * 4, B_HP[b] * 256);
+        bU[b] = spawnU(B_UID[b], P3, B_X[b], B_Y[b]);
+        dwwrite(MAX_HP + B_UID[b] * 4, keep);
+    }
+    for (var d = 0; d < D_N; d++) holdU(spawnU(0, P3, D_X[d], D_Y[d]));
+}
+
+// 닿은 적을 넘겨받고, 다음 틱에 붙인다. 두 쪽이 같은 규칙을 쓴다
+function gather(base, cx, cy) {
+    const reach = radius + 30;
+    var given = 0;
+    for (var i = base; i < base + N; i++) {
+        if (got[i] == 2) continue;
+        const u = rec[i];
+        if (u == 0) continue;
+        const x = wread(u + 0x28);
+        const y = wread(u + 0x2A);
+        if (bread(u + 0x4C) == 0) {
+            got[i] = 2;
+            if (base == 0) {
+                const no = T.attach(u);
+                if (no == 0) errors += 1;
+                else         hpOf[no - 1] = dwread(MAX_HP + recId[i] * 4);
+                stuck += 1;
+            } else {
+                seat[i] = stuckL;
+                hpOf[i] = dwread(MAX_HP + recId[i] * 4);
+                stuckL += 1;
+                holdU(u);
+            }
+            continue;
+        }
+        if (given >= 3) continue;
+        var dx = gap(x, cx);
+        var dy = gap(y, cy);
+        if (dx > reach || dy > reach) continue;
+        if (dx * dx + dy * dy > reach * reach) continue;
+        boxLoc(LOC_A, x, y, 1);
+        if (recId[i] == 38 || recId[i] == 65) GiveUnits(1, recId[i], P4, LOC_A, P1);
+        else                                  GiveUnits(1, recId[i], P2, LOC_A, P1);
+        given += 1;
+    }
+}
+
+function pushArchon(u, x, y) {
+    if (u == 0) return;
+    const e = EPD(u);
+    const far = 16 | (16 << 16);
+    dwwrite_epd(e + 0x10 / 4, far);
+    dwwrite_epd(e + 0x18 / 4, far);
+    maskwrite_epd(e + 0x20 / 4, 0x00010006, 0xFFFF00F7);
+    maskwrite_epd(e + 0x24 / 4, 3 << 24, 0xFF000000);
+    dwwrite_epd(e + 0x34 / 4, 0x2000);
+    dwwrite_epd(e + 0x38 / 4, T.GLIDE_SPEED);
+    dwwrite_epd(e + 0x3C / 4, T.GLIDE_SPEED);
+    dwwrite_epd(e + 0x40 / 4, x - dwread_epd(e + 0x2C / 4));
+    dwwrite_epd(e + 0x44 / 4, y - dwread_epd(e + 0x30 / 4));
+    dwwrite_epd(e + 0x48 / 4, 0);
+    maskwrite_epd(e + 0x94 / 4, 9 << 24, 0xFF000000);
+    maskwrite_epd(e + 0xDC / 4, 0, T.FLAG_COLLIDE);
+    maskwrite_epd(e + 0x60 / 4, 300 * 256, 0xFFFFFFFF);     // 실드
+}
+
+function sar3(v) { return ((v + 0x80000000) >> 3) - 0x10000000; }
+
+function steer() {
+    var wantX = 0;
+    var wantY = 0;
+    if (tick >= T_GO && T.burstAt == 0) {
+        const dx = WAY_X[way] - (posX >> 8);
+        const dy = WAY_Y[way] - (posY >> 8);
+        if (gap(dx, 0) < 22 && gap(dy, 0) < 22 && way < WAY_N - 1) way += 1;
+        const len, deg = WAY_V[way], atan2(dy, dx);
+        wantX, wantY = lengthdir(len, deg);
+        if (gap(dx, 0) < 8 && gap(dy, 0) < 8) { wantX = 0; wantY = 0; }
+    }
+    velX += sar3(wantX - velX);
+    velY += sar3(wantY - velY);
+    posX += velX;
+    posY += velY;
+}
+
+// 왼쪽 무대의 중심. 칸막이를 넘지 않는다
+function leftX() {
+    var x = (posX >> 8) - PANE;
+    if (x > 676) x = 676;
+    return x;
+}
+
+// 왼쪽: 같은 자리로 매 프레임 MoveUnit
+function stepLeft() {
+    if (leftSeen > 10 && tick > T_PAN + 40) return;       // 화면 밖으로 나간 뒤
+    var ok = 0;
+    const cx = leftX();
+    const cy = posY >> 8;
+    for (var i = N; i < N + N; i++) {
+        if (got[i] != 2) continue;
+        const e = EPD(rec[i]);
+        const s = seat[i];
+        const x, y = posread_epd(e + 0x28 / 4);
+        dwwrite_epd(e + 0x08 / 4, hpOf[i]);
+        if (s >= T.count) continue;
+        const gx = cx + (T.rOffX[s] + 0x80000000 >> 8) - 0x800000;
+        const gy = cy + (T.rOffY[s] + 0x80000000 >> 8) - 0x800000;
+        if (gap(x, gx) <= 8 && gap(y, gy) <= 8) ok += 1;
+        boxLoc(LOC_A, x, y, 1);
+        boxLoc(LOC_B, gx, gy, 1);
+        MoveUnit(1, recId[i], P1, LOC_A, LOC_B);
+    }
+    if (stuckL == N && leftSeen < 11) { leftSeen += 1; leftOnSpot = ok; }
+}
+
+function measureRight() {
+    var near = 0;
+    var alive = 0;
+    var front = 0;
+    var back = 0;
+    const rolling = T.burstAt == 0 ? 1 : 0;
+    for (var i = 0; i < T.count; i++) {
+        const e = T.rE[i];
+        const state = T.rState[i];
+        if (maskread_epd(e + 0x4C / 4, 0xFF00) != 0) alive += 1;
+        const cd = maskread_epd(e + 0x54 / 4, 0xFF00);
+        if (cd > cdOld[i]) {
+            if (state == T.ST_RIDE)      shots += 1;
+            else if (state == T.ST_FREE) { freeShots += 1; acted[i] = 1; }
+        }
+        cdOld[i] = cd;
+        if (state != T.ST_RIDE || rolling == 0) continue;
+        dwwrite_epd(e + 0x08 / 4, hpOf[i]);
+        if (T.rLayer[i] == 1) front += 1;
+        if (T.rLayer[i] == 2) back += 1;
+        if (T.rAge[i] < 12) continue;
+        var d = gap(dwread_epd(e + 0x2C / 4), T.rGoX[i]);
+        const dy = gap(dwread_epd(e + 0x30 / 4), T.rGoY[i]);
+        if (dy > d) d = dy;
+        if (d > maxErr) maxErr = d;
+        if (d <= 512) near += 1;
+        if (dwread_epd(e + 0x38 / 4) == 0) breaks += 1;
+    }
+    if (rolling != 0) {
+        ridersAlive = alive;
+        if (T.count == N) {
+            if (fullAt == 0) fullAt = tick;
+            if (tick == fullAt + 14) { rightOnSpot = near; seenFront = front; seenBack = back; }
+        }
+    }
+}
+
+function stepBase() {
+    for (var b = 0; b < B_N; b++) {
+        if (bGone[b] != 0) continue;
+        if (T.isAlive(bU[b]) == 0) { bGone[b] = 1; razed += 1; }
+        else if (wread(bU[b] + 0x64) != B_UID[b]) { bGone[b] = 1; razed += 1; }
+    }
+    if (tick == T_BURST - 1) razedByBall = razed;
+}
+
+// 공이 터질 때 양쪽 끝에서 저글링이 몰려온다
+function callFoes() {
+    for (var i = 0; i < FOE_N; i++) {
+        var x = 1036;
+        if ((i & 1) != 0) x = 1640;
+        foeU[i] = spawnU(37, P3, x, 680 + (i >> 1) * 28);
+    }
+    setloc(LOC_A, 900, 640, 1760, 896);
+    boxLoc(LOC_B, 1330, 768, 16);
+    Order(37, P3, LOC_A, Attack, LOC_B);
+}
+
+function stepAfter() {
+    if (tick < T_BURST) return;
+    if (tick == T_BURST) {
+        T.burst(posX, posY);
+        burstDone = 1;
+        callFoes();
+        boxLoc(LOC_A, posX >> 8, posY >> 8, 4);
+        CreateUnit(1, 33, LOC_A, P1);
+    }
+    var dead = 0;
+    for (var f = 0; f < FOE_N; f++) if (T.isAlive(foeU[f]) == 0) dead += 1;
+    foeDead = dead;
+    if (freeAt == 0) {
+        var n = 0;
+        for (var i = 0; i < T.count; i++) if (T.rState[i] == T.ST_FREE) n += 1;
+        landed = n;
+        if (n != T.count) return;
+        freeAt = tick;
+        for (var k = 0; k < T.count; k++) {
+            freeX[k] = wread(T.rU[k] + 0x28);
+            freeY[k] = wread(T.rU[k] + 0x2A);
+        }
+        // 서쪽과 동쪽 반이 서로 다른 적에게 간다
+        for (var z = 0; z < T.KIND_N; z++) {
+            setloc(LOC_A, 800, 640, 1329, 896);
+            boxLoc(LOC_B, 1060, 768, 16);
+            Order(T.KIND_UID[z], P1, LOC_A, Attack, LOC_B);
+            setloc(LOC_A, 1330, 640, 1760, 896);
+            boxLoc(LOC_B, 1610, 768, 16);
+            Order(T.KIND_UID[z], P1, LOC_A, Attack, LOC_B);
+        }
+        return;
+    }
+    var w = 0;
+    var busy = 0;
+    for (var j = 0; j < T.count; j++) {
+        if (T.isAlive(T.rU[j]) == 0) continue;
+        if (gap(wread(T.rU[j] + 0x28), freeX[j]) + gap(wread(T.rU[j] + 0x2A), freeY[j]) >= 12
+            && (dwread(T.rU[j] + 0xDC) & T.FLAG_COLLIDE) != 0) { w += 1; acted[j] = 1; }
+        if (acted[j] != 0) busy += 1;
+    }
+    freeBusy = busy;
+    if (w > walked) walked = w;
+}
+
+function stepStage() {
+    tick += 1;
+    if (tick == 1) { holdU(arcR); holdU(arcL); }
+    if (tick < 5) aimCamera();
+    if (tick >= T_PAN && camX < CAM_X1) { camX += 8; aimCamera(); }
+    measureRight();
+    steer();
+    if (tick >= T_GO && burstDone == 0) {
+        gather(0, posX >> 8, posY >> 8);
+        if (stuckL < N) gather(N, leftX(), posY >> 8);
+        if (radius < R_FULL && radius < R_START + T.count) radius += 1;
+    }
+    stepAfter();
+    pushArchon(arcR, posX, posY);
+    pushArchon(arcL, leftX() * 256, posY);
+    T.stepBall(posX, posY, velX, velY, radius);
+    stepLeft();
+    stepBase();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,        200);
+    SetDeaths(P8, SetTo, errors,      201);
+    SetDeaths(P8, SetTo, stuck,       202);
+    SetDeaths(P8, SetTo, stuckL,      203);
+    SetDeaths(P8, SetTo, maxErr,      204);
+    SetDeaths(P8, SetTo, breaks,      205);
+    SetDeaths(P8, SetTo, T.flips,     206);
+    SetDeaths(P8, SetTo, shots,       207);
+    SetDeaths(P8, SetTo, razed,       208);
+    SetDeaths(P8, SetTo, rightOnSpot, 209);
+    SetDeaths(P8, SetTo, leftOnSpot,  210);
+    SetDeaths(P8, SetTo, ridersAlive, 211);
+    SetDeaths(P8, SetTo, seenFront,   212);
+    SetDeaths(P8, SetTo, seenBack,    213);
+    SetDeaths(P8, SetTo, landed,      214);
+    SetDeaths(P8, SetTo, walked,      215);
+    SetDeaths(P8, SetTo, freeShots,   216);
+    SetDeaths(P8, SetTo, foeDead,     217);
+    SetDeaths(P8, SetTo, fullAt,      218);
+    SetDeaths(P8, SetTo, freeAt,      219);
+    SetDeaths(P8, SetTo, leftSeen,    220);
+    SetDeaths(P8, SetTo, way,         221);
+    SetDeaths(P8, SetTo, razedByBall, 222);
+    SetDeaths(P8, SetTo, freeBusy,    223);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (tick < T_PAN + 20) {
+        hud.printfAt(9, "\x03Left: MoveUnit every frame \x04| \x07Right: living ball, {}/40 on board", stuck);
+        hud.printAt(10, "\x04Same soldiers, same path, same seats on both sides");
+    } else if (burstDone == 0) {
+        hud.printfAt(9, "\x0740 living soldiers roll and shoot \x04| Buildings destroyed: {}/9", razed);
+        hud.printfAt(10, "\x04Shots fired while rolling: {}", shots);
+    } else {
+        hud.printfAt(9, "\x07Released: everyone walks and fights again \x04| Buildings: {}/9", razed);
+        hud.printfAt(10, "\x04Shots fired while rolling: {}", shots);
+    }
+    setcurpl(cp);
+}

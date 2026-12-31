@@ -1,0 +1,876 @@
+// Three-Scene Twilight Showcase (R2 Clean Minimalist Framing):
+//   [H] Scene 1 (0..5.6s)  : Center-stage 2 Valkyries + 2 Missile Turrets (sx=288..300) with wide
+//                            open dark backdrop behind them (sx=0..280). 1.5s stock forward fire ->
+//                            pure 1B LaunchSpin=120 giant white-smoke butterfly wings vs 2 BC + 2 Carriers!
+//   [J] Scene 2 (5.6..11.4s): Elite 6-unit tri-race boomerang showcase (2 Yamato BCs + 2 Scouts +
+//                            2 Dragoons) at bottom-center vs 2 Carriers + 2 Siege Tanks + 2 Ultralisks!
+//   [K] Scene 3 (11.4..17.0s): Pure 1B LaunchSpin=64 on 4 burrowed Lurkers aiming straight North at
+//                            a lone Red Nexus (0 damage!) while carving East/West 90-deg Marine/Zealot rows!
+//   [L] Reset              : Restores all weapons.dat and flingy.dat bytes cleanly to stock.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_AREA = $L("Location 2");
+
+const NEXT_UNIT        = 0x628438;
+const UNIT_POOL_BASE   = 0x59CCA8;
+const UNIT_POOL_STRIDE = 336;
+const UNIT_START_DIR   = 0x6605F0;
+const BULLET_CNT       = 0x64DEBC;
+const VK_ARRAY         = 0x596A18;
+const NET_BUF_MAX      = 0x57F0D8;
+const NET_BUF_USED     = 0x654AA0;
+
+const KEY_H = 0x48;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// Camera centered at (1024, 984) -> screen_x = wx - 704, screen_y = wy - 792
+// 2x2 buildings snap to wy % 32 == 0 -> valid sy = 40, 104, 168, 232
+// 4x3 Nexus snaps to wy % 32 == 16 -> valid sy = 56
+const CAM_X = 1024;
+const CAM_Y = 984;
+const OX    = 704;
+const OY    = 792;
+
+// Unit IDs
+const UID_MARINE      = 0;
+const UID_TANK        = 5;
+const UID_BC          = 12;
+const UID_ULTRALISK   = 39;
+const UID_VALKYRIE    = 58;
+const UID_ZEALOT      = 65;
+const UID_DRAGOON     = 66;
+const UID_SCOUT       = 70;
+const UID_CARRIER     = 72;
+const UID_REVEALER    = 101;
+const UID_LURKER      = 103;
+const UID_DEPOT       = 109;
+const UID_TURRET      = 124;
+const UID_NEXUS       = 154;
+
+const ORD_ATTACK      = 10;
+const ORD_NOTHING     = 23;
+const ORD_YAMATO      = 113;
+
+const DIR32_NORTH     = 0;
+const DIR32_EAST      = 8;
+const DIR32_SOUTH     = 16;
+const DIR32_WEST      = 24;
+
+const UP_INV    = UnitProperty(invincible=True, hitpoint=100, shield=100);
+const UP_ENERGY = UnitProperty(hitpoint=100, shield=100, energy=100);
+const UP_BURROW = UnitProperty(burrowed=True, hitpoint=100, shield=100);
+
+// Scene 1: 2 Turrets + 2 Valkyries dead-center (sx=288..300) leaving wide open backdrop (sx=0..280) behind!
+// Targets: 2 Battlecruisers + 2 Carriers at sx=536..544 (d=240..256px exact non-orbiting sweet spot!)
+const S1_TUR_SX = [288, 288];
+const S1_TUR_SY = [104, 168];
+const S1_VLK_SX = [304, 304];
+const S1_VLK_SY = [120, 152];
+
+const S1_E_SX   = [540, 544, 544, 540];
+const S1_E_SY   = [ 86, 120, 152, 186];
+const S1_E_UID  = [ 72,  12,  12,  72];
+const S1_W1_HP  = [ 16,  17,  17,  16];
+const S1_W2_HP  = [ 18,  22,  22,  18];
+
+// Scene 2: Elite 6-unit South -> North formation (ZERO clutter, wide-open loop backdrop!)
+// Shooters: 2 BCs (292/348, 162) + 2 Scouts (246/394, 182) + 2 Dragoons (136/504, 198)
+// Targets : 2 Carriers (292/348, 54) + 2 Siege Tanks (112/528, 60) + 2 Ultralisks (156/484, 60)
+const S2_YAM_SX  = [292, 348];
+const S2_YAM_SY  = [ 54,  54];
+const S2_GND_SX  = [112, 156, 484, 528];
+const S2_GND_SY  = [ 60,  60,  60,  60];
+const S2_GND_UID = [  5,  39,  39,   5];
+
+// Scene 3: Lone Red Nexus due North (320, 56) + 4 Center Burrowed Lurkers (320, 144..216)
+// + 2 clean perpendicular horizontal Marine/Zealot corridors (West & East 90 deg!)
+const S3_LURK_SX = [320, 320, 320, 320];
+const S3_LURK_SY = [144, 168, 192, 216];
+const S3_LURK_CD = [  4,  13,  22,  31];
+
+const S3_WEST_SX = [144, 198, 252, 144, 198, 252, 144, 198, 252, 144, 198, 252];
+const S3_WEST_SY = [144, 144, 144, 168, 168, 168, 192, 192, 192, 216, 216, 216];
+const S3_EAST_SX = [388, 442, 496, 388, 442, 496, 388, 442, 496, 388, 442, 496];
+const S3_EAST_SY = [144, 144, 144, 168, 168, 168, 192, 192, 192, 216, 216, 216];
+const S3_VIC_UID = [  0,  65,   0,  65,   0,  65,   0,  65,   0,  65,   0,  65];
+
+const PKT_CMD = Db(64);
+const hud     = StringBuffer(1024);
+
+var anchorP1 = 0;
+
+// Actor handles
+const s1Turrets  = EUDArray(2);
+const s1Valks    = EUDArray(2);
+const s1TurPrev  = EUDArray(2);
+const s1VlkPrev  = EUDArray(2);
+const s1Enemies  = EUDArray(12);
+var   s1EnemyCnt = 0;
+
+const s2Bcs      = EUDArray(2);
+const s2Scouts   = EUDArray(2);
+const s2Dragoons = EUDArray(2);
+const s2BcPrevEn = EUDArray(2);
+const s2SctPrev  = EUDArray(2);
+const s2DrgPrev  = EUDArray(2);
+const s2YamTgts  = EUDArray(4);
+var   s2YamCnt   = 0;
+const s2GndTgts  = EUDArray(12);
+var   s2GndCnt   = 0;
+
+const s3Lurkers  = EUDArray(4);
+const s3LrkPrev  = EUDArray(4);
+var   s3Nexus    = 0;
+var   s3NexusInitVital = 0;
+const s3WestVics = EUDArray(12);
+const s3EastVics = EUDArray(12);
+
+// State & telemetry
+var bootTick         = 0;
+var bootReady        = 0;
+var scene            = 0;
+var sceneTick        = 0;
+var s1Phase          = 0;
+var resetCount       = 0;
+var errors           = 0;
+
+var s1StockKills     = 0;
+var s1BoomerangKills = 0;
+var s1PeakBullets    = 0;
+var s1TurretShots    = 0;
+var s1ValkShots      = 0;
+
+var s2ScoutShots     = 0;
+var s2GroundKills    = 0;
+var s2YamatoCasts    = 0;
+var s2YamatoKills    = 0;
+var s2PeakBullets    = 0;
+
+var s3WestKills      = 0;
+var s3EastKills      = 0;
+var s3NorthDmg       = 0;
+var s3LurkerShots    = 0;
+
+var prevH = 0;
+var prevJ = 0;
+var prevK = 0;
+var prevL = 0;
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getVital(u) {
+    if (!alive(u)) return 0;
+    var hp = (dwread(u + 0x08) + 255) / 256;
+    var sh = (dwread(u + 0x60) + 255) / 256;
+    return hp + sh;
+}
+
+function encodeUnitTag(u) {
+    if (!alive(u)) return 0;
+    var idx = (u - UNIT_POOL_BASE) / UNIT_POOL_STRIDE + 1;
+    var gen = bread(u + 0xA5) & 0x1F;
+    return (idx + gen * 2048) & 0xFFFF;
+}
+
+function queueForP1(buf, size) {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (getcurpl() == 0) {
+        if (dwread(NET_BUF_MAX) > dwread(NET_BUF_USED) + size + 4) {
+            QueueGameCommand(buf, size);
+        } else {
+            errors += 1;
+        }
+    }
+    setcurpl(cp);
+}
+
+function sendUnitOrder(u, tgt, orderId) {
+    var uTag = encodeUnitTag(u);
+    var tTag = encodeUnitTag(tgt);
+    if (uTag == 0 || tTag == 0) return 0;
+    var tx   = wread(tgt + 0x28);
+    var ty   = wread(tgt + 0x2A);
+    var tUid = wread(tgt + 0x64);
+
+    bwrite(PKT_CMD + 0, 0x09);
+    bwrite(PKT_CMD + 1, 1);
+    bwrite(PKT_CMD + 2, uTag & 0xFF);
+    bwrite(PKT_CMD + 3, (uTag / 256) & 0xFF);
+
+    bwrite(PKT_CMD + 4, 0x15);
+    bwrite(PKT_CMD + 5, tx & 0xFF);
+    bwrite(PKT_CMD + 6, (tx / 256) & 0xFF);
+    bwrite(PKT_CMD + 7, ty & 0xFF);
+    bwrite(PKT_CMD + 8, (ty / 256) & 0xFF);
+    bwrite(PKT_CMD + 9, tTag & 0xFF);
+    bwrite(PKT_CMD + 10, (tTag / 256) & 0xFF);
+    bwrite(PKT_CMD + 11, tUid & 0xFF);
+    bwrite(PKT_CMD + 12, (tUid / 256) & 0xFF);
+    bwrite(PKT_CMD + 13, orderId);
+    bwrite(PKT_CMD + 14, 0);
+
+    queueForP1(PKT_CMD, 15);
+    return 1;
+}
+
+function sendLurkerGroupAttack(tgt) {
+    var tTag = encodeUnitTag(tgt);
+    if (tTag == 0) return 0;
+    var tx   = wread(tgt + 0x28);
+    var ty   = wread(tgt + 0x2A);
+    var tUid = wread(tgt + 0x64);
+
+    var cnt = 0;
+    bwrite(PKT_CMD + 0, 0x09);
+    for (var i = 0; i < 4; i++) {
+        var u = s3Lurkers[i];
+        var tag = encodeUnitTag(u);
+        if (tag != 0) {
+            bwrite(PKT_CMD + 2 + cnt * 2, tag & 0xFF);
+            bwrite(PKT_CMD + 3 + cnt * 2, (tag / 256) & 0xFF);
+            cnt += 1;
+        }
+    }
+    if (cnt == 0) return 0;
+    bwrite(PKT_CMD + 1, cnt);
+
+    var off = 2 + cnt * 2;
+    bwrite(PKT_CMD + off + 0, 0x14);
+    bwrite(PKT_CMD + off + 1, tx & 0xFF);
+    bwrite(PKT_CMD + off + 2, (tx / 256) & 0xFF);
+    bwrite(PKT_CMD + off + 3, ty & 0xFF);
+    bwrite(PKT_CMD + off + 4, (ty / 256) & 0xFF);
+    bwrite(PKT_CMD + off + 5, tTag & 0xFF);
+    bwrite(PKT_CMD + off + 6, (tTag / 256) & 0xFF);
+    bwrite(PKT_CMD + off + 7, tUid & 0xFF);
+    bwrite(PKT_CMD + off + 8, (tUid / 256) & 0xFF);
+    bwrite(PKT_CMD + off + 9, 0);
+
+    queueForP1(PKT_CMD, off + 10);
+    return cnt;
+}
+
+function sendClearSelection() {
+    var tag = encodeUnitTag(anchorP1);
+    if (tag == 0) return;
+    bwrite(PKT_CMD + 0, 0x09);
+    bwrite(PKT_CMD + 1, 1);
+    bwrite(PKT_CMD + 2, tag & 0xFF);
+    bwrite(PKT_CMD + 3, (tag / 256) & 0xFF);
+    queueForP1(PKT_CMD, 4);
+}
+
+function aimCamera() {
+    setloc(LOC_WORK, CAM_X - 16, CAM_Y - 16, CAM_X + 16, CAM_Y + 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, wx, wy) {
+    setloc(LOC_WORK, wx - 8, wy - 8, wx + 8, wy + 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnFacing(uid, owner, wx, wy, dir32) {
+    var origDir = bread(UNIT_START_DIR + uid);
+    bwrite(UNIT_START_DIR + uid, dir32);
+    var u = spawnRaw(uid, owner, wx, wy);
+    bwrite(UNIT_START_DIR + uid, origDir);
+    if (u != 0) {
+        var dir256 = dir32 * 8;
+        bwrite(u + 0x21, dir256);
+        bwrite(u + 0x23, dir256);
+        bwrite(u + 0x4A, dir256);
+        bwrite(u + 0x4B, dir256);
+    }
+    return u;
+}
+
+function spawnEnergyFacing(uid, owner, wx, wy, dir32) {
+    var origDir = bread(UNIT_START_DIR + uid);
+    bwrite(UNIT_START_DIR + uid, dir32);
+    setloc(LOC_WORK, wx - 8, wy - 8, wx + 8, wy + 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, uid, LOC_WORK, owner, UP_ENERGY);
+    bwrite(UNIT_START_DIR + uid, origDir);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    var dir256 = dir32 * 8;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    return u;
+}
+
+function spawnInv(uid, owner, wx, wy) {
+    setloc(LOC_WORK, wx - 8, wy - 8, wx + 8, wy + 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, uid, LOC_WORK, owner, UP_INV);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnBurrowedLurker(owner, wx, wy) {
+    setloc(LOC_WORK, wx - 4, wy - 4, wx + 4, wy + 4);
+    var u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, UID_LURKER, LOC_WORK, owner, UP_BURROW);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != UID_LURKER) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function freezeUnit(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+function clearArena() {
+    setloc(LOC_AREA, OX - 64, OY - 32, OX + 704, OY + 416);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P2);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P3);
+
+    for (var i = 0; i < 2; i++) {
+        s1Turrets[i] = 0; s1Valks[i] = 0;
+        s1TurPrev[i] = 0; s1VlkPrev[i] = 0;
+        s2Bcs[i] = 0; s2Scouts[i] = 0; s2Dragoons[i] = 0;
+        s2BcPrevEn[i] = 0; s2SctPrev[i] = 0; s2DrgPrev[i] = 0;
+    }
+    for (var m = 0; m < 4; m++) {
+        s3Lurkers[m] = 0; s3LrkPrev[m] = 0;
+        s2YamTgts[m] = 0;
+    }
+    for (var k = 0; k < 12; k++) {
+        s1Enemies[k] = 0;
+        s2GndTgts[k] = 0;
+        s3WestVics[k] = 0; s3EastVics[k] = 0;
+    }
+    s1EnemyCnt = 0;
+    s2YamCnt = 0; s2GndCnt = 0;
+    s3Nexus = 0;
+}
+
+// ---------- Scene 1: Pure 1B Center-Stage 2 Valkyries + 2 Missile Turrets ----------
+
+function spawnS1Wave(isBoomerang) {
+    for (var i = 0; i < 4; i++) {
+        if (s1EnemyCnt >= 12) break;
+        var uid = S1_E_UID[i];
+        var u = spawnFacing(uid, P2, OX + S1_E_SX[i], OY + S1_E_SY[i], DIR32_WEST);
+        if (alive(u)) {
+            if (isBoomerang == 0) {
+                dwwrite(u + 0x08, S1_W1_HP[i] * 256);
+                if (uid == UID_CARRIER) dwwrite(u + 0x60, 0);
+            } else {
+                dwwrite(u + 0x08, S1_W2_HP[i] * 256);
+                if (uid == UID_CARRIER) dwwrite(u + 0x60, 0);
+            }
+            freezeUnit(u);
+            s1Enemies[s1EnemyCnt] = u;
+            s1EnemyCnt += 1;
+        }
+    }
+}
+
+function startScene1() {
+    scene = 1;
+    sceneTick = 0;
+    s1Phase = 1;
+    s1StockKills = 0;
+    s1BoomerangKills = 0;
+    s1PeakBullets = 0;
+    s1TurretShots = 0;
+    s1ValkShots = 0;
+
+    T.applyScene1Stock();
+    clearArena();
+
+    for (var i = 0; i < 2; i++) {
+        s1Turrets[i] = spawnRaw(UID_TURRET, P1, OX + S1_TUR_SX[i], OY + S1_TUR_SY[i]);
+        s1Valks[i]   = spawnFacing(UID_VALKYRIE, P1, OX + S1_VLK_SX[i], OY + S1_VLK_SY[i], DIR32_EAST);
+    }
+    spawnS1Wave(0);
+    aimCamera();
+}
+
+function tickScene1() {
+    // 1.5s Stock forward baseline -> instant 1B LaunchSpin = 120 switch at tick 37!
+    if (sceneTick == 37) {
+        for (var c = 0; c < s1EnemyCnt; c++) {
+            var eu = s1Enemies[c];
+            if (eu != 0 && !alive(eu)) {
+                s1Enemies[c] = 0;
+                s1StockKills += 1;
+            }
+        }
+        setloc(LOC_AREA, OX - 64, OY - 32, OX + 704, OY + 416);
+        RemoveUnitAt(All, "(any unit)", LOC_AREA, P2);
+        for (var z = 0; z < 12; z++) s1Enemies[z] = 0;
+        s1EnemyCnt = 0;
+
+        s1Phase = 2;
+        T.applyScene1Boomerang();
+        spawnS1Wave(1);
+    }
+
+    // Fresh reinforcement fleet at tick 88 so giant butterfly wings keep sweeping
+    if (sceneTick == 88) {
+        spawnS1Wave(1);
+    }
+
+    for (var i = 0; i < s1EnemyCnt; i++) {
+        var e = s1Enemies[i];
+        if (e != 0) {
+            if (!alive(e)) {
+                s1Enemies[i] = 0;
+                if (s1Phase == 1) s1StockKills += 1;
+                else              s1BoomerangKills += 1;
+            } else if (bread(e + 0x4D) != ORD_NOTHING) {
+                freezeUnit(e);
+            }
+        }
+    }
+
+    for (var t = 0; t < 2; t++) {
+        var tu = s1Turrets[t];
+        if (alive(tu)) {
+            var tcd = bread(tu + 0x56);
+            if (tcd > s1TurPrev[t] + 4) s1TurretShots += 1;
+            s1TurPrev[t] = tcd;
+        }
+        var vu = s1Valks[t];
+        if (alive(vu)) {
+            var vcd = bread(vu + 0x56);
+            if (vcd > s1VlkPrev[t] + 4) s1ValkShots += 1;
+            s1VlkPrev[t] = vcd;
+        }
+    }
+
+    var b = dwread(BULLET_CNT);
+    if (b > s1PeakBullets) s1PeakBullets = b;
+}
+
+// ---------- Scene 2: Elite 6-Unit Tri-Race Boomerang Showcase ----------
+
+function spawnS2Targets() {
+    // 2 Center Red Carriers (180 HP + 90 Shield = 270 EHP -> Scout hearts chip ~60, golden Yamato 260 vaporizes!)
+    for (var y = 0; y < 2; y++) {
+        if (s2YamCnt < 4) {
+            var yc = spawnFacing(UID_CARRIER, P2, OX + S2_YAM_SX[y], OY + S2_YAM_SY[y], DIR32_SOUTH);
+            if (alive(yc)) {
+                dwwrite(yc + 0x08, 180 * 256);
+                dwwrite(yc + 0x60, 90 * 256);
+                freezeUnit(yc);
+                s2YamTgts[s2YamCnt] = yc;
+                s2YamCnt += 1;
+            }
+        }
+    }
+    // 2 Red Siege Tanks + 2 Red Ultralisks (Large, 18 HP -> 1 glowing blue Dragoon boomerang = instant blast!)
+    for (var g = 0; g < 4; g++) {
+        if (s2GndCnt < 12) {
+            var guid = S2_GND_UID[g];
+            var gd = spawnFacing(guid, P2, OX + S2_GND_SX[g], OY + S2_GND_SY[g], DIR32_SOUTH);
+            if (alive(gd)) {
+                dwwrite(gd + 0x08, 18 * 256);
+                freezeUnit(gd);
+                s2GndTgts[s2GndCnt] = gd;
+                s2GndCnt += 1;
+            }
+        }
+    }
+}
+
+function startScene2() {
+    scene = 2;
+    sceneTick = 0;
+    s2ScoutShots = 0;
+    s2GroundKills = 0;
+    s2YamatoCasts = 0;
+    s2YamatoKills = 0;
+    s2PeakBullets = 0;
+
+    T.applyScene2TriRace();
+    clearArena();
+
+    // Only 6 elite P1 units total — spacious widescreen row with wide-open dark backdrop below!
+    s2Dragoons[0] = spawnFacing(UID_DRAGOON, P1, OX + 136, OY + 198, DIR32_NORTH);
+    s2Dragoons[1] = spawnFacing(UID_DRAGOON, P1, OX + 504, OY + 198, DIR32_NORTH);
+    s2Scouts[0]   = spawnFacing(UID_SCOUT,   P1, OX + 246, OY + 182, DIR32_NORTH);
+    s2Scouts[1]   = spawnFacing(UID_SCOUT,   P1, OX + 394, OY + 182, DIR32_NORTH);
+    s2Bcs[0]      = spawnEnergyFacing(UID_BC, P1, OX + 292, OY + 162, DIR32_NORTH);
+    s2Bcs[1]      = spawnEnergyFacing(UID_BC, P1, OX + 348, OY + 162, DIR32_NORTH);
+    s2BcPrevEn[0] = 200;
+    s2BcPrevEn[1] = 200;
+
+    spawnS2Targets();
+    aimCamera();
+}
+
+function tickScene2() {
+    // Wave 1: Yamato Volley 1 + lock Scouts onto Carriers so Scouts fire 100% twin-heart air missiles!
+    if (sceneTick == 2 && alive(s2Bcs[0]) && alive(s2YamTgts[0])) {
+        sendUnitOrder(s2Bcs[0], s2YamTgts[0], ORD_YAMATO);
+    }
+    if (sceneTick == 4 && alive(s2Bcs[1]) && alive(s2YamTgts[1])) {
+        sendUnitOrder(s2Bcs[1], s2YamTgts[1], ORD_YAMATO);
+    }
+    if (sceneTick == 6 && alive(s2Scouts[0]) && alive(s2YamTgts[0])) {
+        sendUnitOrder(s2Scouts[0], s2YamTgts[0], ORD_ATTACK);
+    }
+    if (sceneTick == 8 && alive(s2Scouts[1]) && alive(s2YamTgts[1])) {
+        sendUnitOrder(s2Scouts[1], s2YamTgts[1], ORD_ATTACK);
+    }
+    if (sceneTick == 10) {
+        sendClearSelection();
+    }
+
+    // Wave 2: Fresh elite 6-unit enemy line + Yamato Volley 2!
+    if (sceneTick == 62) {
+        spawnS2Targets();
+        if (alive(s2Bcs[0])) { wwrite(s2Bcs[0] + 0xA2, 200 * 256); s2BcPrevEn[0] = 200; }
+        if (alive(s2Bcs[1])) { wwrite(s2Bcs[1] + 0xA2, 200 * 256); s2BcPrevEn[1] = 200; }
+    }
+    if (sceneTick == 65 && alive(s2Bcs[0]) && s2YamCnt >= 3 && alive(s2YamTgts[2])) {
+        sendUnitOrder(s2Bcs[0], s2YamTgts[2], ORD_YAMATO);
+    }
+    if (sceneTick == 67 && alive(s2Bcs[1]) && s2YamCnt >= 4 && alive(s2YamTgts[3])) {
+        sendUnitOrder(s2Bcs[1], s2YamTgts[3], ORD_YAMATO);
+    }
+    if (sceneTick == 69 && alive(s2Scouts[0]) && s2YamCnt >= 3 && alive(s2YamTgts[2])) {
+        sendUnitOrder(s2Scouts[0], s2YamTgts[2], ORD_ATTACK);
+    }
+    if (sceneTick == 71 && alive(s2Scouts[1]) && s2YamCnt >= 4 && alive(s2YamTgts[3])) {
+        sendUnitOrder(s2Scouts[1], s2YamTgts[3], ORD_ATTACK);
+    }
+    if (sceneTick == 73) {
+        sendClearSelection();
+    }
+
+    // Track Yamato casts (energy drop >= 100) and Scout air missile shots (+0x56 jump)
+    for (var i = 0; i < 2; i++) {
+        var bc = s2Bcs[i];
+        if (alive(bc)) {
+            var curEn = wread(bc + 0xA2) / 256;
+            if (s2BcPrevEn[i] >= curEn + 100) s2YamatoCasts += 1;
+            s2BcPrevEn[i] = curEn;
+        }
+        var sc = s2Scouts[i];
+        if (alive(sc)) {
+            var scd = bread(sc + 0x56);
+            if (scd > s2SctPrev[i] + 4) s2ScoutShots += 1;
+            s2SctPrev[i] = scd;
+        }
+    }
+
+    for (var y = 0; y < s2YamCnt; y++) {
+        var yt = s2YamTgts[y];
+        if (yt != 0) {
+            if (!alive(yt)) {
+                s2YamTgts[y] = 0;
+                s2YamatoKills += 1;
+            } else if (bread(yt + 0x4D) != ORD_NOTHING) {
+                freezeUnit(yt);
+            }
+        }
+    }
+    for (var g = 0; g < s2GndCnt; g++) {
+        var gt = s2GndTgts[g];
+        if (gt != 0) {
+            if (!alive(gt)) {
+                s2GndTgts[g] = 0;
+                s2GroundKills += 1;
+            } else if (bread(gt + 0x4D) != ORD_NOTHING) {
+                freezeUnit(gt);
+            }
+        }
+    }
+
+    var b = dwread(BULLET_CNT);
+    if (b > s2PeakBullets) s2PeakBullets = b;
+}
+
+// ---------- Scene 3: Pure 1B Lurker 90-Degree Twin-Wing Spine Trench ----------
+
+function refillS3Flanks() {
+    for (var k = 0; k < 12; k++) {
+        var uid = S3_VIC_UID[k];
+        if (s3WestVics[k] == 0) {
+            var wv = spawnFacing(uid, P3, OX + S3_WEST_SX[k], OY + S3_WEST_SY[k], DIR32_EAST);
+            if (alive(wv)) {
+                dwwrite(wv + 0x08, 35 * 256);
+                if (uid == UID_ZEALOT) dwwrite(wv + 0x60, 15 * 256);
+                freezeUnit(wv);
+            }
+            s3WestVics[k] = wv;
+        }
+        if (s3EastVics[k] == 0) {
+            var ev = spawnFacing(uid, P3, OX + S3_EAST_SX[k], OY + S3_EAST_SY[k], DIR32_WEST);
+            if (alive(ev)) {
+                dwwrite(ev + 0x08, 35 * 256);
+                if (uid == UID_ZEALOT) dwwrite(ev + 0x60, 15 * 256);
+                freezeUnit(ev);
+            }
+            s3EastVics[k] = ev;
+        }
+    }
+}
+
+function startScene3() {
+    scene = 3;
+    sceneTick = 0;
+    s3WestKills = 0;
+    s3EastKills = 0;
+    s3NorthDmg = 0;
+    s3LurkerShots = 0;
+
+    T.applyScene3Lurker90();
+    clearArena();
+
+    // Lone spotless Red Protoss Nexus straight North (320, 56) — zero adjacent clutter!
+    s3Nexus = spawnRaw(UID_NEXUS, P2, OX + 320, OY + 56);
+    s3NexusInitVital = getVital(s3Nexus);
+
+    // 4 Center Burrowed P1 Lurkers in exact vertical column sx=320 (exact aim_dir = 0 North)
+    for (var i = 0; i < 4; i++) {
+        var lk = spawnBurrowedLurker(P1, OX + S3_LURK_SX[i], OY + S3_LURK_SY[i]);
+        if (alive(lk)) {
+            bwrite(lk + 0x55, S3_LURK_CD[i]);
+            s3LrkPrev[i] = S3_LURK_CD[i];
+        }
+        s3Lurkers[i] = lk;
+    }
+
+    refillS3Flanks();
+    aimCamera();
+}
+
+function tickScene3() {
+    if (sceneTick == 2 && alive(s3Nexus)) {
+        sendLurkerGroupAttack(s3Nexus);
+    }
+    if (sceneTick == 5) {
+        sendClearSelection();
+    }
+
+    for (var i = 0; i < 4; i++) {
+        var lk = s3Lurkers[i];
+        if (alive(lk)) {
+            var cd = bread(lk + 0x55);
+            if (cd > s3LrkPrev[i] + 5) s3LurkerShots += 1;
+            s3LrkPrev[i] = cd;
+        }
+    }
+
+    for (var k = 0; k < 12; k++) {
+        var wv = s3WestVics[k];
+        if (wv != 0) {
+            if (!alive(wv)) {
+                s3WestVics[k] = 0;
+                s3WestKills += 1;
+            } else if (bread(wv + 0x4D) != ORD_NOTHING) {
+                freezeUnit(wv);
+            }
+        }
+        var ev = s3EastVics[k];
+        if (ev != 0) {
+            if (!alive(ev)) {
+                s3EastVics[k] = 0;
+                s3EastKills += 1;
+            } else if (bread(ev + 0x4D) != ORD_NOTHING) {
+                freezeUnit(ev);
+            }
+        }
+    }
+
+    if (sceneTick == 72) {
+        refillS3Flanks();
+    }
+
+    var curNorth = getVital(s3Nexus);
+    if (s3NexusInitVital > curNorth) s3NorthDmg = s3NexusInitVital - curNorth;
+    else                             s3NorthDmg = 0;
+}
+
+// ---------- Reset [L] ----------
+
+function startResetStock() {
+    resetCount += 1;
+    scene = 4;
+    sceneTick = 0;
+    s1Phase = 0;
+    T.restoreAll();
+    clearArena();
+    aimCamera();
+}
+
+// ---------- Telemetry & Lifecycle ----------
+
+function observe() {
+    var s1Pure = T.isScene1Pure1B();
+    var s3Pure = T.isScene3Pure1B();
+    var restOk = T.isAllRestored();
+    var curB   = dwread(BULLET_CNT);
+
+    SetDeaths(P8, SetTo, bootReady,                    200);
+    SetDeaths(P8, SetTo, scene,                        201);
+    SetDeaths(P8, SetTo, s1Phase,                      202);
+    SetDeaths(P8, SetTo, s1StockKills,                 203);
+    SetDeaths(P8, SetTo, s1BoomerangKills,             204);
+    SetDeaths(P8, SetTo, s1PeakBullets,                205);
+    SetDeaths(P8, SetTo, s1Pure,                       206);
+    SetDeaths(P8, SetTo, s1TurretShots,                207);
+    SetDeaths(P8, SetTo, s1ValkShots,                  208);
+    SetDeaths(P8, SetTo, s2ScoutShots,                 209);
+    SetDeaths(P8, SetTo, s2GroundKills,                210);
+    SetDeaths(P8, SetTo, s2YamatoCasts,                211);
+    SetDeaths(P8, SetTo, s2YamatoKills,                212);
+    SetDeaths(P8, SetTo, s2PeakBullets,                213);
+    SetDeaths(P8, SetTo, s3WestKills,                  214);
+    SetDeaths(P8, SetTo, s3EastKills,                  215);
+    SetDeaths(P8, SetTo, s3WestKills + s3EastKills,    216);
+    SetDeaths(P8, SetTo, s3NorthDmg,                   217);
+    SetDeaths(P8, SetTo, s3LurkerShots,                218);
+    SetDeaths(P8, SetTo, s3Pure,                       219);
+    SetDeaths(P8, SetTo, restOk,                       220);
+    SetDeaths(P8, SetTo, resetCount,                   221);
+    SetDeaths(P8, SetTo, sceneTick,                    222);
+    SetDeaths(P8, SetTo, curB,                         223);
+    SetDeaths(P8, SetTo, T.getSpin(T.WEP_TURRET),      224);
+    SetDeaths(P8, SetTo, T.getSpin(T.WEP_VALKYRIE),    225);
+    SetDeaths(P8, SetTo, T.getSpin(T.WEP_LURKER),      226);
+    SetDeaths(P8, SetTo, errors,                       227);
+}
+
+function initStage() {
+    T.init();
+
+    setcurpl(P1); SetAllianceStatus(P2, Enemy); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P3, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P2, Ally);
+    setcurpl(P1);
+
+    anchorP1 = spawnInv(UID_DEPOT, P1, 160, 160);
+    spawnInv(UID_DEPOT, P2, 288, 160);
+    spawnInv(UID_DEPOT, P3, 416, 160);
+
+    spawnInv(UID_REVEALER, P1, OX + 160, OY - 64);
+    spawnInv(UID_REVEALER, P1, OX + 480, OY - 64);
+    spawnInv(UID_REVEALER, P1, OX + 160, OY + 448);
+    spawnInv(UID_REVEALER, P1, OX + 480, OY + 448);
+    spawnInv(UID_REVEALER, P2, OX + 320, OY - 64);
+    spawnInv(UID_REVEALER, P2, OX + 320, OY + 448);
+    spawnInv(UID_REVEALER, P3, OX + 320, OY - 64);
+
+    bootTick = 0;
+    bootReady = 0;
+    aimCamera();
+}
+
+function stepStage() {
+    bootTick += 1;
+    if (bootReady == 0) {
+        if (bootTick == 4) {
+            bootReady = 1;
+            startScene1();
+            observe();
+        }
+        return;
+    }
+
+    var hNow = bread(VK_ARRAY + KEY_H);
+    var jNow = bread(VK_ARRAY + KEY_J);
+    var kNow = bread(VK_ARRAY + KEY_K);
+    var lNow = bread(VK_ARRAY + KEY_L);
+
+    if (hNow != 0 && prevH == 0) {
+        prevH = hNow;
+        startScene1();
+        observe();
+        return;
+    }
+    if (jNow != 0 && prevJ == 0) {
+        prevJ = jNow;
+        startScene2();
+        observe();
+        return;
+    }
+    if (kNow != 0 && prevK == 0) {
+        prevK = kNow;
+        startScene3();
+        observe();
+        return;
+    }
+    if (lNow != 0 && prevL == 0) {
+        prevL = lNow;
+        startResetStock();
+        observe();
+        return;
+    }
+    prevH = hNow;
+    prevJ = jNow;
+    prevK = kNow;
+    prevL = lNow;
+
+    sceneTick += 1;
+    if (scene == 1)      tickScene1();
+    else if (scene == 2) tickScene2();
+    else if (scene == 3) tickScene3();
+
+    observe();
+}
+
+function drawHud() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 1) {
+        if (s1Phase == 1) {
+            hud.printfAt(9, "\x03Butterfly Boomerang (1B)\x04 | Mode: \x04Stock Forward\x04 | Kills: \x07{}", s1StockKills);
+        } else {
+            hud.printfAt(9, "\x03Butterfly Boomerang (1B)\x04 | Mode: \x07169-deg Rear Launch\x04 | Kills: \x07{}", s1BoomerangKills);
+        }
+        hud.printAt(10, "\x07[H] Valkyrie+Turret   \x04[J] Tri-Race Elite   \x04[K] Lurker 90-deg   \x04[L] Reset");
+    } else if (scene == 2) {
+        hud.printfAt(9, "\x03Tri-Race Boomerang Elite\x04 | Yamato Casts: \x07{}\x04 | Kills: \x07{}", s2YamatoCasts, s2YamatoKills + s2GroundKills);
+        hud.printAt(10, "\x04[H] Valkyrie+Turret   \x07[J] Tri-Race Elite   \x04[K] Lurker 90-deg   \x04[L] Reset");
+    } else if (scene == 3) {
+        hud.printfAt(9, "\x03Lurker 90-deg Twin Wings (1B)\x04 | North Dmg: \x07{}\x04 | Side Kills: \x07{}", s3NorthDmg, s3WestKills + s3EastKills);
+        hud.printAt(10, "\x04[H] Valkyrie+Turret   \x04[J] Tri-Race Elite   \x07[K] Lurker 90-deg   \x04[L] Reset");
+    } else {
+        hud.printAt(9, "\x03Stock Restored\x04 | All Weapons & Flight Angles: \x07Default");
+        hud.printAt(10, "\x04[H] Valkyrie+Turret   \x04[J] Tri-Race Elite   \x04[K] Lurker 90-deg   \x07[L] Reset");
+    }
+    setcurpl(cp);
+}

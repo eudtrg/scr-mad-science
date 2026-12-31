@@ -1,0 +1,107 @@
+// Pure reusable engine technique: Ghostless Tri-Race Nuke Advisor Alert.
+//
+// Engine mechanism (SC:R 1.23):
+//   1) order:125 (NukeLaunch) handler (dispatched when the order queue timer reaches 0):
+//      - Guard check: if orderState < 5 && CUnit+0x80 (connectedUnitPtr) == 0, aborts the launch order.
+//      - Setting CUnit+0x80 to a non-NULL unit pointer (safely self-pointer u),
+//        CUnit+0x85 = 0 (orderQueueTimer, 1B [RW] -> bypasses 9-frame gate for instant 1-frame dispatch!),
+//        CUnit+0x4D = 125, CUnit+0x4E = 1, and CUnit+0x54 = 10 (<= 45, != 0):
+//        * case 1 passes immediately (timer <= 45), reads the race advisor channel and plays the nuke warning sound
+//          to broadcast the active race advisor's "Nuclear launch detected." voice,
+//          prints the official centered white warning banner from stat_txt to print the official centered white warning banner,
+//          and advances CUnit+0x4E to 2.
+//        * Keeping timer = 10 (> 0) guarantees case 2 cannot enter missile-link code even if
+//          re-entered before cleanup; on the next frame we detect orderState >= 2 and restore
+//          CUnit+0x4D = 3 (Guard), orderState = 0, timer = 0, and CUnit+0x80 = 0.
+//   2) Game+0xF2 (logical 0x57F1E2, 1B [RW]):
+//      - Controls which race advisor voice plays: 0 = Zerg (Overmind), 1 = Terran (Adjutant),
+//        2 = Protoss (Aldaris).
+//      - HARD SAFETY GUARD: values >= 3 can OOB-crash on announcer-pack clients, so only 0/1/2
+//        are ever written, and restoreAdvisorRace() resets it back to 1 (Terran).
+
+const ADDR_ADVISOR_RACE = 0x57F1E2; // Game+0xF2 (1B [RW]: 0=Zerg, 1=Terran, 2=Protoss)
+const ADDR_ALERT_SLOT   = 0x641598; // DisplayText slot 12 (0x640B60 + 12*218, official alert line)
+
+const RACE_ZERG    = 0;
+const RACE_TERRAN  = 1;
+const RACE_PROTOSS = 2;
+
+const ORD_GUARD       = 3;
+const ORD_NUKE_LAUNCH = 125;
+
+// <= 45 passes case 1 immediately; > 0 blocks case 2 missile-detach path as extra safeguard
+const SAFE_ORDER_TIMER = 10;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getAdvisorRace() {
+    return bread(ADDR_ADVISOR_RACE);
+}
+
+// Strict 0/1/2 domain guard: rejects >= 3 to prevent announcer-pack OOB crash.
+function setAdvisorRace(race) {
+    if (race > 2) return 0;
+    bwrite(ADDR_ADVISOR_RACE, race);
+    return 1;
+}
+
+function restoreAdvisorRace() {
+    bwrite(ADDR_ADVISOR_RACE, RACE_TERRAN);
+}
+
+// Arm any living non-Ghost unit for 1-frame order:125 case 1 alert under the chosen advisor race.
+function fireGhostlessNukeAlert(u, race) {
+    if (!isAliveUnit(u)) return 0;
+    if (race > 2) return 0;
+    bwrite(ADDR_ADVISOR_RACE, race);
+    dwwrite(u + 0x80, u);
+    bwrite(u + 0x54, SAFE_ORDER_TIMER);
+    bwrite(u + 0x85, 0); // Clear 9-frame orderQueueTimer so the launch handler runs on THIS frame!
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x4D, ORD_NUKE_LAUNCH);
+    return 1;
+}
+
+// Detect engine progression orderState 1 -> 2, then cleanly return unit to Guard (3) & clear +0x80.
+function consumeAlertAndRestore(u) {
+    if (!isAliveUnit(u)) return 0;
+    if (bread(u + 0x4D) == ORD_NUKE_LAUNCH && bread(u + 0x4E) >= 2) {
+        bwrite(u + 0x4D, ORD_GUARD);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x54, 0);
+        dwwrite(u + 0x80, 0);
+        return 1;
+    }
+    return 0;
+}
+
+function forceCleanUnitOrder(u) {
+    if (!isAliveUnit(u)) return;
+    if (bread(u + 0x4D) == ORD_NUKE_LAUNCH) {
+        bwrite(u + 0x4D, ORD_GUARD);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x54, 0);
+    }
+    if (dwread(u + 0x80) != 0) {
+        dwwrite(u + 0x80, 0);
+    }
+}
+
+function hasOfficialAlertText() {
+    if (bread(ADDR_ALERT_SLOT) != 0) return 1;
+    return 0;
+}
+
+function getAlertTextFirstByte() {
+    return bread(ADDR_ALERT_SLOT);
+}
+
+function clearOfficialAlertText() {
+    bwrite(ADDR_ALERT_SLOT, 0);
+}

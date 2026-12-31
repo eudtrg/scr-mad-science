@@ -1,0 +1,157 @@
+// Loot Economy: a dead worker drops its cargo, and any worker that walks by takes it home.
+//
+// Normally the minerals or gas in the hands of a worker are gone when it dies. The game still has
+// the small crystal chunks and gas tanks of the campaign, and four steps turn them into real loot:
+//
+//   1. Drop.   A watched worker dies with a load: the matching chunk or tank is created right there.
+//   2. Pick up. The chunk looks for a worker within 24 pixels by itself and hides in its hands. It does
+//      not ask who owns the worker. The picture in the hands is the very same one that a mined load has.
+//   3. Convert. So far it is only a trophy, and a base would not pay for it. The worker gets the
+//      regular "carries minerals" (or gas) mark and 8 units, and the hidden chunk is let go.
+//   4. Return. The regular return order finds the nearest base of the worker's owner. That player is
+//      paid, the picture disappears, and the worker goes back to mining.
+//
+// A looter is watched from then on, so the same load can be stolen back again and again.
+// Triggers may not create these chunks and tanks, so their "may be created" flag is opened for the
+// moment of the drop and put back at once. No other data table is touched. A worker that already carries something loses it when it picks up loot.
+
+const LOC_DROP  = $L("Location 4");
+const NEXT_UNIT = 0x628438;
+const MAY_CREATE = 0x661518;             // 2 bytes per unit type, bit 0x02 = triggers may create it
+
+const ORD_RETURN_GAS      = 84;
+const ORD_RETURN_MINERALS = 90;
+
+const CARRY_GAS      = 1;
+const CARRY_MINERALS = 2;
+const LOAD_SIZE      = 8;
+
+const LOOT_MINERALS     = 220;
+const LOOT_GAS_PROTOSS  = 222;
+const LOOT_GAS_ZERG     = 224;
+const LOOT_GAS_TERRAN   = 226;
+
+const MAX_WORKERS = 32;
+const MAX_LOOT    = 16;
+const worker = EUDArray(MAX_WORKERS);
+const cargo  = EUDArray(MAX_WORKERS);    // what it would drop now, 0 = nothing in its hands
+const loot   = EUDArray(MAX_LOOT);       // chunks and tanks on the ground
+
+var dropped, looted, lastOwner, lastX, lastY;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// From now on this worker drops its cargo when it dies.
+function watchWorker(u) {
+    var free = MAX_WORKERS;
+    for (var i = 0; i < MAX_WORKERS; i++) {
+        if (worker[i] == u) return i;
+        if (worker[i] == 0 && free == MAX_WORKERS) free = i;
+    }
+    if (free == MAX_WORKERS) return free;
+    worker[free] = u;
+    cargo[free]  = 0;
+    return free;
+}
+
+// A mined load is told apart by the place the worker mines at.
+function lootTypeOf(u) {
+    var source = dwread(u + 0xC8);
+    if (source == 0) return LOOT_MINERALS;
+    var t = wread(source + 0x64);
+    if (t == 110) return LOOT_GAS_TERRAN;
+    if (t == 149) return LOOT_GAS_ZERG;
+    if (t == 157) return LOOT_GAS_PROTOSS;
+    return LOOT_MINERALS;
+}
+
+function dropLoot(uid, owner, x, y) {
+    for (var i = 0; i < MAX_LOOT; i++) {
+        if (loot[i] != 0) continue;
+        setloc(LOC_DROP, x - 4, y - 4, x + 4, y + 4);
+        var c = dwread(NEXT_UNIT);
+        if (c == 0) return;
+        var flags = wread(MAY_CREATE + uid * 2);
+        wwrite(MAY_CREATE + uid * 2, flags | 0x02);
+        CreateUnit(1, uid, LOC_DROP, owner);
+        wwrite(MAY_CREATE + uid * 2, flags);
+        if (dwread(NEXT_UNIT) == c) return;
+        loot[i] = c;
+        dropped += 1;
+        lastX = wread(c + 0x28);
+        lastY = wread(c + 0x2A);
+        return;
+    }
+}
+
+// Cut the chunk loose from its carrier first, then let it expire.
+function discard(c) {
+    dwwrite(c + 0xD4, 0);
+    wwrite(c + 0x110, 1);
+}
+
+function convert(u, c) {
+    var uid  = wread(c + 0x64);
+    var mark = CARRY_GAS;
+    var home = ORD_RETURN_GAS;
+    if (uid == LOOT_MINERALS) { mark = CARRY_MINERALS; home = ORD_RETURN_MINERALS; }
+
+    // Writing the cargo mark also overwrites the next four bytes (who sees the unit): put them back.
+    var seenBy = dwread(u + 0xE4);
+    dwwrite(u + 0xE0, mark);
+    dwwrite(u + 0xE4, seenBy);
+    bwrite(u + 0xCF, LOAD_SIZE);
+    dwwrite(u + 0xC0, 0);
+    discard(c);
+
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, home);
+
+    var slot = watchWorker(u);
+    if (slot < MAX_WORKERS) cargo[slot] = uid;
+    looted += 1;
+    lastOwner = bread(u + 0x4C);
+}
+
+// Call once per frame.
+function stepLoot() {
+    for (var i = 0; i < MAX_LOOT; i++) {
+        var c = loot[i];
+        if (c == 0) continue;
+        if (isAlive(c) == 0) { loot[i] = 0; continue; }
+        var taker = dwread(c + 0xD4);
+        if (isAlive(taker) == 0) continue;
+        convert(taker, c);
+        loot[i] = 0;
+    }
+    for (var k = 0; k < MAX_WORKERS; k++) {
+        var u = worker[k];
+        if (u == 0) continue;
+        if (bread(u + 0x4D) == 0) {
+            if (cargo[k] != 0) dropLoot(cargo[k], bread(u + 0x4C), wread(u + 0x28), wread(u + 0x2A));
+            worker[k] = 0;
+            continue;
+        }
+        if (bread(u + 0xCF) == 0) cargo[k] = 0;
+        else if (cargo[k] == 0)   cargo[k] = lootTypeOf(u);
+    }
+}
+
+// Take all loot off the ground and stop watching everybody.
+function forgetAll() {
+    for (var i = 0; i < MAX_LOOT; i++) {
+        if (isAlive(loot[i]) == 1) discard(loot[i]);
+        loot[i] = 0;
+    }
+    for (var k = 0; k < MAX_WORKERS; k++) worker[k] = 0;
+    dropped = 0;
+    looted  = 0;
+    lastOwner = 255;
+}

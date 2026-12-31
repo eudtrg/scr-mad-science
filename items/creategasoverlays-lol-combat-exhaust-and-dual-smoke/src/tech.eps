@@ -1,0 +1,249 @@
+// Pure engine technique for combat-unit gas exhaust overlays & live dual-smoke switching.
+//
+// Mechanism:
+//   1) iscript opcode creategasoverlays (0x38) has no resource-unit guard. It reads LO slot 2
+//      (images.dat[11] specialOverlay: .lol/.loo) for the executing CImage's current frame
+//      (auto-mirroring X when horizontally flipped) and attaches a gas overlay CImage:
+//        - CUnit+0xD0 (u16) != 0  -> img 430 (GeySmok1.grp, emerald vespene gas plume, 16t)
+//        - CUnit+0xD0 (u16) == 0  -> img 435 (GeySmoS1.grp, depleted gray steam plume, 10t)
+//   2) Refinery script (isc#125) anim 20 (WorkingToIdle) executes:
+//        playfram 0 -> wait 5 -> creategasoverlays 0 -> wait 20 -> waitrand 5,100 -> goto
+//      Because it uses only playfram 0 and arg 0, all 4 combat units keep graphic_turns=1
+//      with full 17-direction 360-degree rotation, zero frame jitter, and 100% in-bounds .lol.
+//   3) Secondary order 38 (Train) on any Terran unit with an empty buildQueue[0]==228
+//      resets secondaryOrder back to 23 (Nothing) and invokes anim 20 (WorkingToIdle)
+//      directly without interrupting movement orders or touching +0xE2/+0xE4.
+//      Pulsing secondaryOrder=38 every 7-8 frames keeps thick continuous plumes in flight.
+//   4) Setting CUnit+0x20 bit 0x08 suppresses Walking(11)/WalkingToIdle(12) anim requests
+//      while Flingy movement (CUnit+0x27=0) keeps Battlecruiser, Wraith, Tank, and Goliath
+//      moving and turning smoothly with zero missing-anim sprite corruption.
+//   5) Writing CUnit+0xD0 on non-resource combat units momentarily sets units.dat[22] bit
+//      0x2000 (ResourceContainer) around the 16-bit write and restores it immediately.
+
+const UNITS_START_DIR    = 0x6605F0;  // u8[228]  units.dat[5]
+const UNITS_TRAIT_FLAGS  = 0x664080;  // u32[228] units.dat[22]
+const IMAGES_TURNS       = 0x66E860;  // u8[999]  images.dat[1]
+const IMAGES_FULL_ISCR   = 0x66D4D8;  // u8[999]  images.dat[3]
+const IMAGES_ISCRIPT     = 0x66EC48;  // u32[999] images.dat[7]
+
+const UID_GOLIATH        = 3;
+const UID_TANK           = 5;
+const UID_WRAITH         = 8;
+const UID_BC             = 12;
+
+const IMG_BC             = 218;       // terran\BattleCr.grp (17f, battlecr.lol 17f 1ov)
+const IMG_GOLIATH        = 234;       // terran\goliath.grp  (170f, goliath.lol 170f 1ov)
+const IMG_WRAITH         = 243;       // terran\phoenix.grp  (17f, phoenix.lol 17f 1ov)
+const IMG_TANK           = 250;       // terran\tank.grp     (51f, tank.lol 170f 1ov)
+const IMG_REF_SHADOW     = 308;       // terran\treShad.grp  (5f, spawned by isc#125 Init)
+
+const ISCR_REFINERY      = 125;       // anim 20: playfram 0 -> wait 5 -> creategasoverlays 0
+const ISCR_FAST_END      = 250;       // Init: playfram 0 -> wait 2 -> end (clears shadow)
+
+const SEC_ORDER_PULSE    = 38;        // secondaryOrder 0x26 (Train): empty queue -> anim 20 + reset to 23
+const SEC_ORDER_IDLE     = 23;        // secondaryOrder 0x17 (Nothing): written by engine when anim 20 fires
+const MOVE_NO_WALK_ANIM  = 0x08;      // CUnit+0x20 bit 3: blocks anim 11/12 while allowing flingy move
+const FLAG_RES_CONTAINER = 0x2000;    // units.dat[22] bit 13: enables CUnit+0xD0 u16 write
+
+const GAS_EMERALD_VAL    = 228;       // +0xD0 != 0 -> img 430 (emerald vespene gas)
+const GAS_STEAM_VAL      = 0;         // +0xD0 == 0 -> img 435 (depleted gray steam)
+
+const TRACKED_IMG_COUNT  = 5;
+const TRACKED_IMGS       = [IMG_BC, IMG_GOLIATH, IMG_WRAITH, IMG_TANK, IMG_REF_SHADOW];
+
+const TRACKED_UID_COUNT  = 4;
+const TRACKED_UIDS       = [UID_BC, UID_GOLIATH, UID_WRAITH, UID_TANK];
+
+const savedIscript       = EUDArray(5);
+const savedTurns         = EUDArray(5);
+const savedFullIscr      = EUDArray(5);
+const savedStartDir      = EUDArray(4);
+const savedTraitFlags    = EUDArray(4);
+var hasSaved             = 0;
+
+function saveStock() {
+    if (hasSaved != 0) return;
+    for (var i = 0; i < TRACKED_IMG_COUNT; i++) {
+        var img = TRACKED_IMGS[i];
+        savedIscript[i]  = dwread(IMAGES_ISCRIPT + img * 4);
+        savedTurns[i]    = bread(IMAGES_TURNS + img);
+        savedFullIscr[i] = bread(IMAGES_FULL_ISCR + img);
+    }
+    for (var j = 0; j < TRACKED_UID_COUNT; j++) {
+        var uid = TRACKED_UIDS[j];
+        savedStartDir[j]   = bread(UNITS_START_DIR + uid);
+        savedTraitFlags[j] = dwread(UNITS_TRAIT_FLAGS + uid * 4);
+    }
+    hasSaved = 1;
+}
+
+function restoreAll() {
+    saveStock();
+    for (var i = 0; i < TRACKED_IMG_COUNT; i++) {
+        var img = TRACKED_IMGS[i];
+        dwwrite(IMAGES_ISCRIPT + img * 4, savedIscript[i]);
+        bwrite(IMAGES_TURNS + img, savedTurns[i]);
+        bwrite(IMAGES_FULL_ISCR + img, savedFullIscr[i]);
+    }
+    for (var j = 0; j < TRACKED_UID_COUNT; j++) {
+        var uid = TRACKED_UIDS[j];
+        bwrite(UNITS_START_DIR + uid, savedStartDir[j]);
+        dwwrite(UNITS_TRAIT_FLAGS + uid * 4, savedTraitFlags[j]);
+    }
+    return 1;
+}
+
+function isStockClean() {
+    if (hasSaved == 0) return 0;
+    for (var i = 0; i < TRACKED_IMG_COUNT; i++) {
+        var img = TRACKED_IMGS[i];
+        if (dwread(IMAGES_ISCRIPT + img * 4) != savedIscript[i]) return 0;
+        if (bread(IMAGES_TURNS + img) != savedTurns[i]) return 0;
+        if (bread(IMAGES_FULL_ISCR + img) != savedFullIscr[i]) return 0;
+    }
+    for (var j = 0; j < TRACKED_UID_COUNT; j++) {
+        var uid = TRACKED_UIDS[j];
+        if (bread(UNITS_START_DIR + uid) != savedStartDir[j]) return 0;
+        if (dwread(UNITS_TRAIT_FLAGS + uid * 4) != savedTraitFlags[j]) return 0;
+    }
+    return 1;
+}
+
+function imgForUnit(uid) {
+    if (uid == UID_BC) return IMG_BC;
+    if (uid == UID_TANK) return IMG_TANK;
+    if (uid == UID_GOLIATH) return IMG_GOLIATH;
+    if (uid == UID_WRAITH) return IMG_WRAITH;
+    return 0;
+}
+
+function stockIdxForUnit(uid) {
+    if (uid == UID_BC) return 0;
+    if (uid == UID_GOLIATH) return 1;
+    if (uid == UID_WRAITH) return 2;
+    if (uid == UID_TANK) return 3;
+    return 0;
+}
+
+// Arm images.dat[7] = 125 for a single combat unit spawn, then call endExhaustSpawn().
+// Also pins startDirection=0 during spawn so isc#125 Init's 1-tick playfram 1 stays < 17f,
+// and redirects img 308 (Refinery shadow) to isc#250 (2-tick auto-end).
+function beginExhaustSpawn(uid) {
+    saveStock();
+    var img = imgForUnit(uid);
+    if (img == 0) return 0;
+    dwwrite(IMAGES_ISCRIPT + img * 4, ISCR_REFINERY);
+    dwwrite(IMAGES_ISCRIPT + IMG_REF_SHADOW * 4, ISCR_FAST_END);
+    bwrite(UNITS_START_DIR + uid, 0);
+    return 1;
+}
+
+function endExhaustSpawn(uid) {
+    var img = imgForUnit(uid);
+    if (img == 0) return 0;
+    var si = stockIdxForUnit(uid);
+    dwwrite(IMAGES_ISCRIPT + img * 4, savedIscript[si]);
+    dwwrite(IMAGES_ISCRIPT + IMG_REF_SHADOW * 4, savedIscript[4]);
+    bwrite(UNITS_START_DIR + uid, savedStartDir[si]);
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Fire Refinery anim 20 (WorkingToIdle) via 1-byte secondaryOrder=38 (Train).
+// Engine immediately resets +0xA6 from 38 -> 23 (Nothing) and invokes anim 20 without
+// interrupting Move orders or touching +0xE2/+0xE4.
+function triggerGasPulse(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0xA6, SEC_ORDER_PULSE);
+    return 1;
+}
+
+// Switch live gas color on a combat unit without respawning:
+//   steamMode == 0 -> CUnit+0xD0 = 228 (emerald vespene gas, img 430)
+//   steamMode != 0 -> CUnit+0xD0 = 0   (depleted gray steam, img 435)
+function setSmokeMode(u, uid, steamMode) {
+    if (isAliveUnit(u) == 0) return 0;
+    saveStock();
+    var si = stockIdxForUnit(uid);
+    var oldFlags = savedTraitFlags[si];
+    dwwrite(UNITS_TRAIT_FLAGS + uid * 4, oldFlags | FLAG_RES_CONTAINER);
+    if (steamMode != 0) wwrite(u + 0xD0, GAS_STEAM_VAL);
+    else                wwrite(u + 0xD0, GAS_EMERALD_VAL);
+    dwwrite(UNITS_TRAIT_FLAGS + uid * 4, oldFlags);
+    return 1;
+}
+
+function readSmokeWord(u, uid) {
+    if (isAliveUnit(u) == 0) return 0xFFFF;
+    saveStock();
+    var si = stockIdxForUnit(uid);
+    var oldFlags = savedTraitFlags[si];
+    dwwrite(UNITS_TRAIT_FLAGS + uid * 4, oldFlags | FLAG_RES_CONTAINER);
+    var val = wread(u + 0xD0);
+    dwwrite(UNITS_TRAIT_FLAGS + uid * 4, oldFlags);
+    return val;
+}
+
+// Configure a newly spawned exhaust unit:
+//   - Lock CUnit+0x20 bit 0x08 to suppress Walking(11)/WalkingToIdle(12) on isc#125
+//   - Switch Tank/Goliath to Flingy physics (MoveControl=0) so they roll & turn smoothly
+//   - Set initial emerald/steam polarity and immediately fire anim 20 to escape Init
+function configureExhaustUnit(u, uid, steamMode) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0x20, bread(u + 0x20) | MOVE_NO_WALK_ANIM);
+    if (uid == UID_TANK) {
+        bwrite(u + 0x27, 0);
+        dwwrite(u + 0x34, 1024);
+        wwrite(u + 0x48, 80);
+        bwrite(u + 0x22, 27);
+    } else if (uid == UID_GOLIATH) {
+        bwrite(u + 0x27, 0);
+        dwwrite(u + 0x34, 1170);
+        wwrite(u + 0x48, 80);
+        bwrite(u + 0x22, 30);
+    }
+    setSmokeMode(u, uid, steamMode);
+    triggerGasPulse(u);
+    return 1;
+}
+
+function maintainWalkGuard(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var mf = bread(u + 0x20);
+    if ((mf & MOVE_NO_WALK_ANIM) == 0) {
+        bwrite(u + 0x20, mf | MOVE_NO_WALK_ANIM);
+    }
+    return 1;
+}
+
+function getIscriptId(imgId) {
+    return dwread(IMAGES_ISCRIPT + imgId * 4);
+}
+
+function getGraphicTurns(imgId) {
+    return bread(IMAGES_TURNS + imgId);
+}
+
+function expectedSpriteForUnit(uid) {
+    if (uid == UID_BC) return 225;
+    if (uid == UID_TANK) return 240;
+    if (uid == UID_GOLIATH) return 232;
+    if (uid == UID_WRAITH) return 238;
+    return 0;
+}
+
+function isSpriteIntact(u, uid) {
+    if (isAliveUnit(u) == 0) return 0;
+    var spr = dwread(u + 0x0C);
+    if (spr == 0) return 0;
+    var sid = wread(spr + 0x08);
+    if (sid != expectedSpriteForUnit(uid)) return 0;
+    return 1;
+}

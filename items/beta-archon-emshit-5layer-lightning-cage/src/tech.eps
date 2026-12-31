@@ -1,0 +1,95 @@
+// 1997 Beta 5-Layer Archon Lightning Cage (image 547, iscript 316):
+//   Image 547 (thingy\emsHit.grp) attaches special overlay protoss\archon.lob and spawns
+//   four flipped/unflipped corner lightning arcs (images 550..553, thingy\elect02a.grp &
+//   thingy\elect02.grp) at (-49,-38), (+47,-37), (-49,+16), (+47,+16), flashing three cycles
+//   over 36 frames before all five images terminate cleanly via end.
+//
+//   Because iscript 316 omits domissiledmg, we leave stock Archon attack sprite 366 (image 548)
+//   untouched and bind image 547 to pure post-resolution spell effect sprites:
+//     - sprites.dat[0][514] (2B, stock 998): Maelstrom AoE impact sprite
+//     - sprites.dat[0][500..502] (6B, stock 979..981): Feedback kill effect sprites (S/M/L)
+//   Every write checks < 999 to satisfy the sprites.dat[0] word-pair guard.
+
+const SPRITE_IMAGE_TBL = 0x666160; // sprites.dat - Image File (2B x 517, valid < 999)
+
+const SPR_STOCK_ARCHON = 366;      // stock image 548 (left control, untouched)
+const SPR_FEEDBACK_S   = 500;      // stock image 979 (Feedback kill Small)
+const SPR_FEEDBACK_M   = 501;      // stock image 980 (Feedback kill Medium)
+const SPR_FEEDBACK_L   = 502;      // stock image 981 (Feedback kill Large)
+const SPR_MAELSTROM    = 514;      // stock image 998 (Maelstrom AoE impact)
+
+const IMG_BETA_CAGE    = 547;      // thingy\emsHit.grp + protoss\archon.lob -> 5-layer cage
+
+var saved      = 0;
+var origSpr514 = 998;
+var origSpr500 = 979;
+var origSpr501 = 980;
+var origSpr502 = 981;
+
+function writeSpriteImageSafe(sprId, imgId) {
+    if (sprId < 517 && imgId < 999) {
+        wwrite(SPRITE_IMAGE_TBL + sprId * 2, imgId);
+    }
+}
+
+function init() {
+    if (saved) return;
+    origSpr514 = wread(SPRITE_IMAGE_TBL + SPR_MAELSTROM  * 2);
+    origSpr500 = wread(SPRITE_IMAGE_TBL + SPR_FEEDBACK_S * 2);
+    origSpr501 = wread(SPRITE_IMAGE_TBL + SPR_FEEDBACK_M * 2);
+    origSpr502 = wread(SPRITE_IMAGE_TBL + SPR_FEEDBACK_L * 2);
+    saved = 1;
+}
+
+function enableBetaArchonCage() {
+    if (!saved) init();
+    writeSpriteImageSafe(SPR_MAELSTROM,  IMG_BETA_CAGE);
+    writeSpriteImageSafe(SPR_FEEDBACK_S, IMG_BETA_CAGE);
+    writeSpriteImageSafe(SPR_FEEDBACK_M, IMG_BETA_CAGE);
+    writeSpriteImageSafe(SPR_FEEDBACK_L, IMG_BETA_CAGE);
+}
+
+function restoreBetaArchonCage() {
+    if (!saved) init();
+    writeSpriteImageSafe(SPR_MAELSTROM,  origSpr514);
+    writeSpriteImageSafe(SPR_FEEDBACK_S, origSpr500);
+    writeSpriteImageSafe(SPR_FEEDBACK_M, origSpr501);
+    writeSpriteImageSafe(SPR_FEEDBACK_L, origSpr502);
+}
+
+function getSpr514Img() {
+    return wread(SPRITE_IMAGE_TBL + SPR_MAELSTROM * 2);
+}
+
+function getSpr500Img() {
+    return wread(SPRITE_IMAGE_TBL + SPR_FEEDBACK_S * 2);
+}
+
+function getSpr501Img() {
+    return wread(SPRITE_IMAGE_TBL + SPR_FEEDBACK_M * 2);
+}
+
+function getSpr502Img() {
+    return wread(SPRITE_IMAGE_TBL + SPR_FEEDBACK_L * 2);
+}
+
+function getSpr366Img() {
+    return wread(SPRITE_IMAGE_TBL + SPR_STOCK_ARCHON * 2);
+}
+
+function isBetaCageActive() {
+    if (getSpr514Img() != IMG_BETA_CAGE) return 0;
+    if (getSpr500Img() != IMG_BETA_CAGE) return 0;
+    if (getSpr501Img() != IMG_BETA_CAGE) return 0;
+    if (getSpr502Img() != IMG_BETA_CAGE) return 0;
+    return 1;
+}
+
+function isStockRestored() {
+    if (!saved) return 0;
+    if (getSpr514Img() != origSpr514) return 0;
+    if (getSpr500Img() != origSpr500) return 0;
+    if (getSpr501Img() != origSpr501) return 0;
+    if (getSpr502Img() != origSpr502) return 0;
+    return 1;
+}

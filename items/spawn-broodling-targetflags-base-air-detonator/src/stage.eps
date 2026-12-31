@@ -1,0 +1,582 @@
+// Desert Base & Sky Fleet Arena for 2-Byte Spawn Broodlings TargetFlags Unlock.
+//
+// Camera centered at (1024, 992):
+//   screen_x = world_x - 704  (640x480)
+//   screen_y = world_y - 800  (640x480; safe stage video_y 42..380 => screen_y 28..252)
+//
+// Left/Bottom-Left Arc (P1 Blue): 7 Zerg Queens at full 200/200 energy, all strictly
+//   inside 288px Spawn Broodlings range of their assigned targets and outside Bunker range:
+//     Q0 ( 64, 138) -> Command Center (320, 144)  [1500 HP Terran Building]
+//     Q1 ( 64,  62) -> Battlecruiser  (292,  56)  [ 500 HP Airborne Capital]
+//     Q2 (144,  62) -> Carrier        (420,  58)  [Airborne + 8 Interceptors]
+//     Q3 (288, 222) -> Nexus          (544,  80)  [1500 HP Protoss Building]
+//     Q4 (144, 138) -> Reaver         (420, 144)  [Robotic Ground]
+//     Q5 (144, 214) -> Archon         (420, 208)  [Pure Psionic]
+//     Q6 (220, 222) -> Bunker         (528, 192)  [4 Marines Loaded Inside]
+//
+// Controls:
+//   [J] Unlock All Targets (Air + Ground, 2B patch ON live)
+//   [K] Stock Vanilla (Ground Bio/Mech only, 2B restore live)
+//   [L] Reset Arena
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_ARENA = $L("Location 2");
+
+// Camera anchor
+const CAM_X = 1024;
+const CAM_Y = 992;
+
+// Engine addresses
+const NEXT_UNIT   = 0x628438;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8;
+
+// Orders
+const ORD_NOTHING  = 23;
+const ORD_ENTER_TR = 92;
+const ORD_HOLD     = 107;
+const STATUS_HOLD  = 0x08000000;
+
+// Virtual keys
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// 7 Red Enemy Targets (building centers grid-aligned: 4x3 -> 32k, 32m+16; 3x2 -> 32k+16, 32m)
+const CC_X      = 1024; const CC_Y      = 944;  // screen (320, 144)
+const BC_X      =  996; const BC_Y      = 856;  // screen (292,  56)
+const CAR_X     = 1124; const CAR_Y     = 858;  // screen (420,  58)
+const NEX_X     = 1248; const NEX_Y     = 880;  // screen (544,  80)
+const RVR_X     = 1124; const RVR_Y     = 944;  // screen (420, 144)
+const ARC_X     = 1124; const ARC_Y     = 1008; // screen (420, 208)
+const BNK_X     = 1232; const BNK_Y     = 992;  // screen (528, 192)
+
+// 4 Red Marines spawn immediately south of Bunker and board via Order 92
+const MAR_X     = [1200, 1222, 1244, 1266];
+const MAR_Y     = 1030;
+
+// 7 Blue Queens (P1, >=64px spacing, all inside 288px range and outside 160px Bunker range)
+const QUEEN_X   = [768, 768, 848,  992, 848,  848,  924];
+const QUEEN_Y   = [938, 862, 862, 1022, 938, 1014, 1022];
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3); // 0:J, 1:K, 2:L
+const hud     = StringBuffer(1024);
+
+// Arena unit handles
+const queens        = EUDArray(7);
+const queenCastFlag = EUDArray(7);
+const marines       = EUDArray(4);
+const prevBroodPtrs = EUDArray(24);
+const curBroodPtrs  = EUDArray(24);
+
+var ccPtr      = 0;
+var bcPtr      = 0;
+var carrierPtr = 0;
+var nexusPtr   = 0;
+var reaverPtr  = 0;
+var archonPtr  = 0;
+var bunkerPtr  = 0;
+
+// Stage state
+var tick            = 0;
+var mode            = 1;
+var ready           = 0;
+var roundNum        = 0;
+var request         = 0;
+var pendingSetup    = 0;
+var postSetupAnchor = 0;
+var combatStarted   = 0;
+var prevBroodCnt    = 0;
+var lastCarOut      = 0;
+var errors          = 0;
+
+// Exported telemetry (P8 Deaths 200..227)
+var targetFlagsNow       = 0;
+var ccKilled             = 0;
+var bcKilled             = 0;
+var carrierKilled        = 0;
+var nexusKilled          = 0;
+var reaverKilled         = 0;
+var archonKilled         = 0;
+var bunkerKilled         = 0;
+var targetsKilled        = 0;
+var broodlingsSpawned    = 0;
+var broodlingsAlive      = 0;
+var broodlingsPeak       = 0;
+var queensAlive          = 0;
+var queensCastCount      = 0;
+var queen0Energy         = 0;
+var carrierTotalPeak     = 0;
+var carrierOutPeak       = 0;
+var carrierOutAtKill     = 0;
+var interceptorsAliveNow = 0;
+var bunkerLoadedPeak     = 0;
+var marinesPoppedOut     = 0;
+var marinesAlive         = 0;
+var maxQueenDriftPx      = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function setMutualAlliance(a, b, status) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, status);
+    setcurpl(b); SetAllianceStatus(a, status);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(LOC_WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function orderHoldPosition(u) {
+    if (!T.isAlive(u)) return;
+    bwrite(u + 0x4D, ORD_HOLD);
+    bwrite(u + 0x4E, 0);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_HOLD);
+}
+
+function anchorUnit(u) {
+    if (!T.isAlive(u)) return;
+    bwrite(u + 0x4D, ORD_NOTHING);
+    bwrite(u + 0x4E, 0);
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_HOLD);
+}
+
+function orderEnterBunker(marine, bunker, bx, by) {
+    if (!T.isAlive(marine) || !T.isAlive(bunker)) return;
+    bwrite(marine + 0x4D, ORD_ENTER_TR);
+    bwrite(marine + 0x4E, 0);
+    wwrite(marine + 0x58, bx);
+    wwrite(marine + 0x5A, by);
+    dwwrite(marine + 0x5C, bunker);
+}
+
+// Synchronized [J]/[K]/[L] key bridge via unused P7/P8 alliance bits
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + KEY_J + k) != 0) {
+                if (!keyDown[k]) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 640, 768, 1440, 1120);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    // Catch any Broodling or Interceptor that wandered slightly outside LOC_ARENA
+    RemoveUnit(T.UID_BROODLING,   P1);
+    RemoveUnit(T.UID_INTERCEPTOR, P2);
+
+    ccPtr      = 0;
+    bcPtr      = 0;
+    carrierPtr = 0;
+    nexusPtr   = 0;
+    reaverPtr  = 0;
+    archonPtr  = 0;
+    bunkerPtr  = 0;
+    for (var i = 0; i < 7; i++) {
+        queens[i]        = 0;
+        queenCastFlag[i] = 0;
+    }
+    for (var m = 0; m < 4; m++) marines[m] = 0;
+    for (var b = 0; b < 24; b++) {
+        prevBroodPtrs[b] = 0;
+        curBroodPtrs[b]  = 0;
+    }
+    prevBroodCnt = 0;
+}
+
+function resetMetrics() {
+    ready                = 0;
+    combatStarted        = 0;
+    lastCarOut           = 0;
+    ccKilled             = 0;
+    bcKilled             = 0;
+    carrierKilled        = 0;
+    nexusKilled          = 0;
+    reaverKilled         = 0;
+    archonKilled         = 0;
+    bunkerKilled         = 0;
+    targetsKilled        = 0;
+    broodlingsSpawned    = 0;
+    broodlingsAlive      = 0;
+    broodlingsPeak       = 0;
+    queensAlive          = 0;
+    queensCastCount      = 0;
+    queen0Energy         = 0;
+    carrierTotalPeak     = 0;
+    carrierOutPeak       = 0;
+    carrierOutAtKill     = 0;
+    interceptorsAliveNow = 0;
+    bunkerLoadedPeak     = 0;
+    marinesPoppedOut     = 0;
+    marinesAlive         = 0;
+    maxQueenDriftPx      = 0;
+}
+
+function applyMode(nextMode) {
+    mode = nextMode;
+    if (mode != 0) {
+        T.enableAllTargetBroodlings();
+        if (ready != 0 && combatStarted == 0) {
+            combatStarted = 1;
+            setMutualAlliance(P1, P2, Enemy);
+        }
+    } else {
+        T.restoreBroodlingTargetFlags();
+    }
+}
+
+function beginReset() {
+    roundNum += 1;
+    clearArena();
+    resetMetrics();
+    setMutualAlliance(P1, P2, Ally);
+    pendingSetup    = 2;
+    postSetupAnchor = 0;
+    aimCamera();
+}
+
+function finishSetup() {
+    // Re-assert Human player type on P2 so stock Computer Guard never hijacks staged units
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+
+    // Hold Ally briefly while 4 Marines step into Bunker
+    setMutualAlliance(P1, P2, Ally);
+
+    // 1) 7 Red Enemy Targets
+    ccPtr      = spawnChecked(T.UID_CC,      P2, CC_X,  CC_Y);
+    bcPtr      = spawnChecked(T.UID_BC,      P2, BC_X,  BC_Y);
+    carrierPtr = spawnChecked(T.UID_CARRIER, P2, CAR_X, CAR_Y);
+    nexusPtr   = spawnChecked(T.UID_NEXUS,   P2, NEX_X, NEX_Y);
+    reaverPtr  = spawnChecked(T.UID_REAVER,  P2, RVR_X, RVR_Y);
+    archonPtr  = spawnChecked(T.UID_ARCHON,  P2, ARC_X, ARC_Y);
+    bunkerPtr  = spawnChecked(T.UID_BUNKER,  P2, BNK_X, BNK_Y);
+
+    // Anchor Battlecruiser (fires lasers in place) & Archon (stays pinned on click spot)
+    orderHoldPosition(bcPtr);
+    anchorUnit(archonPtr);
+
+    // Load 8 Interceptors into Carrier via standard trigger
+    if (carrierPtr != 0) {
+        setBox(LOC_WORK, CAR_X, CAR_Y, 64);
+        ModifyUnitHangarCount(8, 1, T.UID_CARRIER, P2, LOC_WORK);
+    }
+
+    // 4 Red Marines board Bunker immediately
+    for (var m = 0; m < 4; m++) {
+        var mp = spawnChecked(T.UID_MARINE, P2, MAR_X[m], MAR_Y);
+        marines[m] = mp;
+        orderEnterBunker(mp, bunkerPtr, BNK_X, BNK_Y);
+    }
+
+    // 2) 7 Blue Zerg Queens at full 200/200 energy, anchored on Hold Position
+    for (var q = 0; q < 7; q++) {
+        var qp = spawnChecked(T.UID_QUEEN, P1, QUEEN_X[q], QUEEN_Y[q]);
+        queens[q] = qp;
+        orderHoldPosition(qp);
+    }
+    setloc(LOC_ARENA, 640, 768, 1440, 1120);
+    ModifyUnitEnergy(All, T.UID_QUEEN, P1, LOC_ARENA, 100);
+
+    // Re-anchor 2 frames after CreateUnit so initial order queue drains cleanly
+    postSetupAnchor = 2;
+    aimCamera();
+}
+
+function sampleTelemetry() {
+    targetFlagsNow = T.currentTargetFlags();
+
+    // Check target survival / kills (only once setup is active)
+    if (pendingSetup == 0 && roundNum > 0) {
+        if (ccPtr != 0 && !T.isAliveOfType(ccPtr, T.UID_CC))             ccKilled = 1;
+        if (bcPtr != 0 && !T.isAliveOfType(bcPtr, T.UID_BC))             bcKilled = 1;
+        if (nexusPtr != 0 && !T.isAliveOfType(nexusPtr, T.UID_NEXUS))    nexusKilled = 1;
+        if (reaverPtr != 0 && !T.isAliveOfType(reaverPtr, T.UID_REAVER)) reaverKilled = 1;
+        if (archonPtr != 0 && !T.isAliveOfType(archonPtr, T.UID_ARCHON)) archonKilled = 1;
+        if (bunkerPtr != 0 && !T.isAliveOfType(bunkerPtr, T.UID_BUNKER)) bunkerKilled = 1;
+
+        if (carrierPtr != 0) {
+            if (T.isAliveOfType(carrierPtr, T.UID_CARRIER)) {
+                var cIn  = T.getCarrierInHangar(carrierPtr);
+                var cOut = T.getCarrierOutHangar(carrierPtr);
+                var cTot = cIn + cOut;
+                if (cTot > carrierTotalPeak) carrierTotalPeak = cTot;
+                if (cOut > carrierOutPeak)   carrierOutPeak   = cOut;
+                lastCarOut = cOut;
+            } else if (carrierKilled == 0) {
+                carrierKilled    = 1;
+                carrierOutAtKill = lastCarOut;
+            }
+        }
+    }
+
+    targetsKilled = ccKilled + bcKilled + carrierKilled + nexusKilled
+                  + reaverKilled + archonKilled + bunkerKilled;
+
+    // Marines & Bunker load / spill-out tracking
+    var bLoaded = 0;
+    var mAlive  = 0;
+    var mOut    = 0;
+    for (var m = 0; m < 4; m++) {
+        var mp = marines[m];
+        if (T.isAliveOfType(mp, T.UID_MARINE)) {
+            mAlive += 1;
+            if (bunkerKilled == 0 && T.isInBunker(mp, bunkerPtr)) {
+                bLoaded += 1;
+            } else if (T.isOutsideUnit(mp)) {
+                mOut += 1;
+            }
+        }
+    }
+    marinesAlive = mAlive;
+    if (bLoaded > bunkerLoadedPeak) bunkerLoadedPeak = bLoaded;
+    if (bunkerKilled != 0 && mOut > marinesPoppedOut) marinesPoppedOut = mOut;
+
+    // Queens energy, casts, and position stability
+    var qAl   = 0;
+    var qCast = 0;
+    var drift = maxQueenDriftPx;
+    for (var q = 0; q < 7; q++) {
+        var qp = queens[q];
+        if (T.isAliveOfType(qp, T.UID_QUEEN)) {
+            qAl += 1;
+            var en = T.getEnergyWhole(qp);
+            if (q == 0) queen0Energy = en;
+            if (queenCastFlag[q] == 0 && en < 120) {
+                queenCastFlag[q] = 1;
+            }
+            if (queenCastFlag[q] == 0) {
+                var d = absDiff(T.getX(qp), QUEEN_X[q]) + absDiff(T.getY(qp), QUEEN_Y[q]);
+                if (d > drift) drift = d;
+            }
+        }
+        if (queenCastFlag[q] != 0) qCast += 1;
+    }
+    queensAlive     = qAl;
+    queensCastCount = qCast;
+    maxQueenDriftPx = drift;
+
+    // Count newly spawned P1 Broodlings & live P2 Interceptors
+    var curBrd = 0;
+    var curInt = 0;
+    foreach (ptr, epd : EUDLoopUnit2()) {
+        if (T.isAlive(ptr)) {
+            var ow = bread(ptr + 0x4C);
+            var ut = wread(ptr + 0x64);
+            if (ow == 0 && ut == T.UID_BROODLING) {
+                if (curBrd < 24) {
+                    curBroodPtrs[curBrd] = ptr;
+                    curBrd += 1;
+                }
+            } else if (ow == 1 && ut == T.UID_INTERCEPTOR) {
+                curInt += 1;
+            }
+        }
+    }
+    for (var ci = 0; ci < curBrd; ci++) {
+        var bp = curBroodPtrs[ci];
+        var seen = 0;
+        for (var pi = 0; pi < prevBroodCnt; pi++) {
+            if (prevBroodPtrs[pi] == bp) seen = 1;
+        }
+        if (seen == 0) broodlingsSpawned += 1;
+    }
+    for (var k = 0; k < curBrd; k++) prevBroodPtrs[k] = curBroodPtrs[k];
+    prevBroodCnt         = curBrd;
+    broodlingsAlive      = curBrd;
+    interceptorsAliveNow = curInt;
+    if (curBrd > broodlingsPeak) broodlingsPeak = curBrd;
+
+    // Ready gate: Bunker loaded with all 4 Marines, Carrier loaded with 8 Interceptors, all 7 Queens ready
+    if (ready == 0 && pendingSetup == 0 && roundNum > 0 &&
+        bLoaded == 4 && carrierTotalPeak >= 8 && qAl == 7) {
+        ready = 1;
+        if (mode != 0 && combatStarted == 0) {
+            combatStarted = 1;
+            setMutualAlliance(P1, P2, Enemy);
+        }
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2 && roundNum == 0) {
+        T.enableAllTargetBroodlings();
+        mode = 1;
+        beginReset();
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1)      applyMode(1);
+        else if (r == 2) applyMode(0);
+        else             beginReset();
+        sampleTelemetry();
+        return;
+    }
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) finishSetup();
+        sampleTelemetry();
+        return;
+    }
+
+    if (postSetupAnchor > 0) {
+        postSetupAnchor -= 1;
+        if (postSetupAnchor == 0) {
+            orderHoldPosition(bcPtr);
+            anchorUnit(archonPtr);
+            for (var q = 0; q < 7; q++) orderHoldPosition(queens[q]);
+        }
+    }
+
+    // Keep staged Archon pinned on its spot so it does not chase early Broodlings off-click
+    if (archonPtr != 0 && T.isAliveOfType(archonPtr, T.UID_ARCHON) && T.getOrder(archonPtr) != ORD_NOTHING) {
+        anchorUnit(archonPtr);
+    }
+
+    sampleTelemetry();
+}
+
+function initStage() {
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+    RemoveUnit("(any unit)", P12);
+
+    // Keep P2 as Human-type so Computer Guard AI never moves staged targets off screen coordinates
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+    wwrite(ALLIES + 6, 0);
+
+    setMutualAlliance(P1, P2, Ally);
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible anchors prevent victory/defeat & provide supply
+    var a1 = spawnRaw(T.UID_DEPOT, P1, 160, 160);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | T.STATUS_INVINCIBLE);
+    var a2 = spawnRaw(T.UID_DEPOT, P2, 288, 160);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | T.STATUS_INVINCIBLE);
+    var a3 = spawnRaw(T.UID_DEPOT, P2, 384, 160);
+    if (a3 != 0) dwwrite(a3 + 0xDC, dwread(a3 + 0xDC) | T.STATUS_INVINCIBLE);
+
+    // Permanent arena illumination outside LOC_ARENA (y = 704 / 1152)
+    const revX = [768, 1024, 1280];
+    for (var i = 0; i < 3; i++) {
+        setBox(LOC_WORK, revX[i],  704, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+        setBox(LOC_WORK, revX[i], 1152, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    }
+
+    T.saveStockFlags();
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, mode,                 201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, roundNum,             203);
+    SetDeaths(P8, SetTo, targetFlagsNow,       204);
+    SetDeaths(P8, SetTo, ccKilled,             205);
+    SetDeaths(P8, SetTo, bcKilled,             206);
+    SetDeaths(P8, SetTo, carrierKilled,        207);
+    SetDeaths(P8, SetTo, nexusKilled,          208);
+    SetDeaths(P8, SetTo, reaverKilled,         209);
+    SetDeaths(P8, SetTo, archonKilled,         210);
+    SetDeaths(P8, SetTo, bunkerKilled,         211);
+    SetDeaths(P8, SetTo, targetsKilled,        212);
+    SetDeaths(P8, SetTo, broodlingsSpawned,    213);
+    SetDeaths(P8, SetTo, broodlingsAlive,      214);
+    SetDeaths(P8, SetTo, broodlingsPeak,       215);
+    SetDeaths(P8, SetTo, queensAlive,          216);
+    SetDeaths(P8, SetTo, queensCastCount,      217);
+    SetDeaths(P8, SetTo, queen0Energy,         218);
+    SetDeaths(P8, SetTo, carrierTotalPeak,     219);
+    SetDeaths(P8, SetTo, carrierOutPeak,       220);
+    SetDeaths(P8, SetTo, carrierOutAtKill,     221);
+    SetDeaths(P8, SetTo, interceptorsAliveNow, 222);
+    SetDeaths(P8, SetTo, bunkerLoadedPeak,     223);
+    SetDeaths(P8, SetTo, marinesPoppedOut,     224);
+    SetDeaths(P8, SetTo, marinesAlive,         225);
+    SetDeaths(P8, SetTo, maxQueenDriftPx,      226);
+    SetDeaths(P8, SetTo, errors,               227);
+}
+
+function drawHud() {
+    observe();
+    if (roundNum == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode != 0) {
+        hud.printfAt(9, "\x03Spawn Broodlings: \x07ALL TARGETS (Air + Bldg + All)\x04 | \x03Kills: \x07{}/7\x04 | \x03Broodlings: \x07{}",
+            targetsKilled, broodlingsSpawned);
+        hud.printAt(10, "\x07[J] Unlock All Targets   \x04[K] Stock Vanilla   [L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Spawn Broodlings: \x04Stock Mode (Rejects Bldg / Air / Robo / Archon) | \x03Kills: \x04{}/7",
+            targetsKilled);
+        hud.printAt(10, "\x04[J] Unlock All Targets   \x07[K] Stock Vanilla   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

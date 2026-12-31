@@ -1,0 +1,524 @@
+// Bright Ice World Snow Studio Parade for 1997 Debug Portrait #61 + 5-Track Orphan Voice Vault:
+//   - Zero gunfire, zero explosions, zero combat noise -> 100% studio audio clarity!
+//   - Unified portrait focus: selected Jim Raynor (Vulture, uid=19) starts in crisp 4K HD (13),
+//     flips live via [J] to 1997 low-res nbiker Idle ("F 00"), then holds portrait #61 across
+//     all 5 sealed archive WAVs via [K] to showcase unmistakable "F 00" <-> "T 00" lip-sync!
+//   - Silent snow spotlight parade synced to each sealed archive voice:
+//       1) Jim Raynor (Vulture)     -> high-speed snow loop during urvdth00.wav (1.96s)
+//       2) Norad II (Battlecruiser) -> majestic broadside glide during frigate\shoot2.wav (1.19s)
+//       3) Zerg Overlord            -> aerial snow sweep during zovpss01.wav (1.56s)
+//       4) Protoss Arbiter          -> glides center cloaking allies during pabyes03.wav (2.08s)
+//       5) Twin High Templars       -> shimmering motion-trail arc during ptesum00.wav (2.84s)
+//
+// Controls ([H]/[J]/[K]/[L] synchronized via QueueGameCommand 0x0E):
+//   [H] 4K HD Stock   : Restore Jim Raynor cleanly back to stock 4K HD portrait (13)
+//   [J] 1997 Portrait : Flip selected Raynor live to 1997 nbiker Idle ("F 00")
+//   [K] Voice Vault   : Launch 5-track 0 KB sealed archive broadcast + silent snow parade
+//   [L] Reset Stage   : Restore stock portrait & respawn studio snow parade
+import tech as T;
+
+const WORK           = $L("Location 1");
+const LOC_PING       = $L("Location 2");
+const LOC_ARENA      = $L("Location 4");
+
+// Camera centered at (1024, 960):
+//   screen_x (640x480) = 320 + (world_x - 1024)  -> world_x = 704 + screen_x
+//   screen_y (640x480) = 192 + (world_y - 960)   -> world_y = 768 + screen_y
+// Safe playfield video_y [42, 380] -> screen_y [28, 253] -> world_y [796, 1021].
+const CAM_X          = 1024;
+const CAM_Y          = 960;
+
+// Clean 5-actor studio parade formation on bright snow (screen_x [120..524], screen_y [76..160])
+const RAYNOR_X       = 824;   // screen (120, 144) — clicked cleanly at start
+const RAYNOR_Y       = 912;
+const NORAD_X        = 908;   // screen (204, 80)
+const NORAD_Y        = 848;
+const OVERLORD_X     = 1016;  // screen (312, 76)
+const OVERLORD_Y     = 844;
+const ARBITER_X      = 1124;  // screen (420, 80)
+const ARBITER_Y      = 848;
+const HT1_X          = 1204;  // screen (500, 108)
+const HT1_Y          = 876;
+const HT2_X          = 1228;  // screen (524, 156)
+const HT2_Y          = 924;
+
+// Unit IDs
+const UID_RAYNOR_V     = 19;
+const UID_NORAD_II     = 29;
+const UID_OVERLORD     = 42;
+const UID_HIGH_TEMPLAR = 67;
+const UID_ARBITER      = 71;
+const UID_REVEALER     = 101;
+const UID_DEPOT        = 109;
+const UID_PYLON        = 156;
+
+// Orders & flags
+const ORD_MOVE         = 6;
+const ORD_HOLD         = 107;
+const STATUS_CLOAKED   = 0x00000300; // Cloaked (0x100) | RequiresDetection (0x200)
+const STATUS_INVINC    = 0x04000000;
+
+// Logical addresses
+const FIRST_EMPTY      = 0x628438;
+const SEL_P1           = 0x6284E8;
+const UPG_SC_LVL       = 0x58D2B0; // P1 SC upgrade levels [0..45]
+const ALLIES           = 0x58D634;
+const KEYS             = 0x596A18;
+
+// Stage modes
+const MODE_STOCK       = 1;  // [H] 4K HD Stock Baseline
+const MODE_NBIKER      = 2;  // [J] 1997 Port 61 Idle ("F 00")
+const MODE_VAULT       = 3;  // [K] 5-Track 0 KB Sealed Voice Vault + Silent Parade
+
+const VK_KEYS          = [0x48, 0x4A, 0x4B, 0x4C]; // [H], [J], [K], [L]
+const INPUT            = Db(8);
+const keyDown          = EUDArray(4);
+const hud              = StringBuffer(1024);
+
+// Parade showcase actors
+var raynor             = 0;
+var norad              = 0;
+var overlord           = 0;
+var arbiter            = 0;
+var ht1                = 0;
+var ht2                = 0;
+
+// Stage state & telemetry
+var tick               = 0;
+var roundNum           = 0;
+var ready              = 0;
+var mode               = 1;
+var modeAge            = 0;
+var vaultAge           = 0;
+var request            = 0;
+var errors             = 0;
+
+var selCode            = 0;  // 1=Raynor, 2=Norad, 3=Overlord, 4=Arbiter, 5=HT
+var raynorCruise       = 0;
+var actorsAlive        = 0;
+var paradeMovedMask    = 0;  // bit0=Raynor, bit1=Norad, bit2=Overlord, bit3=Arbiter, bit4=HTs
+var cloakedAlliesPeak  = 0;
+var restoredChecked    = 0;
+var talkingActive      = 0;  // 1 during active TalkingPortrait ("T 00"), 0 during Idle ("F 00")
+var talkTicksLeft      = 0;
+var talkTransitions    = 0;
+var idleReturnCount    = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(FIRST_EMPTY);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(FIRST_EMPTY) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function makeInvinc(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INVINC);
+}
+
+function faceDir(u, dir256) {
+    if (T.isAlive(u) == 0) return;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+}
+
+function setHoldFacing(u, dir256) {
+    if (T.isAlive(u) == 0) return;
+    faceDir(u, dir256);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function issueMove(u, tx, ty) {
+    if (T.isAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+// Synchronized key bridge for [H]=1, [J]=2, [K]=3, [L]=4 using unused P6/P7/P8 alliance bits
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 10;
+    links |= ((n >> 1) & 1) << 12;
+    links |= ((n >> 2) & 1) << 14;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 4; k++) {
+            if (bread(KEYS + VK_KEYS[k]) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 5) & 1)
+          + ((bread(ALLIES + 6) & 1) * 2)
+          + ((bread(ALLIES + 7) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 5, 0);
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        request = n;
+    }
+}
+
+function fireTrack(spotlightUnit, trackId, durationMs, durationTicks) {
+    var px = CAM_X;
+    var py = CAM_Y;
+    if (T.isAlive(spotlightUnit) == 1) {
+        px = wread(spotlightUnit + 0x28);
+        py = wread(spotlightUnit + 0x2A);
+    }
+    setBox(LOC_PING, px, py, 16);
+    T.fireVaultBroadcast(LOC_PING, trackId, durationMs);
+    talkingActive = 1;
+    talkTicksLeft = durationTicks;
+    talkTransitions += 1;
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 640, 736, 1408, 1088);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    raynor   = 0;
+    norad    = 0;
+    overlord = 0;
+    arbiter  = 0;
+    ht1      = 0;
+    ht2      = 0;
+}
+
+function resetMetrics() {
+    ready             = 0;
+    mode              = MODE_STOCK;
+    modeAge           = 0;
+    vaultAge          = 0;
+    selCode           = 0;
+    raynorCruise      = 0;
+    actorsAlive       = 0;
+    paradeMovedMask   = 0;
+    cloakedAlliesPeak = 0;
+    talkingActive     = 0;
+    talkTicksLeft     = 0;
+    talkTransitions   = 0;
+    idleReturnCount   = 0;
+    T.resetBroadcastStats();
+}
+
+function spawnArena() {
+    clearArena();
+    resetMetrics();
+
+    // Always start cleanly with stock 4K HD Jim Raynor portrait (13)
+    T.restoreOriginal();
+
+    // Spawn 6 peaceful showcase heroes (zero enemy units, zero weapons fired, zero combat noise).
+    // Leave Arbiter's initial Order 130 (InitializingArbiter) untouched so its Cloaking Field engages!
+    raynor = spawnChecked(UID_RAYNOR_V, P1, RAYNOR_X, RAYNOR_Y);
+    setHoldFacing(raynor, 64);
+
+    norad = spawnChecked(UID_NORAD_II, P1, NORAD_X, NORAD_Y);
+    setHoldFacing(norad, 96);
+
+    overlord = spawnChecked(UID_OVERLORD, P1, OVERLORD_X, OVERLORD_Y);
+    setHoldFacing(overlord, 128);
+
+    arbiter = spawnChecked(UID_ARBITER, P1, ARBITER_X, ARBITER_Y);
+    faceDir(arbiter, 160);
+
+    ht1 = spawnChecked(UID_HIGH_TEMPLAR, P1, HT1_X, HT1_Y);
+    setHoldFacing(ht1, 192);
+
+    ht2 = spawnChecked(UID_HIGH_TEMPLAR, P1, HT2_X, HT2_Y);
+    setHoldFacing(ht2, 192);
+
+    aimCamera();
+    if (errors == 0 && raynor != 0 && norad != 0 && overlord != 0 && arbiter != 0 && ht1 != 0 && ht2 != 0) {
+        ready = 1;
+    }
+}
+
+function checkMoved(u, ox, oy) {
+    if (T.isAlive(u) == 0) return 0;
+    var x = wread(u + 0x28);
+    var y = wread(u + 0x2A);
+    var dx = (x >= ox) ? (x - ox) : (ox - x);
+    var dy = (y >= oy) ? (y - oy) : (oy - y);
+    return (dx + dy >= 24) ? 1 : 0;
+}
+
+function updateTelemetry() {
+    var alive = 0;
+    var cloaked = 0;
+    if (T.isAlive(raynor)   == 1) { alive += 1; if ((dwread(raynor + 0xDC)   & STATUS_CLOAKED) != 0) cloaked += 1; }
+    if (T.isAlive(norad)    == 1) { alive += 1; if ((dwread(norad + 0xDC)    & STATUS_CLOAKED) != 0) cloaked += 1; }
+    if (T.isAlive(overlord) == 1) { alive += 1; if ((dwread(overlord + 0xDC) & STATUS_CLOAKED) != 0) cloaked += 1; }
+    if (T.isAlive(arbiter)  == 1) { alive += 1; }
+    if (T.isAlive(ht1)      == 1) { alive += 1; if ((dwread(ht1 + 0xDC)      & STATUS_CLOAKED) != 0) cloaked += 1; }
+    if (T.isAlive(ht2)      == 1) { alive += 1; if ((dwread(ht2 + 0xDC)      & STATUS_CLOAKED) != 0) cloaked += 1; }
+    actorsAlive = alive;
+    if (cloaked > cloakedAlliesPeak) cloakedAlliesPeak = cloaked;
+
+    if (checkMoved(raynor,   RAYNOR_X,   RAYNOR_Y)   == 1) paradeMovedMask |= 1;
+    if (checkMoved(norad,    NORAD_X,    NORAD_Y)    == 1) paradeMovedMask |= 2;
+    if (checkMoved(overlord, OVERLORD_X, OVERLORD_Y) == 1) paradeMovedMask |= 4;
+    if (checkMoved(arbiter,  ARBITER_X,  ARBITER_Y)  == 1) paradeMovedMask |= 8;
+    if (checkMoved(ht1,      HT1_X,      HT1_Y)      == 1) paradeMovedMask |= 16;
+
+    // Selection inspection via P1 selection slot 0
+    var sel0 = dwread(SEL_P1);
+    var sc = 0;
+    if (sel0 != 0) {
+        if (sel0 == raynor)                    sc = 1;
+        else if (sel0 == norad)                sc = 2;
+        else if (sel0 == overlord)             sc = 3;
+        else if (sel0 == arbiter)              sc = 4;
+        else if (sel0 == ht1 || sel0 == ht2)   sc = 5;
+    }
+    selCode = sc;
+
+    // Mirror TalkingPortrait ("T 00") -> Idle ("F 00") return transitions cleanly
+    if (talkTicksLeft > 0) {
+        talkTicksLeft -= 1;
+        if (talkTicksLeft == 0) {
+            talkingActive = 0;
+            idleReturnCount += 1;
+        }
+    }
+}
+
+function stepParade() {
+    if (ready == 0) return;
+
+    // Cut 1: Once Jim Raynor Vulture is selected in 4K HD baseline, glide smoothly into snow runway
+    if (mode == MODE_STOCK && selCode == 1 && raynorCruise == 0) {
+        raynorCruise = 1;
+        issueMove(raynor, 948, 924);
+    }
+
+    // Cut 2: [J] 1997 Portrait #61 Idle ("F 00") — Raynor curves into center spotlight in dead silence
+    if (mode == MODE_NBIKER) {
+        modeAge += 1;
+        if (modeAge == 1) {
+            issueMove(raynor, 1024, 956);
+        }
+    }
+
+    // Cut 3-6: [K] 5-Track 0 KB Sealed Archive Voice Vault — 100% Silent Snow Parade!
+    // Portrait stays locked on #61 ("nbiker") throughout so every track cleanly flips:
+    //   "F 00" (Idle) -> "T 00" (Talking lip-sync) -> "F 00" (0.35s+ breathing gap)!
+    if (mode == MODE_VAULT) {
+        vaultAge += 1;
+
+        // Track 1 (@1, 1.962s): sound\terran\raynorv\urvdth00.wav (Cut Raynor Vulture death)
+        //   Spotlight: Jim Raynor Vulture whips a fast loop across bright center snow!
+        if (vaultAge == 1) {
+            if (T.isNbikerActive() == 0) T.applyNbikerPortrait();
+            fireTrack(raynor, 1, 1960, 47);
+            issueMove(raynor, 1128, 932);
+        } else if (vaultAge == 24) {
+            issueMove(raynor, 924, 964);
+        }
+
+        // Track 2 (@56, +2.31s -> 0.35s F00 gap; 1.187s): sound\terran\frigate\shoot2.wav (1997 Alpha Frigate!)
+        //   Spotlight: Norad II Battlecruiser glides forward into center stage & pivots broadside!
+        else if (vaultAge == 56) {
+            fireTrack(norad, 2, 1190, 28);
+            issueMove(norad, 976, 920);
+        }
+
+        // Track 3 (@93, +1.55s -> 0.37s F00 gap; 1.559s): sound\zerg\overlord\zovpss01.wav (Sealed Overlord Pissed #1)
+        //   Spotlight: Zerg Overlord sweeps forward over the central snow plaza!
+        else if (vaultAge == 93) {
+            fireTrack(overlord, 3, 1560, 37);
+            issueMove(overlord, 1044, 944);
+        }
+
+        // Track 4 (@139, +1.93s -> 0.37s F00 gap; 2.084s): sound\protoss\arbiter\pabyes03.wav ("For the Conclave.")
+        //   Spotlight: Protoss Arbiter glides into center, silently cloaking Raynor, Norad II & Overlord!
+        else if (vaultAge == 139) {
+            fireTrack(arbiter, 4, 2080, 50);
+            issueMove(arbiter, 1016, 924);
+        }
+
+        // Track 5 (@197, +2.44s -> 0.35s F00 gap; 2.844s): sound\misc\ptesum00.wav (Cut Protoss Templar Summon!)
+        //   Spotlight: Twin High Templars glide on shimmering energy trails into the cloaked center!
+        //   After 68f (2.84s), portrait returns cleanly to "F 00" Idle for the final 0.8s contrast!
+        else if (vaultAge == 197) {
+            fireTrack(ht1, 5, 2840, 68);
+            issueMove(ht1, 1084, 896);
+            issueMove(ht2, 1084, 964);
+            issueMove(raynor, 960, 956);
+        } else if (vaultAge == 234) {
+            issueMove(ht1, 1052, 900);
+            issueMove(ht2, 1052, 956);
+        }
+    }
+}
+
+function initStage() {
+    T.saveOriginal();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    // 100% peaceful studio ceasefire: P1 & P2 mutually allied
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+    bwrite(ALLIES + 5, 0);
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+
+    // Upgrade Overlord speed (Pneumatized Carapace, upgrade 26) for smooth aerial glide
+    bwrite(UPG_SC_LVL + 26, 1);
+
+    // Off-stage Map Revealers for permanent full snow arena vision
+    setBox(WORK,  768, 704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible anchors prevent victory/defeat across resets
+    makeInvinc(spawnChecked(UID_DEPOT, P1, 160, 160));
+    makeInvinc(spawnChecked(UID_PYLON, P2, 320, 160));
+
+    roundNum = 1;
+    spawnArena();
+    updateTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            // [H] 4K HD Stock Restore
+            T.clearTalkingPortrait();
+            talkingActive = 0;
+            talkTicksLeft = 0;
+            T.restoreOriginal();
+            mode = MODE_STOCK;
+            modeAge = 0;
+            if (T.isRestored() == 1) restoredChecked = 1;
+        } else if (r == 2) {
+            // [J] Live Flip to 1997 Unused Portrait #61 (Idle "F 00")
+            T.applyNbikerPortrait();
+            T.clearTalkingPortrait();
+            talkingActive = 0;
+            talkTicksLeft = 0;
+            mode = MODE_NBIKER;
+            modeAge = 0;
+        } else if (r == 3) {
+            // [K] Launch 5-Track 0 KB Sealed Voice Vault + Silent Snow Parade
+            if (T.isNbikerActive() == 0) T.applyNbikerPortrait();
+            mode = MODE_VAULT;
+            vaultAge = 0;
+        } else {
+            // [L] Full Clean Reset & Restore
+            T.clearTalkingPortrait();
+            roundNum += 1;
+            spawnArena();
+        }
+        updateTelemetry();
+        return;
+    }
+
+    stepParade();
+    updateTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                         200);
+    SetDeaths(P8, SetTo, roundNum,                     201);
+    SetDeaths(P8, SetTo, ready,                        202);
+    SetDeaths(P8, SetTo, mode,                         203);
+    SetDeaths(P8, SetTo, T.getPortraitId(UID_RAYNOR_V),204);
+    SetDeaths(P8, SetTo, T.getOriginalPortrait(),      205);
+    SetDeaths(P8, SetTo, T.isNbikerActive(),           206);
+    SetDeaths(P8, SetTo, T.isRestored(),               207);
+    SetDeaths(P8, SetTo, T.getCampaignIndex(),         208);
+    SetDeaths(P8, SetTo, T.getRefreshCount(),          209);
+    SetDeaths(P8, SetTo, T.getBroadcastCount(),        210);
+    SetDeaths(P8, SetTo, T.getSeenTrackMask(),         211);
+    SetDeaths(P8, SetTo, T.getLastTrackId(),           212);
+    SetDeaths(P8, SetTo, selCode,                      213);
+    SetDeaths(P8, SetTo, actorsAlive,                  214);
+    SetDeaths(P8, SetTo, paradeMovedMask,              215);
+    SetDeaths(P8, SetTo, cloakedAlliesPeak,            216);
+    SetDeaths(P8, SetTo, talkingActive,                217);
+    SetDeaths(P8, SetTo, talkTransitions,              218);
+    SetDeaths(P8, SetTo, idleReturnCount,              219);
+    SetDeaths(P8, SetTo, restoredChecked,              220);
+    SetDeaths(P8, SetTo, errors,                       227);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    var trk = T.getLastTrackId();
+    if (mode == MODE_STOCK) {
+        hud.printAt(9, "\x03Portrait: \x074K HD Jim Raynor (Stock)\x04 | Press [J] for 1997 Fallback Portrait");
+        hud.printAt(10, "\x07[H] 4K HD Stock   \x04[J] 1997 Portrait   \x04[K] Voice Vault (5)   \x04[L] Reset");
+    } else if (mode == MODE_NBIKER) {
+        hud.printAt(9, "\x03Portrait: \x071997 Unused Cyborg [Idle F 00]\x04 | Sole Un-Remastered Portrait");
+        hud.printAt(10, "\x04[H] 4K HD Stock   \x07[J] 1997 Portrait   \x04[K] Voice Vault (5)   \x04[L] Reset");
+    } else {
+        if (talkingActive == 0 && trk == 5) {
+            hud.printAt(9, "\x03Vault Complete (0 KB): \x071997 Cyborg [Idle F 00]\x04 | T 00 -> F 00 Clean Return");
+        } else if (trk == 1) {
+            hud.printAt(9, "\x03Vault 1/5 (0 KB): \x071997 Cyborg [Talk T 00]\x04 | Cut Raynor Vulture Death");
+        } else if (trk == 2) {
+            hud.printAt(9, "\x03Vault 2/5 (0 KB): \x071997 Cyborg [Talk T 00]\x04 | 1997 Alpha Frigate Cannon");
+        } else if (trk == 3) {
+            hud.printAt(9, "\x03Vault 3/5 (0 KB): \x071997 Cyborg [Talk T 00]\x04 | Sealed Overlord Pissed Voice");
+        } else if (trk == 4) {
+            hud.printAt(9, "\x03Vault 4/5 (0 KB): \x071997 Cyborg [Talk T 00]\x04 | Cut Arbiter: For the Conclave");
+        } else if (trk == 5) {
+            hud.printAt(9, "\x03Vault 5/5 (0 KB): \x071997 Cyborg [Talk T 00]\x04 | Cut Templar Summon Harmony");
+        } else {
+            hud.printAt(9, "\x03Voice Vault (0 KB): \x075 Sealed Archive Voices Ready");
+        }
+        hud.printAt(10, "\x04[H] 4K HD Stock   \x04[J] 1997 Portrait   \x07[K] Voice Vault (5)   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

@@ -1,0 +1,74 @@
+// 1997 Beta Black Missile Turret
+//
+// The turret head artwork (image 297) holds 34 frames: two complete sets of 17 directions.
+//   - frames  0..16 : the silver head every normal game shows
+//   - frames 17..33 : a black head, drawn for every direction, that the stock animation never plays
+//
+// How it works (no per-frame work, full backup & restore):
+//   - The head image runs animation script 224, which shows frame 17 and then holds it. The engine
+//     adds the facing direction to that base frame, so the head turns through 17..33 and never
+//     falls back to a silver frame. One base frame for the whole life of the unit = no flicker.
+//   - Script 224 does not turn or shoot by itself, so the turret's shadow image runs the stock
+//     head script 120 instead. That script keeps the radar sweep and the anti-air fire alive.
+//   - Script 224 also adds a small unrelated ground shadow (image 407). Script 250 on that image
+//     removes it two frames after creation.
+//   - Each image copies its script when it is created. Apply, create the turret, then restore:
+//     black and silver turrets live side by side and later turrets are normal again.
+
+const IMAGE_FULLISC_TBL = 0x66D4D8; // images.dat, Use Full Iscript (1 byte each)
+const IMAGE_ISCRIPT_TBL = 0x66EC48; // images.dat, Iscript ID (4 bytes each)
+
+const IMG_TURRET_HEAD   = 297;
+const IMG_TURRET_SHADOW = 298;
+const IMG_EXTRA_SHADOW  = 407;
+
+const ISC_HOLD_FRAME_17 = 224;
+const ISC_TURN_AND_FIRE = 120;
+const ISC_VANISH        = 250;
+
+var saved = 0;
+var origIscHead     = 0;
+var origFullHead    = 0;
+var origIscShadow   = 0;
+var origFullShadow  = 0;
+var origIscExtra    = 0;
+
+function init() {
+    if (saved != 0) return;
+    origIscHead    = dwread(IMAGE_ISCRIPT_TBL + IMG_TURRET_HEAD   * 4);
+    origFullHead   = bread(IMAGE_FULLISC_TBL  + IMG_TURRET_HEAD);
+    origIscShadow  = dwread(IMAGE_ISCRIPT_TBL + IMG_TURRET_SHADOW * 4);
+    origFullShadow = bread(IMAGE_FULLISC_TBL  + IMG_TURRET_SHADOW);
+    origIscExtra   = dwread(IMAGE_ISCRIPT_TBL + IMG_EXTRA_SHADOW  * 4);
+    saved = 1;
+}
+
+// Turrets created after this call have the black head.
+function applyBlackTurret() {
+    init();
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_TURRET_HEAD   * 4, ISC_HOLD_FRAME_17);
+    bwrite(IMAGE_FULLISC_TBL  + IMG_TURRET_HEAD,       0);
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_TURRET_SHADOW * 4, ISC_TURN_AND_FIRE);
+    bwrite(IMAGE_FULLISC_TBL  + IMG_TURRET_SHADOW,     1);
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_EXTRA_SHADOW  * 4, ISC_VANISH);
+}
+
+// Turrets created after this call are the normal silver ones. Existing black turrets stay black.
+function restoreStock() {
+    init();
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_TURRET_HEAD   * 4, origIscHead);
+    bwrite(IMAGE_FULLISC_TBL  + IMG_TURRET_HEAD,       origFullHead);
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_TURRET_SHADOW * 4, origIscShadow);
+    bwrite(IMAGE_FULLISC_TBL  + IMG_TURRET_SHADOW,     origFullShadow);
+    dwwrite(IMAGE_ISCRIPT_TBL + IMG_EXTRA_SHADOW  * 4, origIscExtra);
+}
+
+function isStockRestored() {
+    if (saved == 0) return 0;
+    if (dwread(IMAGE_ISCRIPT_TBL + IMG_TURRET_HEAD   * 4) != origIscHead)    return 0;
+    if (bread(IMAGE_FULLISC_TBL  + IMG_TURRET_HEAD)       != origFullHead)   return 0;
+    if (dwread(IMAGE_ISCRIPT_TBL + IMG_TURRET_SHADOW * 4) != origIscShadow)  return 0;
+    if (bread(IMAGE_FULLISC_TBL  + IMG_TURRET_SHADOW)     != origFullShadow) return 0;
+    if (dwread(IMAGE_ISCRIPT_TBL + IMG_EXTRA_SHADOW  * 4) != origIscExtra)   return 0;
+    return 1;
+}

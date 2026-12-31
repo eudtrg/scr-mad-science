@@ -1,0 +1,544 @@
+// Three-act Desert showcase for Tri-Race 33% Terran Burn & SCV Firefighter Brigade.
+//
+// Only 6 static DAT bytes are patched once (Nexus + Hatchery Terran race bit, Hatchery Mechanical):
+//   - [H] Scene 1 — Full-Shield Protoss Nexus Spontaneous Burn-to-Explosion vs Vanilla Gateway:
+//       Left: Patched Nexus starts at 7/750 HP with 750/750 FULL SHIELDS -> erupts in roaring red
+//       flames, drains HP down to 0, and explodes with 750/750 full shields completely untouched!
+//       Right: Unpatched Vanilla Gateway starts at 7/500 HP with 500/500 full shields -> loses 0 HP
+//       and survives indefinitely!
+//   - [J] Scene 2 — Zerg Hatchery Regeneration vs 5x Stronger Terran Burn-to-Explosion:
+//       Left: Unpatched Vanilla Zerg Lair starts at 6/1800 HP -> Zerg regeneration (+4/256 per tick)
+//       heals it upward and keeps it alive!
+//       Right: Patched Zerg Hatchery starts at 6/1250 HP -> Terran burn (-20/256) overwhelms its own
+//       Zerg regen (+4/256) 5:1 (net -16/256 per tick) and burns it to explosion in ~3.5s!
+//   - [K] Scene 3 — Tri-Race SCV Firefighter Brigade (Simultaneous Extinguish & Weld Repair!):
+//       All 3 race headquarters (Protoss Nexus, Zerg Hatchery, Terran Command Center) roar in red
+//       flames at 28% HP. Nine SCVs (3 per HQ) rush in with stock Repair, spending real minerals,
+//       throwing welding sparks, extinguishing all 3 fires past 34% HP, and repairing all 3!
+//   - [L] Reset current scene cleanly (verifying clean DAT patch restore + re-apply).
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_AREA = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_H     = 0x48;
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+// Three clean Desert spots on one 64x64 map (prevents Scene 2 Zerg creep from blocking Scene 3 HQs!)
+// Safe stage world_y = CAM_Y - 140 .. CAM_Y + 35:
+const CAM1_X = 1024;
+const CAM1_Y = 576;   // safe wy = 436..611 (buildings at wy=528: 480..576)
+const CAM2_X = 1024;
+const CAM2_Y = 1088;  // safe wy = 948..1123 (buildings at wy=1040: 992..1088)
+const CAM3_X = 1024;
+const CAM3_Y = 1600;  // safe wy = 1460..1635 (HQs at wy=1520: 1472..1568, SCVs at wy=1588)
+
+const SC_NEXUS = 1; // [H]
+const SC_HATCH = 2; // [J]
+const SC_SCV   = 3; // [K]
+
+const PH_BURN   = 1;
+const PH_REPAIR = 2;
+const PH_DONE   = 3;
+
+// Scene 3 ([K]) 12 SCVs (4 per HQ: Nexus@(800,1520), Hatchery@(1024,1520), CC@(1248,1520))
+const S3_SCV_N = 12;
+const S3_SCV_X = [748, 782, 818, 852,  972, 1006, 1042, 1076,  1196, 1230, 1266, 1300];
+const S3_SCV_Y = [1586, 1586, 1586, 1586,  1586, 1586, 1586, 1586,  1586, 1586, 1586, 1586];
+
+const hud    = StringBuffer(1024);
+const scvPtr = EUDArray(12);
+
+var p1Anchor = 0;
+var p2Anchor = 0;
+
+var s1Nexus   = 0;
+var s1Gateway = 0;
+var s1Pylon   = 0;
+
+var s2Lair    = 0;
+var s2Hatch   = 0;
+
+var s3Nexus   = 0;
+var s3Hatch   = 0;
+var s3Cc      = 0;
+
+var tick      = 0;
+var scene     = 1;
+var phase     = 1;
+var phaseAge  = 0;
+var ready     = 0;
+var roundNum  = 0;
+var setupStep = 0;
+
+var keyHPrev = 0;
+var keyJPrev = 0;
+var keyKPrev = 0;
+var keyLPrev = 0;
+
+var s1InitRaw       = 0;
+var s1CtrlInitRaw   = 0;
+var s2LairInitRaw   = 0;
+var s2HatchInitRaw  = 0;
+var s3OreStart      = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var patchedBytes    = 0;
+var restoreTestOk   = 0;
+var s1NexusHp       = 0;
+var s1NexusShield   = 0;
+var s1NexusDead     = 0;
+var s1NexusShAtEnd  = 0;
+var s1CtrlRawDelta  = 0;
+var s1CtrlAlive     = 0;
+var s2LairRawGain   = 0;
+var s2LairAlive     = 0;
+var s2HatchHp       = 0;
+var s2HatchDead     = 0;
+var s3RepairScvs    = 0;
+var s3OreSpent      = 0;
+var s3NexusHp       = 0;
+var s3HatchHp       = 0;
+var s3CcHp          = 0;
+var s3ExtingCount   = 0;
+var s3NexusExt      = 0;
+var s3HatchExt      = 0;
+var s3CcExt         = 0;
+var errors          = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    var cx = CAM1_X;
+    var cy = CAM1_Y;
+    if (scene == SC_HATCH)    { cx = CAM2_X; cy = CAM2_Y; }
+    else if (scene == SC_SCV) { cx = CAM3_X; cy = CAM3_Y; }
+    boxLoc(LOC_WORK, cx, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function setupAlliancesAndVision() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(LOC_WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearSceneUnits() {
+    RemoveUnit(T.UID_NEXUS,    P1);
+    RemoveUnit(T.UID_GATEWAY,  P1);
+    RemoveUnit(T.UID_PYLON,    P1);
+    RemoveUnit(T.UID_HATCHERY, P1);
+    RemoveUnit(T.UID_LAIR,     P1);
+    RemoveUnit(T.UID_CC,       P1);
+    RemoveUnit(T.UID_SCV,      P1);
+    RemoveUnit(T.UID_LARVA,    P1);
+
+    s1Nexus   = 0;
+    s1Gateway = 0;
+    s1Pylon   = 0;
+    s2Lair    = 0;
+    s2Hatch   = 0;
+    s3Nexus   = 0;
+    s3Hatch   = 0;
+    s3Cc      = 0;
+    for (var i = 0; i < S3_SCV_N; i++) {
+        scvPtr[i] = 0;
+    }
+}
+
+function resetMetrics() {
+    phaseAge       = 0;
+    ready          = 0;
+    s1InitRaw      = 0;
+    s1CtrlInitRaw  = 0;
+    s2LairInitRaw  = 0;
+    s2HatchInitRaw = 0;
+    s3OreStart     = 0;
+
+    s1NexusHp      = 0;
+    s1NexusShield  = 0;
+    s1NexusDead    = 0;
+    s1NexusShAtEnd = 0;
+    s1CtrlRawDelta = 0;
+    s1CtrlAlive    = 0;
+    s2LairRawGain  = 0;
+    s2LairAlive    = 0;
+    s2HatchHp      = 0;
+    s2HatchDead    = 0;
+    s3RepairScvs   = 0;
+    s3OreSpent     = 0;
+    s3NexusHp      = 0;
+    s3HatchHp      = 0;
+    s3CcHp         = 0;
+    s3ExtingCount  = 0;
+    s3NexusExt     = 0;
+    s3HatchExt     = 0;
+    s3CcExt        = 0;
+}
+
+function spawnScene1NexusBurn() {
+    T.enableTerranBurnPatch();
+    // Left: Patched Terran-flagged Nexus (4x3 aligned at 896,528) — 7/750 HP + 750/750 FULL SHIELDS!
+    s1Nexus = spawnUnit(T.UID_NEXUS, P1, 896, 528, 48);
+    boxLoc(LOC_WORK, 896, 528, 64);
+    ModifyUnitHitPoints(All, T.UID_NEXUS, P1, LOC_WORK, 1);   // ignites roaring red flames natively!
+    ModifyUnitShields(All,   T.UID_NEXUS, P1, LOC_WORK, 100); // 750/750 full shields!
+    if (s1Nexus != 0) {
+        dwwrite(s1Nexus + 0x08, 1760); // 6.875 HP -> burns out in 88 frames (~3.67s) at 20/256 HP/f!
+        s1InitRaw = 1760;
+    }
+
+    // Right: Unpatched Vanilla Protoss Gateway (4x3 aligned at 1152,528) — same 7 HP + 500/500 full shields!
+    s1Gateway = spawnUnit(T.UID_GATEWAY, P1, 1152, 528, 48);
+    s1Pylon   = spawnUnit(T.UID_PYLON,   P1, 1248, 480, 32); // keeps Gateway powered
+    boxLoc(LOC_WORK, 1152, 528, 64);
+    ModifyUnitHitPoints(All, T.UID_GATEWAY, P1, LOC_WORK, 1);
+    ModifyUnitShields(All,   T.UID_GATEWAY, P1, LOC_WORK, 100);
+    if (s1Gateway != 0) {
+        dwwrite(s1Gateway + 0x08, 1760); // identical 6.875 HP -> stays 1760 forever (0 burn!)
+        s1CtrlInitRaw = 1760;
+    }
+}
+
+function spawnScene2HatchBurn() {
+    // Temporarily spawn Hatchery with stock Zerg race so repeat [L] resets work even on lingering creep!
+    T.restoreTerranBurnPatch();
+    // Left: Unpatched Vanilla Zerg Lair (4x3 at 896,1040) — 6/1800 HP, regenerates +4/256 HP/f & survives!
+    s2Lair = spawnUnit(T.UID_LAIR, P1, 896, 1040, 48);
+    boxLoc(LOC_WORK, 896, 1040, 64);
+    ModifyUnitHitPoints(All, T.UID_LAIR, P1, LOC_WORK, 1);
+    if (s2Lair != 0) {
+        dwwrite(s2Lair + 0x08, 1408); // 5.5 HP -> climbs steadily via Zerg regen!
+        s2LairInitRaw = 1408;
+    }
+
+    // Right: Zerg Hatchery (4x3 at 1152,1040), immediately switched to Terran burn patch!
+    s2Hatch = spawnUnit(T.UID_HATCHERY, P1, 1152, 1040, 48);
+    T.enableTerranBurnPatch();
+    boxLoc(LOC_WORK, 1152, 1040, 64);
+    ModifyUnitHitPoints(All, T.UID_HATCHERY, P1, LOC_WORK, 1); // ignites roaring flames natively!
+    if (s2Hatch != 0) {
+        dwwrite(s2Hatch + 0x08, 1408); // 5.5 HP -> net -16/256 HP/f -> explodes in 88 frames (~3.67s)!
+        s2HatchInitRaw = 1408;
+    }
+    RemoveUnit(T.UID_LARVA, P1);
+}
+
+function spawnScene3TriRaceScv() {
+    SetResources(P1, SetTo, 5000, Ore);
+    SetResources(P1, SetTo, 5000, Gas);
+    s3OreStart = 5000;
+
+    // Three race HQs side-by-side at wy=1520 (7-tile spacing -> Nexus & CC stay outside Hatchery creep!)
+    T.restoreTerranBurnPatch();
+    s3Nexus = spawnUnit(T.UID_NEXUS,    P1,  800, 1520, 48);
+    s3Hatch = spawnUnit(T.UID_HATCHERY, P1, 1024, 1520, 48);
+    s3Cc    = spawnUnit(T.UID_CC,       P1, 1248, 1520, 48);
+    T.enableTerranBurnPatch();
+
+    setloc(LOC_AREA, 704, 1440, 1344, 1600);
+    ModifyUnitHitPoints(All, T.UID_NEXUS,    P1, LOC_AREA, 30);  // 225/750 HP + 750/750 full shield!
+    ModifyUnitShields(All,   T.UID_NEXUS,    P1, LOC_AREA, 100);
+    ModifyUnitHitPoints(All, T.UID_HATCHERY, P1, LOC_AREA, 30);  // 375/1250 HP!
+    ModifyUnitHitPoints(All, T.UID_CC,       P1, LOC_AREA, 30);  // 450/1500 HP!
+    RemoveUnit(T.UID_LARVA, P1);
+
+    // 12 SCV firefighters lined up directly below each burning HQ (4 per building)
+    for (var i = 0; i < S3_SCV_N; i++) {
+        scvPtr[i] = spawnUnit(T.UID_SCV, P1, S3_SCV_X[i], S3_SCV_Y[i], 4);
+    }
+}
+
+function beginScene(sc) {
+    roundNum += 1;
+    scene = sc;
+    clearSceneUnits();
+    resetMetrics();
+    phase = PH_BURN;
+    setupStep = 1;
+    aimCamera();
+}
+
+function pollKeys() {
+    var hDown = bread(VK_ARRAY + KEY_H);
+    var jDown = bread(VK_ARRAY + KEY_J);
+    var kDown = bread(VK_ARRAY + KEY_K);
+    var lDown = bread(VK_ARRAY + KEY_L);
+    var res = 0;
+    if (hDown != 0 && keyHPrev == 0)      res = 1;
+    else if (jDown != 0 && keyJPrev == 0) res = 2;
+    else if (kDown != 0 && keyKPrev == 0) res = 3;
+    else if (lDown != 0 && keyLPrev == 0) res = 4;
+    keyHPrev = hDown;
+    keyJPrev = jDown;
+    keyKPrev = kDown;
+    keyLPrev = lDown;
+    return res;
+}
+
+function sampleTelemetry() {
+    patchedBytes = T.countPatchedBytes();
+
+    if (scene == SC_NEXUS) {
+        if (s1Nexus != 0) {
+            if (T.isAlive(s1Nexus) != 0) {
+                s1NexusHp      = T.getHp(s1Nexus);
+                s1NexusShield  = T.getShield(s1Nexus);
+                s1NexusShAtEnd = s1NexusShield;
+            } else {
+                s1NexusHp   = 0;
+                s1NexusDead = 1;
+            }
+        }
+        if (s1Gateway != 0 && T.isAlive(s1Gateway) != 0) {
+            s1CtrlAlive = 1;
+            var cur = T.getRawHp(s1Gateway);
+            if (s1CtrlInitRaw >= cur) s1CtrlRawDelta = s1CtrlInitRaw - cur;
+            else                      s1CtrlRawDelta = cur - s1CtrlInitRaw;
+        } else {
+            s1CtrlAlive = 0;
+        }
+        return;
+    }
+
+    if (scene == SC_HATCH) {
+        if (s2Lair != 0 && T.isAlive(s2Lair) != 0) {
+            s2LairAlive = 1;
+            var lr = T.getRawHp(s2Lair);
+            if (lr >= s2LairInitRaw) s2LairRawGain = lr - s2LairInitRaw;
+        } else {
+            s2LairAlive = 0;
+        }
+        if (s2Hatch != 0) {
+            if (T.isAlive(s2Hatch) != 0) {
+                s2HatchHp = T.getHp(s2Hatch);
+            } else {
+                s2HatchHp   = 0;
+                s2HatchDead = 1;
+            }
+        }
+        return;
+    }
+
+    if (scene == SC_SCV) {
+        var rCnt = 0;
+        for (var i = 0; i < S3_SCV_N; i++) {
+            var u = scvPtr[i];
+            if (u != 0 && T.isAlive(u) != 0 && T.getOrder(u) == T.ORD_REPAIR) rCnt += 1;
+        }
+        if (rCnt > s3RepairScvs) s3RepairScvs = rCnt;
+
+        var curOre = dwread(0x57F0F0);
+        if (s3OreStart >= curOre) s3OreSpent = s3OreStart - curOre;
+
+        if (s3Nexus != 0 && T.isAlive(s3Nexus) != 0) {
+            s3NexusHp = T.getHp(s3Nexus);
+            // 34% of 750 = 255 HP -> above 260 HP fire stops & damage overlay stage rises > 0!
+            if (s3NexusHp >= 270 && T.getDamageStage(s3Nexus) > 0) s3NexusExt = 1;
+        }
+        if (s3Hatch != 0 && T.isAlive(s3Hatch) != 0) {
+            s3HatchHp = T.getHp(s3Hatch);
+            // 34% of 1250 = 425 HP -> above 450 HP fire stops & damage overlay stage rises > 0!
+            if (s3HatchHp >= 450 && T.getDamageStage(s3Hatch) > 0) s3HatchExt = 1;
+        }
+        if (s3Cc != 0 && T.isAlive(s3Cc) != 0) {
+            s3CcHp = T.getHp(s3Cc);
+            // 34% of 1500 = 510 HP -> above 540 HP fire stops & damage overlay stage rises > 0!
+            if (s3CcHp >= 540 && T.getDamageStage(s3Cc) > 0) s3CcExt = 1;
+        }
+        s3ExtingCount = s3NexusExt + s3HatchExt + s3CcExt;
+    }
+}
+
+function initStage() {
+    setupAlliancesAndVision();
+
+    // Verify clean enable -> restore -> re-enable lifecycle of the 6-byte static DAT patch!
+    T.enableTerranBurnPatch();
+    var pOk = (T.countPatchedBytes() == 6) ? 1 : 0;
+    T.restoreTerranBurnPatch();
+    var rOk = T.isAllRestored();
+    T.enableTerranBurnPatch();
+    if (pOk != 0 && rOk != 0 && T.countPatchedBytes() == 6) {
+        restoreTestOk = 1;
+    }
+
+    // Off-screen invincible anchors prevent premature Victory/Defeat
+    p1Anchor = spawnUnit(T.UID_DEPOT, P1, 176, 160, 48);
+    boxLoc(LOC_WORK, 176, 160, 48);
+    SetInvincibility(Enable, T.UID_DEPOT, P1, LOC_WORK);
+
+    p2Anchor = spawnUnit(T.UID_PYLON, P2, 160, 1888, 48);
+    boxLoc(LOC_WORK, 160, 1888, 48);
+    SetInvincibility(Enable, T.UID_PYLON, P2, LOC_WORK);
+
+    beginScene(SC_NEXUS);
+    sampleTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+
+    var key = pollKeys();
+    if (key == 1)      { beginScene(SC_NEXUS); sampleTelemetry(); return; }
+    else if (key == 2) { beginScene(SC_HATCH); sampleTelemetry(); return; }
+    else if (key == 3) { beginScene(SC_SCV);   sampleTelemetry(); return; }
+    else if (key == 4) {
+        // [L] Reset also exercises clean restore -> re-apply!
+        T.restoreTerranBurnPatch();
+        if (T.isAllRestored() == 0) errors += 1;
+        T.enableTerranBurnPatch();
+        beginScene(scene);
+        sampleTelemetry();
+        return;
+    }
+
+    if (setupStep > 0) {
+        if (setupStep == 1) {
+            setupAlliancesAndVision();
+            aimCamera();
+            setupStep = 2;
+        } else if (setupStep == 2) {
+            if (scene == SC_NEXUS)     spawnScene1NexusBurn();
+            else if (scene == SC_HATCH) spawnScene2HatchBurn();
+            else                        spawnScene3TriRaceScv();
+            setupStep = 3;
+        } else if (setupStep == 3) {
+            setupStep = 0;
+            ready = 1;
+        }
+        sampleTelemetry();
+        return;
+    }
+
+    phaseAge += 1;
+    sampleTelemetry();
+
+    // ---- Scene 1 ([H]): Full-shield Nexus burns to explosion (~3.7s) vs Vanilla Gateway (0 loss) ----
+    if (scene == SC_NEXUS) {
+        if (phase == PH_BURN) {
+            if (s1NexusDead != 0 || phaseAge >= 120) {
+                phase = PH_DONE;
+                phaseAge = 0;
+            }
+        }
+        return;
+    }
+
+    // ---- Scene 2 ([J]): Zerg Hatchery burn beats Zerg regen 5:1 & explodes (~3.7s) vs Lair heals ----
+    if (scene == SC_HATCH) {
+        if (phase == PH_BURN) {
+            if (phaseAge % 24 == 0) RemoveUnit(T.UID_LARVA, P1);
+            if (s2HatchDead != 0 || phaseAge >= 120) {
+                phase = PH_DONE;
+                phaseAge = 0;
+            }
+        }
+        return;
+    }
+
+    // ---- Scene 3 ([K]): 12 SCVs extinguish & weld all 3 race HQs simultaneously! ----
+    if (scene == SC_SCV) {
+        if (phase == PH_BURN) {
+            // Let all 3 HQs roar in red flames for ~0.6s (14 frames) before deploying firefighters!
+            if (phaseAge >= 14) {
+                for (var i = 0; i < 4; i++) {
+                    T.orderScvRepair(scvPtr[i],     s3Nexus);
+                    T.orderScvRepair(scvPtr[i + 4], s3Hatch);
+                    T.orderScvRepair(scvPtr[i + 8], s3Cc);
+                }
+                phase = PH_REPAIR;
+                phaseAge = 0;
+            }
+        } else if (phase == PH_REPAIR) {
+            if (phaseAge % 24 == 0) RemoveUnit(T.UID_LARVA, P1);
+            // Keep welding visibly past extinguishment (~3.5s repair) so all 3 HQs drop flames cleanly!
+            if ((s3ExtingCount == 3 && s3OreSpent > 0 && phaseAge >= 78) || phaseAge >= 120) {
+                phase = PH_DONE;
+                phaseAge = 0;
+            }
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,           200);
+    SetDeaths(P8, SetTo, scene,          201);
+    SetDeaths(P8, SetTo, phase,          202);
+    SetDeaths(P8, SetTo, ready,          203);
+    SetDeaths(P8, SetTo, roundNum,       204);
+    SetDeaths(P8, SetTo, patchedBytes,   205);
+    SetDeaths(P8, SetTo, restoreTestOk,  206);
+    SetDeaths(P8, SetTo, s1NexusHp,      207);
+    SetDeaths(P8, SetTo, s1NexusShAtEnd, 208);
+    SetDeaths(P8, SetTo, s1NexusDead,    209);
+    SetDeaths(P8, SetTo, s1CtrlRawDelta, 210);
+    SetDeaths(P8, SetTo, s1CtrlAlive,    211);
+    SetDeaths(P8, SetTo, s2LairRawGain,  212);
+    SetDeaths(P8, SetTo, s2LairAlive,    213);
+    SetDeaths(P8, SetTo, s2HatchHp,      214);
+    SetDeaths(P8, SetTo, s2HatchDead,    215);
+    SetDeaths(P8, SetTo, s3RepairScvs,   216);
+    SetDeaths(P8, SetTo, s3OreSpent,     217);
+    SetDeaths(P8, SetTo, s3NexusHp,      218);
+    SetDeaths(P8, SetTo, s3HatchHp,      219);
+    SetDeaths(P8, SetTo, s3CcHp,         220);
+    SetDeaths(P8, SetTo, s3ExtingCount,  221);
+    SetDeaths(P8, SetTo, errors,         227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == SC_NEXUS) {
+        if (s1NexusDead == 0) {
+            hud.printfAt(9, "\x03Terran 33% Burn on Protoss: \x08Nexus {}/750 HP\x04 (\x07{}/750 FULL SHIELD!\x04) vs Vanilla Gateway: 0 Loss", s1NexusHp, s1NexusShield);
+        } else {
+            hud.printfAt(9, "\x08Nexus Burned & Exploded With {}/750 FULL SHIELD!\x04 | Vanilla Protoss Gateway Survived (0 Loss)", s1NexusShAtEnd);
+        }
+        hud.printAt(10, "\x07[H] Full-Shield Nexus Burn   \x04[J] Hatchery vs Regen   \x04[K] Tri-Race SCV Brigade   \x04[L] Reset");
+    } else if (scene == SC_HATCH) {
+        if (s2HatchDead == 0) {
+            hud.printfAt(9, "\x03Zerg Regen vs 5x Terran Burn: \x07Vanilla Lair Healing\x04 | \x08Patched Hatchery Burning ({}/1250 HP)", s2HatchHp);
+        } else {
+            hud.printAt(9, "\x08Terran Fire Overwhelmed Zerg Regen -> Hatchery Exploded!\x04 | \x07Vanilla Lair Regenerated & Lived");
+        }
+        hud.printAt(10, "\x04[H] Full-Shield Nexus Burn   \x07[J] Hatchery vs Regen   \x04[K] Tri-Race SCV Brigade   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03SCV Firefighters ({}/12, -{} Ore): \x07Nexus {}/750\x04 | \x07Hatch {}/1250\x04 | \x07CC {}/1500\x04 | Fires Out: \x07{}/3", s3RepairScvs, s3OreSpent, s3NexusHp, s3HatchHp, s3CcHp, s3ExtingCount);
+        hud.printAt(10, "\x04[H] Full-Shield Nexus Burn   \x04[J] Hatchery vs Regen   \x07[K] Tri-Race SCV Brigade   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

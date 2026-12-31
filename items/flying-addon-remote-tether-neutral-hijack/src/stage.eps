@@ -1,0 +1,706 @@
+// Stage choreography, bright Braxis Ice snowfield, Electric Blue P1 vs Crimson Red P12 Neutral,
+// synchronized 4-mode switching ([H]/[J]/[K]/[L]), 2-line HUD, and P8 Deaths 200..227 telemetry.
+import tech as T;
+
+const WORK      = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+
+// Camera centered at (1024, 960) so ScreenX=704 (22*32) and ScreenY=768 (24*32) are exact tile multiples:
+//   screen_x = world_x - 704  (640x480)
+//   screen_y = world_y - 768  (640x480; safe stage video_y 42..380 => screen_y 28..253 => world_y 796..1021)
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+// Modes
+const MODE_PORT_SCIFAC = 1; // [H] Starport <-> Science Facility (cleanest giant dome color-flip hook!)
+const MODE_RAX_FACTORY = 2; // [J] Barracks (zero vanilla add-ons!) <-> Factory
+const MODE_CC_INFESTED = 3; // [K] Command Center <-> Infested CC
+const MODE_TRIO_FINALE = 4; // [L] 3-Pair Simultaneous Remote Domino Finale
+
+// Single-pair pad centers (4x3 buildings):
+//   Parent pad: tx 23..26, ty 26..28 -> center (800, 880) = screen (96, 112), lifted (800, 838) = screen (96, 70)
+//   Addon  pad: tx 27..30, ty 26..28 -> center (928, 880) = screen (224, 112)
+//   Remote fly target: screen (536, 112) = world (1240, 880) -> +312px (9.75 tiles across the snow!)
+const SINGLE_PARENT_X = 800;
+const SINGLE_PARENT_Y = 880;
+const SINGLE_ADDON_X  = 928;
+const SINGLE_ADDON_Y  = 880;
+const SINGLE_FAR_X    = 1200; // +272px (8.5 tiles) east of start
+
+// Finale 3-pair wide-separation layout (0% overlap, 180px wide open snow gulf between left & right!):
+//   Left 3 grounded Blue bases (all within screen_x 6..240):
+//     Pair 0 (Top)   : CC (768, 848)       = screen (64, 80)   <-> Infested CC spawns (896, 848)  -> flies (1176, 836) = screen (472, 68)
+//     Pair 1 (Bottom): Barracks (768, 944) = screen (64, 176)  <-> Factory spawns (896, 944)      -> flies (1176, 952) = screen (472, 184)
+//     Pair 2 (Center): Starport (896, 880) = screen (192, 112) <-> Sci Facility spawns (1024, 880)-> flies (1286, 894) = screen (582, 126)
+const F0_PARENT_X = 768;  const F0_PARENT_Y = 848;
+const F0_ADDON_X  = 896;  const F0_ADDON_Y  = 848;
+const F0_FLY_X    = 1176; const F0_FLY_Y    = 836;
+
+const F1_PARENT_X = 768;  const F1_PARENT_Y = 944;
+const F1_ADDON_X  = 896;  const F1_ADDON_Y  = 944;
+const F1_FLY_X    = 1176; const F1_FLY_Y    = 952;
+
+const F2_PARENT_X = 896;  const F2_PARENT_Y = 880;
+const F2_ADDON_X  = 1024; const F2_ADDON_Y  = 880;
+const F2_FLY_X    = 1286; const F2_FLY_Y    = 894;
+
+// Orders
+const ORD_LIFTOFF = 72;
+const ORD_HOVER   = 74;
+
+// Logical addresses
+const CUNIT_BASE      = 0x59CCA8;
+const CUNIT_STRIDE    = 336;
+const CUNIT_SLOTS     = 1700;
+const NEXT_UNIT       = 0x628438;
+const ALLIES          = 0x58D634;
+const KEYS            = 0x596A18;
+const UNITS_FLINGY    = 0x6644F8;
+const FLINGY_TOP_SPD  = 0x6C9EF8;
+const FLINGY_ACCEL    = 0x6C9C78;
+const FLINGY_HALT     = 0x6C9930;
+
+const KEY_H = 0x48;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(4);
+const hud     = StringBuffer(1024);
+
+// Single-pair actors
+var parentPtr = 0;
+var addonPtr  = 0;
+
+// Finale 3-pair actors
+const finParents = EUDArray(3);
+const finAddons  = EUDArray(3);
+const finFlySent = EUDArray(3);
+
+// Stage state
+var tick         = 0;
+var mode         = 0;
+var ready        = 0;
+var roundNum     = 0;
+var request      = 0;
+var pendingSetup = 0;
+var singleStep   = 0;
+var finaleStep   = 0;
+var preplacedAir = 0;
+var initBootDone = 0;
+
+// Telemetry metrics (P8 Deaths 200..227)
+var patchReadbackOk    = 0;
+var reqProbe0          = 0;
+var reqInited          = 0;
+var parentGrounded     = 0;
+var addonOwner         = 255;
+var addonGrounded      = 0;
+var addonAirborne      = 0;
+var addonMatchesParent = 0;
+var addonX             = 0;
+var addonY             = 0;
+var addonDx            = 0;
+var phaseDocked        = 0;
+var phaseAddonAir      = 0;
+var phaseAddonFar      = 0;
+var phaseRemoteCut     = 0;
+var cutAge             = 0;
+var settleX            = 0;
+var settleY            = 0;
+var stillAfterCut      = 0;
+var trioDockedMask     = 0;
+var trioAirMask        = 0;
+var trioNeutralCount   = 0;
+var trioRedMask        = 0;
+var addonOrder         = 0;
+var addonSecOrder      = 0;
+var errors             = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+// Stage-only cruise speed boost once building lift-off completes so 9-tile flights finish crisply.
+function boostAirborneUnit(u) {
+    if (T.isAlive(u) == 0) return;
+    dwwrite(u + 0x34, 1536);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Spawn giant building as P2 (Crimson Red) while Addon bit is off, then hand to P12 Neutral.
+// Because GiveUnits to P12 preserves sprite team color slot 1 (Red), initial neutral buildings render
+// vivid Crimson Red and natively repaint to Electric Blue (slot 0) on engine docking!
+function spawnNeutralBuilding(uid, x, y) {
+    T.restoreAddonTether();
+    var u = spawnChecked(uid, P2, x, y);
+    if (u != 0) {
+        setBox(WORK, T.getX(u), T.getY(u), 32);
+        GiveUnits(1, uid, P2, WORK, P12);
+    }
+    T.enableAddonTether();
+    return u;
+}
+
+// Visual-only neutral hull repaint: when the engine detaches a P1 addon to P12 Neutral (owner 11),
+// the engine keeps the old owner's sprite color slot because P12 >= 8; sync it back to Crimson Red (slot 1)
+// strictly AFTER observing owner == 11 so Blue -> Red remote neutralization is visually unmistakable.
+function syncNeutralSpriteColor(u) {
+    if (T.isAlive(u) == 0) return;
+    if (T.getOwner(u) != 11) return;
+    var spr = dwread(u + 0x0C);
+    if (spr == 0) return;
+    if (bread(spr + 0x0A) != 1) {
+        bwrite(spr + 0x0A, 1);
+    }
+}
+
+function getSpriteColorSlot(u) {
+    if (T.isAlive(u) == 0) return 255;
+    var spr = dwread(u + 0x0C);
+    if (spr == 0) return 255;
+    return bread(spr + 0x0A);
+}
+
+function issueLiftOrder(u) {
+    if (T.isAlive(u) == 0) return;
+    if (T.isGrounded(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_LIFTOFF);
+}
+
+function parentUidForMode(m) {
+    if (m == MODE_PORT_SCIFAC) return T.UID_STARPORT;
+    if (m == MODE_RAX_FACTORY) return T.UID_BARRACKS;
+    return T.UID_CC;
+}
+
+function addonUidForMode(m) {
+    if (m == MODE_PORT_SCIFAC) return T.UID_SCI_FAC;
+    if (m == MODE_RAX_FACTORY) return T.UID_FACTORY;
+    return T.UID_INFESTED_CC;
+}
+
+function findPreplacedStarport() {
+    var ptr = CUNIT_BASE;
+    for (var i = 0; i < CUNIT_SLOTS; i++) {
+        if (bread(ptr + 0x4D) != 0 && dwread(ptr + 0x0C) != 0) {
+            if (wread(ptr + 0x64) == T.UID_STARPORT && bread(ptr + 0x4C) == 0) {
+                return ptr;
+            }
+        }
+        ptr += CUNIT_STRIDE;
+    }
+    return 0;
+}
+
+// Synchronized 4-key bridge ([H]=1, [J]=2, [K]=3, [L]=4) via unused P7/P8/P9 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7 && p != 8) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    if ((n & 1) != 0) links |= (1 << 12);
+    if ((n & 2) != 0) links |= (1 << 14);
+    if ((n & 4) != 0) links |= (1 << 16);
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function pollKey(slot, vk, cmd) {
+    if (bread(KEYS + vk) != 0) {
+        if (!keyDown[slot]) sendRequest(cmd);
+        keyDown[slot] = 1;
+    } else {
+        keyDown[slot] = 0;
+    }
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        pollKey(0, KEY_H, MODE_PORT_SCIFAC);
+        pollKey(1, KEY_J, MODE_RAX_FACTORY);
+        pollKey(2, KEY_K, MODE_CC_INFESTED);
+        pollKey(3, KEY_L, MODE_TRIO_FINALE);
+    }
+    var n = (bread(ALLIES + 6) & 1)
+          + ((bread(ALLIES + 7) & 1) * 2)
+          + ((bread(ALLIES + 8) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        bwrite(ALLIES + 8, 0);
+        request = n;
+    }
+}
+
+// Always remove parents BEFORE docked children to keep add-on pointers 100% clean.
+function clearArena() {
+    T.restoreAddonTether();
+    setloc(LOC_ARENA, 640, 736, 1440, 1120);
+    RemoveUnitAt(All, T.UID_CC,       LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_BARRACKS, LOC_ARENA, P1);
+    RemoveUnitAt(All, T.UID_STARPORT, LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)",   LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)",   LOC_ARENA, P2);
+    RemoveUnitAt(All, "(any unit)",   LOC_ARENA, P12);
+
+    parentPtr = 0;
+    addonPtr  = 0;
+    for (var i = 0; i < 3; i++) {
+        finParents[i] = 0;
+        finAddons[i]  = 0;
+        finFlySent[i] = 0;
+    }
+}
+
+function resetMetrics() {
+    ready              = 0;
+    singleStep         = 0;
+    finaleStep         = 0;
+    parentGrounded     = 0;
+    addonOwner         = 255;
+    addonGrounded      = 0;
+    addonAirborne      = 0;
+    addonMatchesParent = 0;
+    addonX             = 0;
+    addonY             = 0;
+    addonDx            = 0;
+    phaseDocked        = 0;
+    phaseAddonAir      = 0;
+    phaseAddonFar      = 0;
+    phaseRemoteCut     = 0;
+    cutAge             = 0;
+    settleX            = 0;
+    settleY            = 0;
+    stillAfterCut      = 0;
+    trioDockedMask     = 0;
+    trioAirMask        = 0;
+    trioNeutralCount   = 0;
+    trioRedMask        = 0;
+    addonOrder         = 0;
+    addonSecOrder      = 0;
+}
+
+function beginMode(nextMode) {
+    mode = nextMode;
+    roundNum += 1;
+    clearArena();
+    resetMetrics();
+    pendingSetup = 2;
+    aimCamera();
+}
+
+function finishSetup() {
+    if (mode != MODE_TRIO_FINALE) {
+        T.restoreAddonTether();
+        var pUid = parentUidForMode(mode);
+        parentPtr = spawnChecked(pUid, P1, SINGLE_PARENT_X, SINGLE_PARENT_Y);
+        issueLiftOrder(parentPtr);
+        singleStep = 1;
+        aimCamera();
+        return;
+    }
+
+    // Mode 4 [L]: 3-Pair Simultaneous Remote Domino Finale
+    // Step 0: Spawn Crimson Red Neutral Infested CC & Factory (P2 -> P12), then Blue P1 CC & Barracks -> engine auto-docks & repaints Blue!
+    T.restoreAddonTether();
+    var a0 = spawnChecked(T.UID_INFESTED_CC, P2, F0_ADDON_X, F0_ADDON_Y);
+    if (a0 != 0) { setBox(WORK, T.getX(a0), T.getY(a0), 32); GiveUnits(1, T.UID_INFESTED_CC, P2, WORK, P12); }
+    var a1 = spawnChecked(T.UID_FACTORY, P2, F1_ADDON_X, F1_ADDON_Y);
+    if (a1 != 0) { setBox(WORK, T.getX(a1), T.getY(a1), 32); GiveUnits(1, T.UID_FACTORY, P2, WORK, P12); }
+    finAddons[0] = a0;
+    finAddons[1] = a1;
+
+    T.enableAddonTether();
+    var p0 = spawnChecked(T.UID_CC,       P1, F0_PARENT_X, F0_PARENT_Y);
+    var p1 = spawnChecked(T.UID_BARRACKS, P1, F1_PARENT_X, F1_PARENT_Y);
+    finParents[0] = p0;
+    finParents[1] = p1;
+
+    // Immediately lift off both docked giant addons to free tiles tx=26..29 for Starport!
+    issueLiftOrder(a0);
+    issueLiftOrder(a1);
+    finaleStep = 1;
+    aimCamera();
+}
+
+function stepSingleMode() {
+    if (singleStep == 1) {
+        if (T.isAlive(parentPtr) != 0 && T.isGrounded(parentPtr) == 0) {
+            var aUid = addonUidForMode(mode);
+            addonPtr = spawnNeutralBuilding(aUid, SINGLE_ADDON_X, SINGLE_ADDON_Y);
+            singleStep = 2;
+        }
+        return;
+    }
+
+    if (singleStep == 2) {
+        var po = T.getOrder(parentPtr);
+        if (T.isGrounded(parentPtr) == 0
+            && po != ORD_LIFTOFF
+            && po != ORD_HOVER
+            && T.getOwner(addonPtr) == 11
+            && T.isGrounded(addonPtr) == 1
+            && patchReadbackOk == 1) {
+            ready = 1;
+            singleStep = 3;
+            aimCamera();
+        }
+        return;
+    }
+
+    if (phaseDocked == 0) {
+        if (parentGrounded == 1 && addonOwner == 0 && addonMatchesParent == 1) {
+            phaseDocked = 1;
+        }
+        return;
+    }
+
+    if (phaseAddonAir == 0) {
+        if (addonGrounded == 0 && addonAirborne == 1 && addonOwner == 0 && addonMatchesParent == 1) {
+            phaseAddonAir = 1;
+        }
+    }
+
+    if (phaseAddonAir != 0 && phaseAddonFar == 0) {
+        // Apply one-time stage cruise speed once BuildingLiftOff (Order 74) finishes
+        if (addonOrder != ORD_LIFTOFF && addonOrder != ORD_HOVER && dwread(addonPtr + 0x34) < 1536) {
+            boostAirborneUnit(addonPtr);
+        }
+        if (addonX >= SINGLE_FAR_X && addonOwner == 0 && addonMatchesParent == 1) {
+            phaseAddonFar = 1;
+        }
+    }
+
+    if (phaseAddonAir != 0 && phaseRemoteCut == 0) {
+        if (parentGrounded == 0 && addonOwner == 11 && addonMatchesParent == 0) {
+            phaseRemoteCut = 1;
+            cutAge = 0;
+            settleX = addonX;
+            settleY = addonY;
+            stillAfterCut = 0;
+        }
+    } else if (phaseRemoteCut != 0) {
+        cutAge += 1;
+        if (cutAge <= 8) {
+            settleX = addonX;
+            settleY = addonY;
+            stillAfterCut = 0;
+        } else if (addonX == settleX && addonY == settleY) {
+            stillAfterCut += 1;
+        } else {
+            settleX = addonX;
+            settleY = addonY;
+            stillAfterCut = 0;
+        }
+    }
+}
+
+function sendAirMove(u, uid, dstX, dstY) {
+    if (T.isAlive(u) == 0) return;
+    setBox(WORK, T.getX(u), T.getY(u), 32);
+    setBox(LOC_DST, dstX, dstY, 12);
+    Order(uid, P1, WORK, Move, LOC_DST);
+}
+
+function stepFinaleMode() {
+    var a0 = finAddons[0];
+    var a1 = finAddons[1];
+    var a2 = finAddons[2];
+    var p0 = finParents[0];
+    var p1 = finParents[1];
+    var p2 = finParents[2];
+
+    if (finaleStep == 1) {
+        if (T.isAlive(a0) != 0 && T.isGrounded(a0) == 0 && T.isAlive(a1) != 0 && T.isGrounded(a1) == 0) {
+            T.restoreAddonTether();
+            a2 = spawnChecked(T.UID_SCI_FAC, P2, F2_ADDON_X, F2_ADDON_Y);
+            if (a2 != 0) {
+                setBox(WORK, T.getX(a2), T.getY(a2), 32);
+                GiveUnits(1, T.UID_SCI_FAC, P2, WORK, P12);
+            }
+            finAddons[2] = a2;
+
+            T.enableAddonTether();
+            p2 = spawnChecked(T.UID_STARPORT, P1, F2_PARENT_X, F2_PARENT_Y);
+            finParents[2] = p2;
+
+            issueLiftOrder(a2);
+            finaleStep = 2;
+        }
+        return;
+    }
+
+    if (finaleStep == 2) {
+        if (finFlySent[0] == 0 && T.isAirborne(a0) != 0 && T.getOrder(a0) != ORD_LIFTOFF && T.getOrder(a0) != ORD_HOVER) {
+            boostAirborneUnit(a0);
+            sendAirMove(a0, T.UID_INFESTED_CC, F0_FLY_X, F0_FLY_Y);
+            finFlySent[0] = 1;
+        }
+        if (finFlySent[1] == 0 && T.isAirborne(a1) != 0 && T.getOrder(a1) != ORD_LIFTOFF && T.getOrder(a1) != ORD_HOVER) {
+            boostAirborneUnit(a1);
+            sendAirMove(a1, T.UID_FACTORY, F1_FLY_X, F1_FLY_Y);
+            finFlySent[1] = 1;
+        }
+        if (finFlySent[2] == 0 && T.isAirborne(a2) != 0 && T.getOrder(a2) != ORD_LIFTOFF && T.getOrder(a2) != ORD_HOVER) {
+            boostAirborneUnit(a2);
+            sendAirMove(a2, T.UID_SCI_FAC, F2_FLY_X, F2_FLY_Y);
+            finFlySent[2] = 1;
+        }
+
+        if (finFlySent[0] != 0 && finFlySent[1] != 0 && finFlySent[2] != 0) {
+            if (T.getX(a0) >= 1156 && T.getX(a1) >= 1156 && T.getX(a2) >= 1266) {
+                ready = 1;
+                finaleStep = 3;
+                aimCamera();
+            }
+        }
+    }
+}
+
+function refreshMetrics() {
+    T.syncReqTable();
+    patchReadbackOk = T.checkPatchReadback();
+    reqProbe0       = T.getReqProbe0();
+    reqInited       = T.isReqInited();
+
+    if (mode != MODE_TRIO_FINALE) {
+        syncNeutralSpriteColor(addonPtr);
+        parentGrounded = T.isGrounded(parentPtr);
+        addonOwner     = T.getOwner(addonPtr);
+        addonGrounded  = T.isGrounded(addonPtr);
+        addonAirborne  = T.isAirborne(addonPtr);
+        addonOrder     = T.getOrder(addonPtr);
+        addonSecOrder  = T.getSecOrder(addonPtr);
+        addonX         = T.getX(addonPtr);
+        addonY         = T.getY(addonPtr);
+        if (addonPtr != 0 && T.getAddonPtr(parentPtr) == addonPtr) addonMatchesParent = 1;
+        else addonMatchesParent = 0;
+
+        if (addonX > SINGLE_ADDON_X) {
+            var dx = addonX - SINGLE_ADDON_X;
+            if (dx > addonDx) addonDx = dx;
+        }
+        // Expose active addon's rendered team color slot (1=Crimson Red Neutral, 0=Electric Blue P1) in slot 226
+        finaleStep = getSpriteColorSlot(addonPtr);
+    } else {
+        var dm = 0;
+        var am = 0;
+        var nc = 0;
+        var rm = 0;
+        for (var i = 0; i < 3; i++) {
+            var pp = finParents[i];
+            var aa = finAddons[i];
+            syncNeutralSpriteColor(aa);
+            if (aa != 0 && T.getAddonPtr(pp) == aa && T.getOwner(aa) == 0) {
+                dm |= (1 << i);
+            }
+            if (aa != 0 && T.isAirborne(aa) != 0 && T.isGrounded(aa) == 0) {
+                am |= (1 << i);
+            }
+            if (aa != 0 && T.getOwner(aa) == 11 && T.getAddonPtr(pp) == 0) {
+                nc += 1;
+            }
+            if (aa != 0 && getSpriteColorSlot(aa) == 1) {
+                rm |= (1 << i);
+            }
+        }
+        trioDockedMask   = dm;
+        trioAirMask      = am;
+        trioNeutralCount = nc;
+        // Expose 3-bit Crimson Red Neutral sprite color mask in slot 226 during Mode 4 (0 -> 4 -> 6 -> 7)
+        if (finaleStep >= 3) {
+            trioRedMask = rm;
+        } else {
+            trioRedMask = 0;
+        }
+    }
+}
+
+function initStage() {
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+    bwrite(ALLIES + 8, 0);
+
+    // Stage-only accel & halt tuning for the 3 airborne add-on buildings (clean start & crisp mid-air stop)
+    var fid0 = bread(UNITS_FLINGY + T.UID_INFESTED_CC);
+    var fid1 = bread(UNITS_FLINGY + T.UID_FACTORY);
+    var fid2 = bread(UNITS_FLINGY + T.UID_SCI_FAC);
+    if (fid0 < 209) { wwrite(FLINGY_ACCEL + fid0 * 2, 256); dwwrite(FLINGY_HALT + fid0 * 4, 1280); }
+    if (fid1 < 209) { wwrite(FLINGY_ACCEL + fid1 * 2, 256); dwwrite(FLINGY_HALT + fid1 * 4, 1280); }
+    if (fid2 < 209) { wwrite(FLINGY_ACCEL + fid2 * 2, 256); dwwrite(FLINGY_HALT + fid2 * 4, 1280); }
+
+    // Off-screen daylight Map Revealers north & south of stage (outside LOC_ARENA y=736..1120)
+    setBox(WORK,  768,  704, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024,  704, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280,  704, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+    setBox(WORK,  768, 1184, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 1184, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 1184, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible Supply Depots prevent victory/defeat endings on mode switches
+    var anc1 = spawnRaw(T.UID_DEPOT, P1, 160, 160);
+    if (anc1 != 0) dwwrite(anc1 + 0xDC, dwread(anc1 + 0xDC) | 0x04000000);
+    var anc2 = spawnRaw(T.UID_DEPOT, P2, 288, 160);
+    if (anc2 != 0) dwwrite(anc2 + 0xDC, dwread(anc2 + 0xDC) | 0x04000000);
+
+    // Mode 1 opening hook: pre-placed airborne Electric Blue Starport beside Crimson Red Neutral Science Facility!
+    mode = MODE_PORT_SCIFAC;
+    roundNum = 1;
+    resetMetrics();
+
+    parentPtr = findPreplacedStarport();
+    if (parentPtr != 0 && T.isGrounded(parentPtr) == 0) {
+        preplacedAir = 1;
+        addonPtr = spawnNeutralBuilding(T.UID_SCI_FAC, SINGLE_ADDON_X, SINGLE_ADDON_Y);
+        singleStep = 2;
+    } else {
+        if (parentPtr == 0) parentPtr = spawnChecked(T.UID_STARPORT, P1, SINGLE_PARENT_X, SINGLE_PARENT_Y);
+        issueLiftOrder(parentPtr);
+        singleStep = 1;
+    }
+
+    initBootDone = 1;
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        beginMode(r);
+        return;
+    }
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) finishSetup();
+        refreshMetrics();
+        return;
+    }
+
+    refreshMetrics();
+
+    if (mode != MODE_TRIO_FINALE) {
+        stepSingleMode();
+    } else {
+        stepFinaleMode();
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, mode,               201);
+    SetDeaths(P8, SetTo, ready,              202);
+    SetDeaths(P8, SetTo, roundNum,           203);
+    SetDeaths(P8, SetTo, patchReadbackOk,    204);
+    SetDeaths(P8, SetTo, reqProbe0,          205);
+    SetDeaths(P8, SetTo, reqInited,          206);
+    SetDeaths(P8, SetTo, parentGrounded,     207);
+    SetDeaths(P8, SetTo, addonOwner,         208);
+    SetDeaths(P8, SetTo, addonGrounded,      209);
+    SetDeaths(P8, SetTo, addonAirborne,      210);
+    SetDeaths(P8, SetTo, addonMatchesParent, 211);
+    SetDeaths(P8, SetTo, addonX,             212);
+    SetDeaths(P8, SetTo, addonY,             213);
+    SetDeaths(P8, SetTo, addonDx,            214);
+    SetDeaths(P8, SetTo, phaseDocked,        215);
+    SetDeaths(P8, SetTo, phaseAddonAir,      216);
+    SetDeaths(P8, SetTo, phaseAddonFar,      217);
+    SetDeaths(P8, SetTo, phaseRemoteCut,     218);
+    SetDeaths(P8, SetTo, stillAfterCut,      219);
+    SetDeaths(P8, SetTo, trioDockedMask,     220);
+    SetDeaths(P8, SetTo, trioAirMask,        221);
+    SetDeaths(P8, SetTo, trioNeutralCount,   222);
+    SetDeaths(P8, SetTo, preplacedAir,       223);
+    SetDeaths(P8, SetTo, addonOrder,         224);
+    SetDeaths(P8, SetTo, addonSecOrder,      225);
+    if (mode != MODE_TRIO_FINALE) {
+        SetDeaths(P8, SetTo, finaleStep,     226);
+    } else {
+        SetDeaths(P8, SetTo, trioRedMask,    226);
+    }
+    SetDeaths(P8, SetTo, errors,             227);
+}
+
+function drawHud() {
+    observe();
+    if (initBootDone == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode == MODE_PORT_SCIFAC) {
+        if (phaseRemoteCut != 0) {
+            hud.printfAt(9, "\x03Starport <-> Sci Facility \x04| \x07REMOTE NEUTRALIZED MID-AIR!\x04 (Range: {}px)", addonDx);
+        } else if (phaseAddonAir != 0) {
+            hud.printfAt(9, "\x03Starport <-> Sci Facility \x04| \x07AIRBORNE TETHER ACTIVE\x04 (Dist: {}px) | Lift Starport to Cut!", addonDx);
+        } else if (phaseDocked != 0) {
+            hud.printAt(9, "\x03Starport <-> Sci Facility \x04| \x07DOCKED BLUE!\x04 Lift Sci Facility & Fly 9 Tiles East!");
+        } else {
+            hud.printAt(9, "\x03Starport <-> Sci Facility \x04| Land Blue Starport Left of Neutral Sci Facility");
+        }
+        hud.printAt(10, "\x07[H] Starport+SciFac   \x04[J] Barracks+Factory   [K] CC+InfestedCC   [L] 3-Pair Domino");
+    } else if (mode == MODE_RAX_FACTORY) {
+        if (phaseRemoteCut != 0) {
+            hud.printfAt(9, "\x03Barracks <-> Factory \x04| \x07REMOTE NEUTRALIZED MID-AIR!\x04 (Range: {}px)", addonDx);
+        } else if (phaseAddonAir != 0) {
+            hud.printfAt(9, "\x03Barracks <-> Factory \x04| \x07AIRBORNE TETHER ACTIVE\x04 (Dist: {}px) | Lift Barracks to Cut!", addonDx);
+        } else if (phaseDocked != 0) {
+            hud.printAt(9, "\x03Barracks <-> Factory \x04| \x07DOCKED BLUE!\x04 Lift Factory & Fly 9 Tiles East!");
+        } else {
+            hud.printAt(9, "\x03Barracks <-> Factory \x04| Land Blue Barracks Left of Neutral Factory to Dock");
+        }
+        hud.printAt(10, "\x04[H] Starport+SciFac   \x07[J] Barracks+Factory   \x04[K] CC+InfestedCC   [L] 3-Pair Domino");
+    } else if (mode == MODE_CC_INFESTED) {
+        if (phaseRemoteCut != 0) {
+            hud.printfAt(9, "\x03CC <-> Infested CC \x04| \x07REMOTE NEUTRALIZED MID-AIR!\x04 (Range: {}px)", addonDx);
+        } else if (phaseAddonAir != 0) {
+            hud.printfAt(9, "\x03CC <-> Infested CC \x04| \x07AIRBORNE TETHER ACTIVE\x04 (Dist: {}px) | Lift CC to Cut!", addonDx);
+        } else if (phaseDocked != 0) {
+            hud.printAt(9, "\x03CC <-> Infested CC \x04| \x07DOCKED BLUE!\x04 Lift Infested CC & Fly 9 Tiles East!");
+        } else {
+            hud.printAt(9, "\x03CC <-> Infested CC \x04| Land Blue CC Left of Neutral Infested CC to Dock");
+        }
+        hud.printAt(10, "\x04[H] Starport+SciFac   [J] Barracks+Factory   \x07[K] CC+InfestedCC   \x04[L] 3-Pair Domino");
+    } else {
+        if (trioNeutralCount >= 3) {
+            hud.printAt(9, "\x033-Pair Remote Domino \x04| \x07ALL 3 AIRBORNE GIANTS NEUTRALIZED REMOTELY (3/3)!");
+        } else if (ready != 0) {
+            hud.printfAt(9, "\x033-Pair Remote Domino \x04| Lift Left Blue Bases One by One -> Remote Neutral: \x07{}/3", trioNeutralCount);
+        } else {
+            hud.printAt(9, "\x033-Pair Remote Domino \x04| Launching 3 Tethered Blue Giants 9 Tiles Across the Snow...");
+        }
+        hud.printAt(10, "\x04[H] Starport+SciFac   [J] Barracks+Factory   [K] CC+InfestedCC   \x07[L] 3-Pair Domino");
+    }
+
+    setcurpl(cp);
+}

@@ -1,0 +1,45 @@
+// A squad of Vultures that lays a queued row of Spider Mines without stopping once.
+//
+//   1) The Spider Mine order may be queued with Shift. The icon number makes the limit of eight
+//      queued orders count for it as well.
+//   2) When a unit drives off, the game looks at the next order in its queue. If that order does not
+//      ask for a full stop, the unit does not brake at the end of the way. Mines ask for one, until now.
+//   3) A Vulture that does not brake can race past the spot, because the mine order only looks every
+//      ninth frame. With its timer held at zero it looks every frame.
+//   4) A mine drops as soon as the Vulture is within 20 pixels, so it lies right in front of it and
+//      blocks the way until it has dug itself in. The mark that miners carry lets the Vulture pass.
+//   5) The mine drops, the next order starts at once, and 2) counts again for the way to the next mine.
+//
+// The three order values count for every Vulture on the map. Call keepRolling() once per frame for
+// each Vulture that shall not stop. The first way of a queue is driven off before the queue exists,
+// so begin with a short move and queue the mines behind it.
+
+const ORD_MOVE = 6;
+const ORD_MINE = 132;
+
+const CAN_QUEUE  = 0x665700 + ORD_MINE;           // 1 byte per order
+const FULL_STOP  = 0x665100 + ORD_MINE;           // 1 byte per order
+const ORDER_ICON = 0x664EC0 + ORD_MINE * 2;       // 2 bytes per order
+const SOME_ICON  = 230;
+
+const ORDER       = 0x4D;
+const ORDERS_LEFT = 0x84;
+const ORDER_TIMER = 0x85;
+const STATUS      = 0xDC;
+const PASS_UNITS  = 0x00800000;
+
+function allowQueue() {
+    bwrite(CAN_QUEUE, 1);
+    wwrite(ORDER_ICON, SOME_ICON);
+}
+
+function brakeAtMines(yes) {
+    bwrite(FULL_STOP, yes);
+}
+
+function keepRolling(vulture) {
+    dwwrite(vulture + STATUS, dwread(vulture + STATUS) | PASS_UNITS);
+    var o = bread(vulture + ORDER);
+    if (o == ORD_MINE) bwrite(vulture + ORDER_TIMER, 0);
+    else if (o == ORD_MOVE && bread(vulture + ORDERS_LEFT) != 0) bwrite(vulture + ORDER_TIMER, 0);
+}

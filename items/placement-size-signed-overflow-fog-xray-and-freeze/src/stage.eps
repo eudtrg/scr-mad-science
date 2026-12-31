@@ -1,0 +1,1035 @@
+// Dual-mode showcase for 4-byte placement box visibility control (Desert Explored Fog):
+//   Scene 1 (Cut 1-3, 0.0-9.8s):
+//     - Cut 1 (0.0-2.7s): Explored gray fog plain looks empty while Scout Marine stands on
+//       the left edge. Marine takes 2 steps right -> all 18 ambushing Red enemies (6 Ultralisks,
+//       6 Siege Tanks, 6 Battlecruisers) pop into X-Ray view through dark fog in 1 frame!
+//     - Cut 2 (2.7-5.6s): Marine takes 2 steps back -> on natural fog refresh all 18 enemies
+//       vanish in 1 frame -> Marine steps right again -> all 18 flash back in 1 frame!
+//     - Cut 3 (5.6-9.8s): Negative signed overflow (-8192, -8192) freezes visibility ON ->
+//       Marine walks off-screen left & natural fog refresh turns the entire screen 100% dark
+//       Explored Fog (0 friendly units), yet all 18 live enemies remain visible and march!
+//   Scene 2 (Cut 4-6, 9.8-16.3s):
+//     - Cut 4-5 (9.8-13.5s): Bright sunlit friendly base (16 Marines, 2 Observers, 2 Missile
+//       Turrets, Command Center). 12 Red enemies (6 Ultralisks, 6 Siege Tanks) frozen invisible
+//       outside vision charge into broad daylight right beside 4 detectors -> 0px invisible
+//       while slaughtering Marines with visible explosions & blood, 0 friendly return shots!
+//     - Cut 6 (13.5-16.3s): Restoring the 4 placement bytes materializes all 12 ghost enemies
+//       out of thin air in 1 frame -> surviving Marines lock on immediately for an all-out clash!
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+// Unit IDs
+const UID_MARINE   = 0;
+const UID_TANK     = 5;
+const UID_BC       = 12;
+const UID_ULTRA    = 39;
+const UID_OBSERVER = 84;
+const UID_CC       = 106;
+const UID_DEPOT    = 109;
+const UID_TURRET   = 124;
+const UID_PYLON    = 156;
+
+// Orders
+const ORD_GUARD   = 2;
+const ORD_MOVE    = 6;
+const ORD_ATTACK  = 14;
+const ORD_TOWER   = 19; // TowerAttack: native engine check of target visibility bit
+const ORD_NOTHING = 23;
+const ORD_HOLD    = 107;
+
+// Engine logical addresses
+const NEXT_UNIT   = 0x628438;
+const FOG_TIMER   = 0x51CE98; // Read-only phase monitor (never written!)
+const SHARED_VIS  = 0x57F1EC;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8;
+const INVINCIBLE  = 0x04000000;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// Stage 1 (South-East plain, 100% Explored Fog): CAM1 = (1280, 1280) -> screen tx=30..49
+const CAM1_X = 1280;
+const CAM1_Y = 1280;
+
+const SCOUT_OUT_X  = 976;   // tx=30, screen_x=16 (sight reaches tx=37..38 < 39)
+const SCOUT_IN_X   = 1088;  // tx=34, screen_x=128 (sight reaches tx=41..42 >= 41)
+const SCOUT_EXIT_X = 912;   // off-screen left exit
+const SCOUT_Y      = 1232;  // ty=38.5, screen_y=144
+
+// Stage 1: 18 Red enemies (6 Ultralisks @ 1408, 6 Tanks @ 1472, 6 Battlecruisers @ 1476/1556)
+// Every unit's left_tx lands strictly inside [39..41]: 0/18 visible at OUT, 18/18 at IN!
+const S1_N     = 18;
+const W_ULTRA  = 288;   // 1408 - 144 = 1264 (tx 39)
+const W_TANK   = 416;   // 1472 - 208 = 1264 (tx 39)
+const W_BC     = 448;   // 1476 - 224 = 1252 (tx 39), 1556 - 224 = 1332 (tx 41)
+const H_XRAY   = 1024;  // 32 tiles tall -> uniform vertical trigger boundary
+
+const S1_UID = [
+    39, 39, 39, 39, 39, 39,
+     5,  5,  5,  5,  5,  5,
+    12, 12, 12, 12, 12, 12
+];
+const S1_X = [
+    1408, 1408, 1408, 1408, 1408, 1408,
+    1472, 1472, 1472, 1472, 1472, 1472,
+    1476, 1476, 1476, 1556, 1556, 1556
+];
+const S1_Y = [
+    1140, 1176, 1212, 1248, 1284, 1320,
+    1140, 1176, 1212, 1248, 1284, 1320,
+    1146, 1210, 1274, 1146, 1210, 1274
+];
+const S1_MARCH_X = [
+    1120, 1120, 1120, 1120, 1120, 1120,
+    1184, 1184, 1184, 1184, 1184, 1184,
+    1200, 1200, 1200, 1280, 1280, 1280
+];
+
+// Stage 2 (North-East bright sunlit base): CAM2 = (1280, 448) -> screen tx=30..49, ty=8..19
+const CAM2_X = 1280;
+const CAM2_Y = 448;
+
+const BASE_CC_X    = 1280;
+const BASE_CC_Y    = 352;
+const TURRET_LX    = 1144;
+const TURRET_RX    = 1416;
+const TURRET_Y     = 384;
+const OBS_LX       = 1216;
+const OBS_RX       = 1344;
+const OBS_Y        = 432;
+
+const DEF_N = 16;
+const DEF_X = [
+    1172, 1204, 1236, 1268, 1300, 1332, 1364, 1396,
+    1172, 1204, 1236, 1268, 1300, 1332, 1364, 1396
+];
+const DEF_Y = [
+    426, 426, 426, 426, 426, 426, 426, 426,
+    466, 466, 466, 466, 466, 466, 466, 466
+];
+
+// Stage 2: 12 Ghost enemies (6 Red Ultralisks + 6 Red Siege Tanks)
+// Spawned in dark fog at SE corner (1760..1888, 1664..1840), frozen with 0xE000,
+// then moved onto the sunlit left/right flanks of P1's base inside full detector coverage!
+const S2_N   = 12;
+const S2_UID = [39, 39, 39, 39, 39, 39, 5, 5, 5, 5, 5, 5];
+const S2_SPAWN_X = [
+    1760, 1760, 1760, 1824, 1824, 1824,
+    1888, 1888, 1888, 1940, 1940, 1940
+];
+const S2_SPAWN_Y = [
+    1664, 1728, 1792, 1664, 1728, 1792,
+    1664, 1728, 1792, 1664, 1728, 1792
+];
+// Sunlit flank drop points (screen_x=72..120 West, 520..568 East -> 100% bright daylight!)
+const S2_RAID_X = [
+    1080, 1080, 1080, 1480, 1480, 1480,
+    1032, 1032, 1032, 1528, 1528, 1528
+];
+const S2_RAID_Y = [
+    412, 446, 480, 412, 446, 480,
+    412, 446, 480, 412, 446, 480
+];
+
+// Off-screen visibility oracle Marines at top-left (tx=2..3, ty=2..4 -> sight ends at tx=11, ty=12)
+const ORACLE_N = 6;
+const ORACLE_X = [64, 64, 64, 96, 96, 96];
+const ORACLE_Y = [64, 96, 128, 64, 96, 128];
+
+// Phases
+const PHASE_BOOT         = 0;
+const PHASE_XRAY_ON      = 1; // Cut 1: empty dark fog -> Marine steps right -> 18 X-Ray pop-in!
+const PHASE_XRAY_RETREAT = 2; // Cut 2: Marine steps back -> R1 refresh 18 vanish -> step in flash!
+const PHASE_FREEZE_DARK  = 3; // Cut 3: 0xE000 freeze ON -> Marine leaves -> R2 dark fog, 18 stay visible!
+const PHASE_S2_SETUP     = 4; // Transition: spawn bright base + distant ghosts -> freeze OFF -> move in!
+const PHASE_GHOST_RAID   = 5; // Cut 4-5: broad daylight + 4 detectors, 0px ghosts slaughter Marines!
+const PHASE_MATERIALIZE  = 6; // Cut 6: 4B restore -> 1-frame materialize of all 12 + all-out clash!
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Permanent off-screen handles
+var p1Anchor = 0;
+var p2Anchor = 0;
+const oracles      = EUDArray(ORACLE_N);
+const oracleTarget = EUDArray(ORACLE_N);
+
+// Active stage handles
+var scoutMarine = 0;
+const s1Units   = EUDArray(S1_N);
+const s1Vis     = EUDArray(S1_N);
+
+var baseCC      = 0;
+var turretL     = 0;
+var turretR     = 0;
+var obsL        = 0;
+var obsR        = 0;
+const defUnits  = EUDArray(DEF_N);
+const defPrevHp = EUDArray(DEF_N);
+const defPrevCd = EUDArray(DEF_N);
+
+const s2Units    = EUDArray(S2_N);
+const s2Vis      = EUDArray(S2_N);
+const s2PrevCd   = EUDArray(S2_N);
+const s2PrevSub  = EUDArray(S2_N);
+
+// State & timing
+var tick          = 0;
+var phase         = 0;
+var phaseAge      = 0;
+var ready         = 0;
+var mode          = 1; // 1 = Full Demo [J], 2 = Daylight Ghost [K], 0 = Reset [L]
+var runCount      = 0;
+var request       = 0;
+var setupStep     = 0;
+var oracleBatch   = 0;
+var prevFogTimer  = 0;
+var fogWraps      = 0;
+var scoutSteppedIn = 0;
+var r1Seen        = 0;
+var r1Age         = 0;
+var reenterOrdered = 0;
+var scoutRemoved  = 0;
+var r2Seen        = 0;
+var r2Age         = 0;
+var s1MarchOrdered = 0;
+var s2Step        = 0;
+var restoreTick   = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var xrayPreVisMax        = 0; // Expected 0 (empty dark fog before Marine steps in)
+var xrayInVisMax         = 0; // Expected 18 (all 18 pop in through Explored Fog!)
+var xrayOutVisMin        = 18; // Expected 0 (all 18 vanish in 1 frame after retreat + R1!)
+var xrayReenterVisMax    = 0; // Expected 18 (all 18 flash back in!)
+var freezeDarkVisMin     = 18; // Expected 18 (all 18 stay visible after Marine gone + R2!)
+var freezeDarkVisFrames  = 0; // Frames verified at 18/18 in total darkness after R2
+var ghostInsideDaylight  = 0; // Expected 12 (all 12 inside bright sunlit base!)
+var ghostVisWhileFrozen  = 0; // Expected 0 (0px invisible even next to 4 detectors!)
+var p1TargetsWhileGhost  = 0; // Expected 0 (Marines cannot target 0px ghosts!)
+var p1ShotsWhileGhost    = 0; // Expected 0 (Marines fire 0 shots during ghost raid!)
+var ghostHits            = 0; // Expected >= 4 (Marines hit/killed by 0px ghosts!)
+var p1MarinesKilledGhost = 0; // Expected >= 2
+var ghostEnemyAttacks    = 0; // Expected >= 6
+var materializeVisMax    = 0; // Expected >= 11 (all live ghosts materialize in 1 frame!)
+var materializeFirstLag  = 0; // Frames after restore until oracle sees live ghosts (expected 1..2)
+var p1TargetsAfterRest   = 0; // Expected >= 4 (surviving Marines instantly lock on!)
+var p1ShotsAfterRest     = 0; // Expected >= 12 (all-out firefight!)
+var curVisCount          = 0;
+var errors               = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cx, cy) {
+    setBox(LOC_SRC, cx, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnUnit(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function removeExactUnit(u, uid, owner) {
+    if (!alive(u)) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    setBox(LOC_SRC, ux, uy, 16);
+    RemoveUnitAt(1, uid, LOC_SRC, owner);
+}
+
+function orderMoveUnit(u, uid, owner, dstX, dstY) {
+    if (!alive(u)) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    setBox(LOC_SRC, ux, uy, 12);
+    setBox(LOC_DST, dstX, dstY, 8);
+    Order(uid, owner, LOC_SRC, Move, LOC_DST);
+}
+
+function holdPassive(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+    bwrite(u + 0x55, 15);
+    bwrite(u + 0x56, 15);
+    var sub = dwread(u + 0x70);
+    if (sub != 0) {
+        bwrite(sub + 0x55, 15);
+        bwrite(sub + 0x56, 15);
+    }
+    if (bread(u + 0x4D) != ORD_NOTHING) {
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, ORD_NOTHING);
+    }
+}
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_K) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[2]) sendRequest(3);
+            keyDown[2] = 1;
+        } else keyDown[2] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+// Visibility oracle: off-screen P1 Marines issue TowerAttack (19) with cooldown 15.
+// The engine natively checks target's real sprite visibility mask (bit 0 = P1):
+//   visible   -> order stays 19 and orderTargetX (+0x58) updates to target X (!= 0)
+//   invisible -> order immediately drops to Guard (2) and orderTargetX stays 0
+function resetOracles() {
+    for (var o = 0; o < ORACLE_N; o++) {
+        oracleTarget[o] = 0xFFFFFFFF;
+        var om = oracles[o];
+        if (alive(om)) {
+            bwrite(om + 0x55, 15);
+            bwrite(om + 0x56, 15);
+            dwwrite(om + 0x5C, 0);
+            bwrite(om + 0x4D, ORD_NOTHING);
+        }
+    }
+    oracleBatch = 0;
+}
+
+function stepOracleS1() {
+    // 1) Collect previous frame's results
+    for (var o = 0; o < ORACLE_N; o++) {
+        var idx = oracleTarget[o];
+        var om = oracles[o];
+        if (idx < S1_N && alive(om)) {
+            if (bread(om + 0x4D) == ORD_TOWER && wread(om + 0x58) != 0) {
+                s1Vis[idx] = 1;
+            } else {
+                s1Vis[idx] = 0;
+            }
+        }
+    }
+    // 2) Dispatch next batch of 6 (3 frames = full scan of all 18 Stage 1 enemies)
+    var baseIdx = oracleBatch * ORACLE_N;
+    oracleBatch += 1;
+    if (oracleBatch >= 3) oracleBatch = 0;
+
+    for (var k = 0; k < ORACLE_N; k++) {
+        var eIdx = baseIdx + k;
+        var om2 = oracles[k];
+        var eu = s1Units[eIdx];
+        if (alive(om2) && alive(eu)) {
+            oracleTarget[k] = eIdx;
+            bwrite(om2 + 0x55, 15);
+            bwrite(om2 + 0x56, 15);
+            wwrite(om2 + 0x58, 0);
+            wwrite(om2 + 0x5A, 0);
+            dwwrite(om2 + 0x5C, eu);
+            bwrite(om2 + 0x4E, 0);
+            bwrite(om2 + 0x54, 0);
+            bwrite(om2 + 0x85, 0);
+            bwrite(om2 + 0x4D, ORD_TOWER);
+        } else {
+            oracleTarget[k] = 0xFFFFFFFF;
+            if (eIdx < S1_N) s1Vis[eIdx] = 0;
+        }
+    }
+
+    var cnt = 0;
+    for (var i = 0; i < S1_N; i++) {
+        if (s1Vis[i] != 0) cnt += 1;
+    }
+    curVisCount = cnt;
+    return cnt;
+}
+
+function stepOracleS2() {
+    // 1) Collect previous frame's results
+    for (var o = 0; o < ORACLE_N; o++) {
+        var idx = oracleTarget[o];
+        var om = oracles[o];
+        if (idx < S2_N && alive(om)) {
+            if (bread(om + 0x4D) == ORD_TOWER && wread(om + 0x58) != 0) {
+                s2Vis[idx] = 1;
+            } else {
+                s2Vis[idx] = 0;
+            }
+        }
+    }
+    // 2) Dispatch next batch of 6 (2 frames = full scan of all 12 Stage 2 enemies)
+    var baseIdx = oracleBatch * ORACLE_N;
+    oracleBatch += 1;
+    if (oracleBatch >= 2) oracleBatch = 0;
+
+    for (var k = 0; k < ORACLE_N; k++) {
+        var eIdx = baseIdx + k;
+        var om2 = oracles[k];
+        var eu = s2Units[eIdx];
+        if (alive(om2) && alive(eu)) {
+            oracleTarget[k] = eIdx;
+            bwrite(om2 + 0x55, 15);
+            bwrite(om2 + 0x56, 15);
+            wwrite(om2 + 0x58, 0);
+            wwrite(om2 + 0x5A, 0);
+            dwwrite(om2 + 0x5C, eu);
+            bwrite(om2 + 0x4E, 0);
+            bwrite(om2 + 0x54, 0);
+            bwrite(om2 + 0x85, 0);
+            bwrite(om2 + 0x4D, ORD_TOWER);
+        } else {
+            oracleTarget[k] = 0xFFFFFFFF;
+            if (eIdx < S2_N) s2Vis[eIdx] = 0;
+        }
+    }
+
+    var cnt = 0;
+    for (var i = 0; i < S2_N; i++) {
+        if (alive(s2Units[i]) && s2Vis[i] != 0) cnt += 1;
+    }
+    curVisCount = cnt;
+    return cnt;
+}
+
+function clearStage1Units() {
+    if (alive(scoutMarine)) {
+        removeExactUnit(scoutMarine, UID_MARINE, P1);
+    }
+    scoutMarine = 0;
+    RemoveUnit(UID_ULTRA, P2);
+    RemoveUnit(UID_TANK, P2);
+    RemoveUnit(UID_BC, P2);
+    for (var i = 0; i < S1_N; i++) {
+        s1Units[i] = 0;
+        s1Vis[i] = 0;
+    }
+}
+
+function clearStage2Units() {
+    RemoveUnit(UID_ULTRA, P2);
+    RemoveUnit(UID_TANK, P2);
+    RemoveUnit(UID_BC, P2);
+    RemoveUnit(UID_OBSERVER, P1);
+    RemoveUnit(UID_TURRET, P1);
+    RemoveUnit(UID_CC, P1);
+    for (var i = 0; i < DEF_N; i++) {
+        if (alive(defUnits[i])) {
+            removeExactUnit(defUnits[i], UID_MARINE, P1);
+        }
+        defUnits[i] = 0;
+        defPrevHp[i] = 0;
+        defPrevCd[i] = 0;
+    }
+    for (var k = 0; k < S2_N; k++) {
+        s2Units[k] = 0;
+        s2Vis[k] = 0;
+        s2PrevCd[k] = 0;
+        s2PrevSub[k] = 0;
+    }
+    baseCC = 0;
+    turretL = 0;
+    turretR = 0;
+    obsL = 0;
+    obsR = 0;
+}
+
+function resetMetrics() {
+    phaseAge             = 0;
+    ready                = 0;
+    scoutSteppedIn       = 0;
+    r1Seen               = 0;
+    r1Age                = 0;
+    reenterOrdered       = 0;
+    scoutRemoved         = 0;
+    r2Seen               = 0;
+    r2Age                = 0;
+    s1MarchOrdered       = 0;
+    s2Step               = 0;
+    restoreTick          = 0;
+
+    xrayPreVisMax        = 0;
+    xrayInVisMax         = 0;
+    xrayOutVisMin        = S1_N;
+    xrayReenterVisMax    = 0;
+    freezeDarkVisMin     = S1_N;
+    freezeDarkVisFrames  = 0;
+    ghostInsideDaylight  = 0;
+    ghostVisWhileFrozen  = 0;
+    p1TargetsWhileGhost  = 0;
+    p1ShotsWhileGhost    = 0;
+    ghostHits            = 0;
+    p1MarinesKilledGhost = 0;
+    ghostEnemyAttacks    = 0;
+    materializeVisMax    = 0;
+    materializeFirstLag  = 0;
+    p1TargetsAfterRest   = 0;
+    p1ShotsAfterRest     = 0;
+    curVisCount          = 0;
+}
+
+function startMode(m) {
+    mode = m;
+    runCount += 1;
+    T.restoreAll();
+    resetOracles();
+    clearStage1Units();
+    clearStage2Units();
+    resetMetrics();
+    if (m == 2) {
+        phase = PHASE_S2_SETUP;
+        s2Step = 1;
+        aimCamera(CAM2_X, CAM2_Y);
+    } else {
+        phase = PHASE_XRAY_ON;
+        setupStep = 1;
+        aimCamera(CAM1_X, CAM1_Y);
+    }
+}
+
+function spawnStage1() {
+    // Always spawn with stock placement dimensions!
+    T.restoreAll();
+    scoutMarine = spawnUnit(UID_MARINE, P1, SCOUT_OUT_X, SCOUT_Y);
+    if (alive(scoutMarine)) {
+        dwwrite(scoutMarine + 0xDC, dwread(scoutMarine + 0xDC) | INVINCIBLE);
+        bwrite(scoutMarine + 0x4D, ORD_HOLD);
+    }
+    for (var i = 0; i < S1_N; i++) {
+        var eu = spawnUnit(S1_UID[i], P2, S1_X[i], S1_Y[i]);
+        s1Units[i] = eu;
+        s1Vis[i] = 0;
+        holdPassive(eu);
+    }
+    aimCamera(CAM1_X, CAM1_Y);
+}
+
+function applyModeAXray() {
+    T.applyXray(UID_ULTRA, W_ULTRA, H_XRAY);
+    T.applyXray(UID_TANK,  W_TANK,  H_XRAY);
+    T.applyXray(UID_BC,    W_BC,    H_XRAY);
+}
+
+function applyModeCFreezeAll() {
+    T.applyFreeze(UID_ULTRA);
+    T.applyFreeze(UID_TANK);
+    T.applyFreeze(UID_BC);
+}
+
+function spawnStage2() {
+    // Always restore stock placement dimensions BEFORE spawning!
+    T.restoreAll();
+    aimCamera(CAM2_X, CAM2_Y);
+
+    // P1 Bright Sunlit Base: CC + 2 Missile Turrets + 2 Observers + 16 Marines
+    baseCC = spawnUnit(UID_CC, P1, BASE_CC_X, BASE_CC_Y);
+    if (alive(baseCC)) dwwrite(baseCC + 0xDC, dwread(baseCC + 0xDC) | INVINCIBLE);
+
+    turretL = spawnUnit(UID_TURRET, P1, TURRET_LX, TURRET_Y);
+    if (alive(turretL)) dwwrite(turretL + 0xDC, dwread(turretL + 0xDC) | INVINCIBLE);
+    turretR = spawnUnit(UID_TURRET, P1, TURRET_RX, TURRET_Y);
+    if (alive(turretR)) dwwrite(turretR + 0xDC, dwread(turretR + 0xDC) | INVINCIBLE);
+
+    obsL = spawnUnit(UID_OBSERVER, P1, OBS_LX, OBS_Y);
+    if (alive(obsL)) {
+        dwwrite(obsL + 0xDC, dwread(obsL + 0xDC) | INVINCIBLE);
+        bwrite(obsL + 0x4D, ORD_HOLD);
+    }
+    obsR = spawnUnit(UID_OBSERVER, P1, OBS_RX, OBS_Y);
+    if (alive(obsR)) {
+        dwwrite(obsR + 0xDC, dwread(obsR + 0xDC) | INVINCIBLE);
+        bwrite(obsR + 0x4D, ORD_HOLD);
+    }
+
+    for (var i = 0; i < DEF_N; i++) {
+        var dm = spawnUnit(UID_MARINE, P1, DEF_X[i], DEF_Y[i]);
+        defUnits[i] = dm;
+        if (alive(dm)) {
+            defPrevHp[i] = dwread(dm + 0x08);
+            defPrevCd[i] = bread(dm + 0x55);
+            bwrite(dm + 0x4D, ORD_GUARD);
+        }
+    }
+
+    // Spawn 12 Red Ghost enemies in far SE dark fog (40+ tiles away -> visibility bit 0 == 0!)
+    for (var k = 0; k < S2_N; k++) {
+        var gu = spawnUnit(S2_UID[k], P2, S2_SPAWN_X[k], S2_SPAWN_Y[k]);
+        s2Units[k] = gu;
+        s2Vis[k] = 0;
+        if (alive(gu)) {
+            s2PrevCd[k] = bread(gu + 0x55);
+            var sub = dwread(gu + 0x70);
+            s2PrevSub[k] = (sub != 0) ? bread(sub + 0x55) : 0;
+        }
+    }
+}
+
+function launchGhostRaid() {
+    // Move all 12 0xE000-frozen enemies right onto the sunlit West/East flanks of P1's base
+    for (var k = 0; k < S2_N; k++) {
+        var gu = s2Units[k];
+        if (!alive(gu)) continue;
+        var gx = wread(gu + 0x28);
+        var gy = wread(gu + 0x2A);
+        setBox(LOC_SRC, gx, gy, 20);
+        setBox(LOC_DST, S2_RAID_X[k], S2_RAID_Y[k], 24);
+        MoveUnit(1, S2_UID[k], P2, LOC_SRC, LOC_DST);
+    }
+    // Order all 12 ghost enemies to attack-move straight into P1's Marines
+    setloc(LOC_SRC, 960, 320, 1600, 560);
+    setBox(LOC_DST, CAM2_X, CAM2_Y, 24);
+    Order(UID_ULTRA, P2, LOC_SRC, Attack, LOC_DST);
+    Order(UID_TANK,  P2, LOC_SRC, Attack, LOC_DST);
+}
+
+function sampleStage2Combat(isFrozen) {
+    var defAlive = 0;
+    var p1Tgts = 0;
+    var p1FrameShots = 0;
+    var frameHits = 0;
+
+    for (var i = 0; i < DEF_N; i++) {
+        var dm = defUnits[i];
+        if (alive(dm)) {
+            defAlive += 1;
+            var hp = dwread(dm + 0x08);
+            if (defPrevHp[i] > hp) frameHits += 1;
+            defPrevHp[i] = hp;
+
+            var cd = bread(dm + 0x55);
+            if (cd > defPrevCd[i]) p1FrameShots += 1;
+            defPrevCd[i] = cd;
+
+            if (dwread(dm + 0x5C) != 0) p1Tgts += 1;
+        } else if (defPrevHp[i] > 0) {
+            frameHits += 1;
+            defPrevHp[i] = 0;
+        }
+    }
+
+    var inBase = 0;
+    var enemyFrameAtk = 0;
+    for (var k = 0; k < S2_N; k++) {
+        var gu = s2Units[k];
+        if (alive(gu)) {
+            var gx = wread(gu + 0x28);
+            var gy = wread(gu + 0x2A);
+            if (gx >= 1000 && gx <= 1560 && gy >= 340 && gy <= 540) inBase += 1;
+
+            var ecd = bread(gu + 0x55);
+            if (ecd > s2PrevCd[k]) enemyFrameAtk += 1;
+            s2PrevCd[k] = ecd;
+
+            var sub = dwread(gu + 0x70);
+            if (sub != 0) {
+                var scd = bread(sub + 0x55);
+                if (scd > s2PrevSub[k]) enemyFrameAtk += 1;
+                s2PrevSub[k] = scd;
+            }
+        }
+    }
+
+    if (inBase > ghostInsideDaylight) ghostInsideDaylight = inBase;
+
+    if (isFrozen) {
+        ghostHits += frameHits;
+        ghostEnemyAttacks += enemyFrameAtk;
+        p1TargetsWhileGhost += p1Tgts;
+        p1ShotsWhileGhost += p1FrameShots;
+        var killed = DEF_N - defAlive;
+        if (killed > p1MarinesKilledGhost) p1MarinesKilledGhost = killed;
+    } else {
+        if (p1Tgts > p1TargetsAfterRest) p1TargetsAfterRest = p1Tgts;
+        p1ShotsAfterRest += p1FrameShots;
+    }
+    return defAlive;
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    // Save stock 4-byte placement dimensions at boot before any modification
+    T.savePlacement(UID_ULTRA);
+    T.savePlacement(UID_TANK);
+    T.savePlacement(UID_BC);
+
+    // Switch P2..P6 to Human (2) so computer guard AI never overrides staged orders
+    for (var pt = 1; pt < 6; pt++) {
+        bwrite(PLAYER_TYPE + pt * 36, 2);
+    }
+
+    // Strict vision isolation: P1 sees ONLY P1; P1 and P2 are mutual enemies
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    RunAIScript("Turn OFF Shared Vision for Player 2");
+    RunAIScript("Turn OFF Shared Vision for Player 3");
+    RunAIScript("Turn OFF Shared Vision for Player 4");
+    RunAIScript("Turn OFF Shared Vision for Player 5");
+    RunAIScript("Turn OFF Shared Vision for Player 6");
+
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    RunAIScript("Turn OFF Shared Vision for Player 1");
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible anchors (prevent defeat/victory; sight never reaches Stage 1 or 2)
+    p1Anchor = spawnUnit(UID_DEPOT, P1, 64, 160);
+    if (alive(p1Anchor)) dwwrite(p1Anchor + 0xDC, dwread(p1Anchor + 0xDC) | INVINCIBLE);
+
+    p2Anchor = spawnUnit(UID_PYLON, P2, 64, 1920);
+    if (alive(p2Anchor)) dwwrite(p2Anchor + 0xDC, dwread(p2Anchor + 0xDC) | INVINCIBLE);
+
+    // 6 off-screen P1 Oracle Marines at top-left (sight ends at tx=11, ty=12)
+    for (var o = 0; o < ORACLE_N; o++) {
+        var om = spawnUnit(UID_MARINE, P1, ORACLE_X[o], ORACLE_Y[o]);
+        oracles[o] = om;
+        oracleTarget[o] = 0xFFFFFFFF;
+        if (alive(om)) {
+            dwwrite(om + 0xDC, dwread(om + 0xDC) | INVINCIBLE);
+            bwrite(om + 0x55, 15);
+            bwrite(om + 0x56, 15);
+            bwrite(om + 0x4D, ORD_NOTHING);
+        }
+    }
+
+    prevFogTimer = dwread(FOG_TIMER);
+    aimCamera(CAM1_X, CAM1_Y);
+    startMode(1);
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    // Detect natural 100-frame vision refresh strictly read-only from 0x51CE98
+    var curFog = dwread(FOG_TIMER);
+    var refreshedNow = 0;
+    if (tick > 2 && curFog > prevFogTimer) {
+        refreshedNow = 1;
+        fogWraps += 1;
+    }
+    prevFogTimer = curFog;
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startMode(1);
+        else if (r == 2) startMode(2);
+        else startMode(0);
+        return;
+    }
+
+    // ---- Stage 1 Boot Setup (3 frames) ----
+    if (setupStep > 0) {
+        if (setupStep == 1) {
+            spawnStage1();
+            setupStep = 2;
+        } else if (setupStep == 2) {
+            // Wait 1 frame at stock placement dimensions so all 18 settle with visibility 0
+            setupStep = 3;
+        } else if (setupStep == 3) {
+            if (mode != 0) applyModeAXray();
+            setupStep = 0;
+            ready = 1;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // ---- Phase 1: Cut 1 — Explored Fog Empty -> 1 Step Right -> 18 X-Ray Pop-In! ----
+    if (phase == PHASE_XRAY_ON) {
+        phaseAge += 1;
+        for (var i = 0; i < S1_N; i++) holdPassive(s1Units[i]);
+        var vc1 = stepOracleS1();
+
+        if (scoutSteppedIn == 0) {
+            if (phaseAge >= 4 && vc1 > xrayPreVisMax) xrayPreVisMax = vc1;
+            if (mode != 0 && phaseAge >= 14) {
+                orderMoveUnit(scoutMarine, UID_MARINE, P1, SCOUT_IN_X, SCOUT_Y);
+                scoutSteppedIn = 1;
+            }
+        } else {
+            if (vc1 > xrayInVisMax) xrayInVisMax = vc1;
+            // Synchronize step-back read-only to natural fog refresh R1 (~34 frames ahead)
+            if (mode != 0 && phaseAge >= 52 && xrayInVisMax >= 18 && curFog >= 30 && curFog <= 38) {
+                orderMoveUnit(scoutMarine, UID_MARINE, P1, SCOUT_OUT_X, SCOUT_Y);
+                phase = PHASE_XRAY_RETREAT;
+                phaseAge = 0;
+            }
+        }
+        return;
+    }
+
+    // ---- Phase 2: Cut 2 — 1 Step Back -> R1 Vanish -> 1 Step In Re-Flash! ----
+    if (phase == PHASE_XRAY_RETREAT) {
+        phaseAge += 1;
+        for (var i = 0; i < S1_N; i++) holdPassive(s1Units[i]);
+        var vc2 = stepOracleS1();
+
+        if (r1Seen == 0) {
+            if (refreshedNow != 0 && alive(scoutMarine) && wread(scoutMarine + 0x28) <= 992) {
+                r1Seen = 1;
+                r1Age = 0;
+            }
+            return;
+        }
+
+        r1Age += 1;
+        // Wait 4 frames after R1 for a full 3-frame oracle sweep of all 18 units
+        if (reenterOrdered == 0) {
+            if (r1Age >= 4 && vc2 < xrayOutVisMin) xrayOutVisMin = vc2;
+            if (r1Age >= 18) {
+                orderMoveUnit(scoutMarine, UID_MARINE, P1, SCOUT_IN_X, SCOUT_Y);
+                reenterOrdered = 1;
+            }
+        } else {
+            if (vc2 > xrayReenterVisMax) xrayReenterVisMax = vc2;
+            if (xrayReenterVisMax >= 18 && r1Age >= 48) {
+                // Freeze all 18 in VISIBLE state using signed negative overflow (0xE000, 0xE000)
+                applyModeCFreezeAll();
+                orderMoveUnit(scoutMarine, UID_MARINE, P1, SCOUT_EXIT_X, SCOUT_Y);
+                phase = PHASE_FREEZE_DARK;
+                phaseAge = 0;
+            }
+        }
+        return;
+    }
+
+    // ---- Phase 3: Cut 3 — 0xE000 Freeze ON -> Scout Leaves -> 100% Dark Fog Live March! ----
+    if (phase == PHASE_FREEZE_DARK) {
+        phaseAge += 1;
+        var vc3 = stepOracleS1();
+
+        // Remove Scout Marine cleanly once it crosses off the left edge of the screen
+        if (scoutRemoved == 0) {
+            if (!alive(scoutMarine) || wread(scoutMarine + 0x28) <= 952 || phaseAge >= 42) {
+                if (alive(scoutMarine)) removeExactUnit(scoutMarine, UID_MARINE, P1);
+                scoutMarine = 0;
+                scoutRemoved = 1;
+            }
+        }
+
+        // Release enemy passive hold right before R2 and march them west across the dark plain!
+        if (s1MarchOrdered == 0 && scoutRemoved != 0 && curFog <= 12) {
+            for (var m = 0; m < S1_N; m++) {
+                orderMoveUnit(s1Units[m], S1_UID[m], P2, S1_MARCH_X[m], S1_Y[m]);
+            }
+            s1MarchOrdered = 1;
+        } else if (s1MarchOrdered == 0) {
+            for (var p = 0; p < S1_N; p++) holdPassive(s1Units[p]);
+        }
+
+        if (r2Seen == 0) {
+            if (scoutRemoved != 0 && refreshedNow != 0) {
+                r2Seen = 1;
+                r2Age = 0;
+            }
+            return;
+        }
+
+        r2Age += 1;
+        if (r2Age >= 4) {
+            if (vc3 < freezeDarkVisMin) freezeDarkVisMin = vc3;
+            if (vc3 >= 18) freezeDarkVisFrames += 1;
+        }
+        if (r2Age >= 36) {
+            // Transition into Scene 2: Broad Daylight Base vs 0xE000 0px Ghost Army!
+            resetOracles();
+            clearStage1Units();
+            phase = PHASE_S2_SETUP;
+            s2Step = 1;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // ---- Phase 4: Scene 2 Setup (Stock Spawn -> 0xE000 Freeze OFF -> Move Into Daylight Base) ----
+    if (phase == PHASE_S2_SETUP) {
+        phaseAge += 1;
+        if (s2Step == 1) {
+            spawnStage2();
+            s2Step = 2;
+        } else if (s2Step == 2) {
+            // Let stock visibility update run 2 frames so all 12 distant enemies have bit 0 == 0
+            s2Step = 3;
+        } else if (s2Step == 3) {
+            s2Step = 4;
+        } else if (s2Step == 4) {
+            T.applyFreeze(UID_ULTRA);
+            T.applyFreeze(UID_TANK);
+            s2Step = 5;
+        } else if (s2Step == 5) {
+            launchGhostRaid();
+            s2Step = 0;
+            ready = 1;
+            phase = PHASE_GHOST_RAID;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // ---- Phase 5: Cut 4-5 — Broad Daylight 0px Ghost Raid Next to 2 Observers & 2 Turrets! ----
+    if (phase == PHASE_GHOST_RAID) {
+        phaseAge += 1;
+        var vc5 = stepOracleS2();
+        if (phaseAge >= 3 && vc5 > ghostVisWhileFrozen) ghostVisWhileFrozen = vc5;
+
+        var defAlive = sampleStage2Combat(1);
+
+        // Keep ghosts pushing into base center if any idle
+        if (phaseAge == 24 || phaseAge == 48) {
+            setloc(LOC_SRC, 960, 320, 1600, 560);
+            setBox(LOC_DST, CAM2_X, CAM2_Y, 24);
+            Order(UID_ULTRA, P2, LOC_SRC, Attack, LOC_DST);
+            Order(UID_TANK,  P2, LOC_SRC, Attack, LOC_DST);
+        }
+
+        // Climax trigger: after ~3.3s of bloody ghost carnage (or when 7 Marines left), restore 4B!
+        if ((phaseAge >= 78 && ghostHits >= 2) || (phaseAge >= 60 && defAlive <= 7 && ghostHits >= 2)) {
+            T.restoreAll();
+            restoreTick = tick;
+            phase = PHASE_MATERIALIZE;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // ---- Phase 6: Cut 6 — 4-Byte Restore -> 1-Frame Materialize & All-Out Battle! ----
+    if (phase == PHASE_MATERIALIZE) {
+        phaseAge += 1;
+        var vc6 = stepOracleS2();
+        if (vc6 > materializeVisMax) materializeVisMax = vc6;
+        if (vc6 >= 6 && materializeFirstLag == 0 && restoreTick > 0) {
+            materializeFirstLag = tick - restoreTick;
+        }
+        sampleStage2Combat(0);
+        return;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                    200);
+    SetDeaths(P8, SetTo, phase,                   201);
+    SetDeaths(P8, SetTo, ready,                   202);
+    SetDeaths(P8, SetTo, runCount,                203);
+    SetDeaths(P8, SetTo, T.isAllRestored(),       204);
+    SetDeaths(P8, SetTo, dwread(SHARED_VIS),      205);
+    SetDeaths(P8, SetTo, xrayPreVisMax,           206);
+    SetDeaths(P8, SetTo, xrayInVisMax,            207);
+    SetDeaths(P8, SetTo, xrayOutVisMin,           208);
+    SetDeaths(P8, SetTo, xrayReenterVisMax,       209);
+    SetDeaths(P8, SetTo, freezeDarkVisMin,        210);
+    SetDeaths(P8, SetTo, freezeDarkVisFrames,     211);
+    SetDeaths(P8, SetTo, ghostInsideDaylight,     212);
+    SetDeaths(P8, SetTo, ghostVisWhileFrozen,     213);
+    SetDeaths(P8, SetTo, p1TargetsWhileGhost,     214);
+    SetDeaths(P8, SetTo, p1ShotsWhileGhost,       215);
+    SetDeaths(P8, SetTo, ghostHits,               216);
+    SetDeaths(P8, SetTo, p1MarinesKilledGhost,    217);
+    SetDeaths(P8, SetTo, ghostEnemyAttacks,       218);
+    SetDeaths(P8, SetTo, materializeVisMax,       219);
+    SetDeaths(P8, SetTo, materializeFirstLag,     220);
+    SetDeaths(P8, SetTo, p1TargetsAfterRest,      221);
+    SetDeaths(P8, SetTo, p1ShotsAfterRest,        222);
+    SetDeaths(P8, SetTo, curVisCount,             223);
+    SetDeaths(P8, SetTo, fogWraps,                224);
+    SetDeaths(P8, SetTo, dwread(FOG_TIMER),       225);
+    SetDeaths(P8, SetTo, phaseAge,                226);
+    SetDeaths(P8, SetTo, errors,                  227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_XRAY_ON) {
+        if (xrayInVisMax < 10) {
+            hud.printAt(9, "\x03Explored Fog: \x04Scout Marine at Edge | Ambush Plain Looks Empty (0 Visible)");
+        } else {
+            hud.printfAt(9, "\x03X-Ray Fog Sight: \x07{} Enemies Revealed Through Dark Fog!\x04 (1 Step In)", curVisCount);
+        }
+    } else if (phase == PHASE_XRAY_RETREAT) {
+        if (r1Seen == 0) {
+            hud.printAt(9, "\x03Scout Retreating: \x04Stepping 2 Tiles Back Out of X-Ray Range...");
+        } else if (reenterOrdered == 0) {
+            hud.printfAt(9, "\x031 Step Back: \x07All 18 Vanished in 1 Frame!\x04 (Visible: {})", curVisCount);
+        } else {
+            hud.printfAt(9, "\x031 Step Forward: \x07All {} Flashed Back Through Dark Fog!", curVisCount);
+        }
+    } else if (phase == PHASE_FREEZE_DARK) {
+        if (r2Seen == 0) {
+            hud.printAt(9, "\x03Negative Freeze ON: \x04Scout Leaving Arena | Locking Visibility Mask...");
+        } else {
+            hud.printfAt(9, "\x03Frozen Visible: \x070 Friendly Units, 100% Dark Fog\x04 | {} Live Enemies Visible!", curVisCount);
+        }
+    } else if (phase == PHASE_S2_SETUP || phase == PHASE_GHOST_RAID) {
+        hud.printfAt(9, "\x03Daylight Ghost Raid: \x070px Invisible Next to 4 Detectors!\x04 | Hits: \x07{}  \x04Return Fire: \x07{}", ghostHits, p1ShotsWhileGhost);
+    } else {
+        hud.printfAt(9, "\x034-Byte Restore: \x07{} Ghost Enemies Materialized in 1 Frame!\x04 | Firefight!", materializeVisMax);
+    }
+
+    if (mode == 1)      hud.printAt(10, "\x07[J] Full Demo   \x04[K] Daylight Ghost   \x04[L] Reset");
+    else if (mode == 2) hud.printAt(10, "\x04[J] Full Demo   \x07[K] Daylight Ghost   \x04[L] Reset");
+    else                hud.printAt(10, "\x04[J] Full Demo   \x04[K] Daylight Ghost   \x07[L] Reset");
+    setcurpl(cp);
+}

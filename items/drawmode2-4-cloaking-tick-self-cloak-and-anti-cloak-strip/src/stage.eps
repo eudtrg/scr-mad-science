@@ -1,0 +1,663 @@
+// Interactive 2-polarity showcase for images.dat[5] Cloaking (2) & Decloaking (4) ticks:
+//   [J] Scene 1 (Mode 2 Self-Cloak) : P1 Battlecruisers, Ultralisks, Siege Tanks & CC dissolve
+//       into permanent optical-camouflage cloak in ~1.2s with 0 Arbiters & 0 energy, halting
+//       the P2 Marine/Goliath barrage dead in its tracks.
+//   [H] Enemy Detector (in Scene 1) : Red P2 Science Vessel flies over the cloaked army,
+//       restoring enemy fire until Battlecruisers shoot it down and cloak seals again.
+//   [K] Scene 2 (Mode 4 Anti-Cloak) : 6 cloaked P1 Wraiths hover safely above 10 P2 Goliaths
+//       (0 detectors). The instant they move and ignite thruster glow (img 245, draw_mode 4),
+//       cloak flags are stripped in 1 tick and all 10 Goliaths shred them out of the sky.
+//   [L] Scene 3 (Stock Reset)       : Restores every images.dat[5] byte to stock for contrast.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_DEST = $L("Location 2");
+
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Unit IDs
+const UID_MARINE   = 0;
+const UID_GOLIATH  = 3;
+const UID_TANK     = 5;
+const UID_WRAITH   = 8;
+const UID_VESSEL   = 9;
+const UID_BC       = 12;
+const UID_ULTRA    = 39;
+const UID_REVEALER = 101;
+const UID_CC       = 106;
+const UID_DEPOT    = 109;
+
+// Engine addresses & flags
+const INVINCIBLE   = 0x04000000;
+const NEXT_UNIT    = 0x628438;
+const ALLIES       = 0x58D634;
+const KEYS         = 0x596A18;
+const PLAYER_TYPE  = 0x57EEE8;
+const TECH_SC_RES  = 0x58CF44;
+const UPG_BW_RES   = 0x58F32C;
+const LOCAL_SEL    = 0x6284B8;
+const SCREEN_X     = 0x62848C;
+const SCREEN_Y     = 0x6284A8;
+
+const KEY_H = 0x48;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// Scene 1 / Scene 3 P1 Army (13 units: 1 CC + 4 BCs + 4 Tanks + 4 Ultras)
+const ARMY_COUNT = 13;
+const ARMY_UID = [
+    UID_CC,
+    UID_BC, UID_BC, UID_BC, UID_BC,
+    UID_TANK, UID_TANK, UID_TANK, UID_TANK,
+    UID_ULTRA, UID_ULTRA, UID_ULTRA, UID_ULTRA
+];
+const ARMY_X = [
+    800,
+    952, 952, 952, 952,
+    896, 896, 896, 896,
+    992, 992, 992, 992
+];
+const ARMY_Y = [
+    976,
+    892, 940, 988, 1036,
+    904, 948, 992, 1036,
+    896, 944, 992, 1040
+];
+
+// Scene 1 / Scene 3 P2 Red Firing Squad (20 units: 10 Marines + 10 Goliaths, 0 Detectors)
+const ENEMY_COUNT = 20;
+const ENEMY_UID = [
+    UID_MARINE, UID_MARINE, UID_MARINE, UID_MARINE, UID_MARINE,
+    UID_MARINE, UID_MARINE, UID_MARINE, UID_MARINE, UID_MARINE,
+    UID_GOLIATH, UID_GOLIATH, UID_GOLIATH, UID_GOLIATH, UID_GOLIATH,
+    UID_GOLIATH, UID_GOLIATH, UID_GOLIATH, UID_GOLIATH, UID_GOLIATH
+];
+const ENEMY_X = [
+    1056, 1056, 1056, 1056, 1056,
+    1092, 1092, 1092, 1092, 1092,
+    1128, 1128, 1128, 1128, 1128,
+    1172, 1172, 1172, 1172, 1172
+];
+const ENEMY_Y = [
+    892, 930, 968, 1006, 1044,
+    904, 940, 976, 1012, 1048,
+    892, 930, 968, 1006, 1044,
+    904, 940, 976, 1012, 1048
+];
+
+// Scene 2: 6 Blue Cloaked Wraiths stationary above 10 Red Goliaths (0 Detectors)
+const WRAITH_COUNT = 6;
+const WRAITH_X = [880, 880, 936, 936, 992, 992];
+const WRAITH_Y = [924, 1004, 924, 1004, 924, 1004];
+
+const S2_GOL_COUNT = 12;
+const S2_GOL_X = [
+    890, 938, 986, 1034, 1082, 1130,
+    890, 938, 986, 1034, 1082, 1130
+];
+const S2_GOL_Y = [
+    912, 912, 912, 912, 912, 912,
+    1020, 1020, 1020, 1020, 1020, 1020
+];
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(4);
+const hud     = StringBuffer(1024);
+
+const p1Army     = EUDArray(13);
+const p2Enemies  = EUDArray(20);
+const p2PrevGCd  = EUDArray(20);
+const p2PrevACd  = EUDArray(20);
+
+const wraiths       = EUDArray(6);
+const wraithEverStr = EUDArray(6);
+const wraithEverMv  = EUDArray(6);
+const wraithInitX   = EUDArray(6);
+const wraithInitY   = EUDArray(6);
+
+const s2Gols        = EUDArray(12);
+const s2GolPrevACd  = EUDArray(12);
+
+var tick    = 0;
+var scene   = 0;     // 1 = Mode 2 Self-Cloak, 2 = Mode 4 Anti-Cloak Strip, 3 = Stock Restore
+var age     = 0;
+var ready   = 0;
+var request = 0;
+var errors  = 0;
+
+// Scene 1 telemetry
+var s1CloakedCount       = 0;
+var s1PeakCloaked        = 0;
+var s1DetectedCount      = 0;
+var s1PeakDetected       = 0;
+var s1ShotsPreCloak      = 0;
+var s1ShotsPostCloak     = 0;
+var s1ShotsDuringDetect  = 0;
+var s1ShotsAfterDetDead  = 0;
+var vesselUnit           = 0;
+var vesselPhase          = 0;   // 0 = none, 1 = alive, 2 = killed
+var vesselSpawnTick      = 0;
+var vesselDeadTick       = 0;
+var s1ReloakedAfterDet   = 0;
+
+// Scene 2 telemetry
+var s2CloakedWraiths     = 0;
+var s2StrippedCount      = 0;
+var s2WraithsKilled      = 0;
+var s2GolAirPreMove      = 0;
+var s2GolAirPostMove     = 0;
+var s2AnyMoved           = 0;
+var s2Wraith0X           = 0;
+var s2Wraith0Order       = 0;
+var s2Wraith0Cloak       = 0;
+
+// Scene 3 telemetry
+var s3CloakedCount       = 0;
+var s3StockShots         = 0;
+
+var tablesOk             = 1;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function makeUnit(uid, owner, x, y) {
+    setBox(LOC_WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnInv(uid, owner, x, y) {
+    var u = makeUnit(uid, owner, x, y);
+    if (u != 0) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+    }
+    return u;
+}
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 10;
+    links |= (n & 2) << 11;
+    links |= (n & 4) << 12;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        const vks = [KEY_J, KEY_H, KEY_K, KEY_L];
+        for (var i = 0; i < 4; i++) {
+            if (bread(KEYS + vks[i]) != 0) {
+                if (keyDown[i] == 0) sendRequest(i + 1);
+                keyDown[i] = 1;
+            } else {
+                keyDown[i] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 5) & 1) + ((bread(ALLIES + 6) & 1) * 2) + ((bread(ALLIES + 7) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 5, 0);
+        wwrite(ALLIES + 6, 0);
+        if (n <= 4) request = n;
+    }
+}
+
+function clearArenaUnits() {
+    RemoveUnit(UID_CC, P1);
+    RemoveUnit(UID_BC, P1);
+    RemoveUnit(UID_TANK, P1);
+    RemoveUnit(UID_ULTRA, P1);
+    RemoveUnit(UID_WRAITH, P1);
+    RemoveUnit(UID_MARINE, P2);
+    RemoveUnit(UID_GOLIATH, P2);
+    RemoveUnit(UID_VESSEL, P2);
+    vesselUnit = 0;
+    for (var i = 0; i < ARMY_COUNT; i++) p1Army[i] = 0;
+    for (var j = 0; j < ENEMY_COUNT; j++) {
+        p2Enemies[j] = 0;
+        p2PrevGCd[j] = 0;
+        p2PrevACd[j] = 0;
+    }
+    for (var w = 0; w < WRAITH_COUNT; w++) {
+        wraiths[w] = 0;
+        wraithEverStr[w] = 0;
+        wraithEverMv[w] = 0;
+    }
+    for (var g = 0; g < S2_GOL_COUNT; g++) {
+        s2Gols[g] = 0;
+        s2GolPrevACd[g] = 0;
+    }
+}
+
+function spawnScene1or3(isMode2) {
+    clearArenaUnits();
+    if (isMode2 != 0) {
+        T.enableSelfCloakMode2();
+        scene = 1;
+    } else {
+        T.restoreAll();
+        scene = 3;
+    }
+    age = 0;
+    vesselUnit = 0;
+    vesselPhase = 0;
+    vesselSpawnTick = 0;
+    vesselDeadTick = 0;
+    s1CloakedCount = 0;
+    s1PeakCloaked = 0;
+    s1DetectedCount = 0;
+    s1PeakDetected = 0;
+    s1ShotsPreCloak = 0;
+    s1ShotsPostCloak = 0;
+    s1ShotsDuringDetect = 0;
+    s1ShotsAfterDetDead = 0;
+    s1ReloakedAfterDet = 0;
+    s3CloakedCount = 0;
+    s3StockShots = 0;
+
+    for (var i = 0; i < ARMY_COUNT; i++) {
+        var u = makeUnit(ARMY_UID[i], P1, ARMY_X[i], ARMY_Y[i]);
+        p1Army[i] = u;
+        // Keep Tanks & Battlecruisers holding their formation while Ultras charge in
+        if (u != 0 && ARMY_UID[i] == UID_ULTRA) {
+            setBox(LOC_WORK, ARMY_X[i], ARMY_Y[i], 24);
+            setBox(LOC_DEST, 1080, ARMY_Y[i], 24);
+            Order(UID_ULTRA, P1, LOC_WORK, Attack, LOC_DEST);
+        }
+    }
+
+    for (var j = 0; j < ENEMY_COUNT; j++) {
+        var eu = makeUnit(ENEMY_UID[j], P2, ENEMY_X[j], ENEMY_Y[j]);
+        p2Enemies[j] = eu;
+        p2PrevGCd[j] = 0;
+        p2PrevACd[j] = 0;
+    }
+
+    // Order P2 Marines & Goliaths to attack-move slightly West so all 20 immediately open fire
+    setBox(LOC_WORK, 1114, 972, 120);
+    setBox(LOC_DEST, 960, 968, 48);
+    Order(UID_MARINE, P2, LOC_WORK, Attack, LOC_DEST);
+    Order(UID_GOLIATH, P2, LOC_WORK, Attack, LOC_DEST);
+
+    tablesOk = (isMode2 != 0) ? T.isSelfCloakActive() : T.isStockActive();
+    aimCamera();
+}
+
+function spawnDetectorVessel() {
+    if (scene != 1) return;
+    if (T.isAliveUnit(vesselUnit) != 0) return;
+    var v = makeUnit(UID_VESSEL, P2, 1152, 960);
+    vesselUnit = v;
+    if (v != 0) {
+        dwwrite(v + 0x08, 95 * 256);
+        vesselPhase = 1;
+        vesselSpawnTick = age;
+        setBox(LOC_WORK, 1152, 960, 24);
+        setBox(LOC_DEST, 944, 960, 24);
+        Order(UID_VESSEL, P2, LOC_WORK, Move, LOC_DEST);
+    }
+}
+
+function spawnScene2() {
+    clearArenaUnits();
+    T.enableAntiCloakMode4();
+    scene = 2;
+    age = 0;
+    s2CloakedWraiths = 0;
+    s2StrippedCount = 0;
+    s2WraithsKilled = 0;
+    s2GolAirPreMove = 0;
+    s2GolAirPostMove = 0;
+    s2AnyMoved = 0;
+    s2Wraith0X = 0;
+    s2Wraith0Order = 0;
+    s2Wraith0Cloak = 0;
+
+    // 10 Red P2 Goliaths (0 detectors)
+    for (var g = 0; g < S2_GOL_COUNT; g++) {
+        var gu = makeUnit(UID_GOLIATH, P2, S2_GOL_X[g], S2_GOL_Y[g]);
+        s2Gols[g] = gu;
+        s2GolPrevACd[g] = 0;
+    }
+
+    // 6 Blue P1 Wraiths hovering stationary & cloaked above the Goliath battery
+    for (var w = 0; w < WRAITH_COUNT; w++) {
+        var wu = makeUnit(UID_WRAITH, P1, WRAITH_X[w], WRAITH_Y[w]);
+        wraiths[w] = wu;
+        wraithEverStr[w] = 0;
+        wraithEverMv[w] = 0;
+        if (wu != 0) {
+            wwrite(wu + 0xA2, 200 * 256);                  // Full 200 energy
+            dwwrite(wu + 0xDC, dwread(wu + 0xDC) | 0x300); // Active cloak state
+            dwwrite(wu + 0xE4, 0x80000000);                // Sync cloak visibility & translucent shader on frame 1
+            bwrite(wu + 0x91, 0);                          // Detection timer = 0 (sync immediately)
+            bwrite(wu + 0x4D, 107);                        // Hold Position: fire lasers without igniting thrusters
+            wraithInitX[w] = wread(wu + 0x28);
+            wraithInitY[w] = wread(wu + 0x2A);
+        } else {
+            wraithInitX[w] = 0;
+            wraithInitY[w] = 0;
+        }
+    }
+
+    tablesOk = T.isAntiCloakActive();
+    aimCamera();
+}
+
+function countSelectedWraiths() {
+    var cnt = 0;
+    for (var s = 0; s < 12; s++) {
+        var ptr = dwread(LOCAL_SEL + s * 4);
+        if (ptr == 0) break;
+        for (var w = 0; w < WRAITH_COUNT; w++) {
+            if (wraiths[w] == ptr && T.isAliveUnit(ptr) != 0) {
+                cnt += 1;
+                break;
+            }
+        }
+    }
+    return cnt;
+}
+
+function updateScene1or3() {
+    var cloaked = 0;
+    var detected = 0;
+    for (var i = 0; i < ARMY_COUNT; i++) {
+        var u = p1Army[i];
+        if (T.isAliveUnit(u) == 0) continue;
+        if (T.isFullCloaked(u) != 0) {
+            cloaked += 1;
+            if (T.isDetectedByP2(u) != 0) detected += 1;
+        }
+    }
+
+    if (scene == 1) {
+        s1CloakedCount = cloaked;
+        if (cloaked > s1PeakCloaked) s1PeakCloaked = cloaked;
+        s1DetectedCount = detected;
+        if (detected > s1PeakDetected) s1PeakDetected = detected;
+
+        // Track P2 Science Vessel lifecycle
+        if (vesselPhase == 1) {
+            if (T.isAliveUnit(vesselUnit) == 0) {
+                vesselPhase = 2;
+                vesselDeadTick = age;
+            } else if (age == vesselSpawnTick + 32) {
+                // After ~1.3s of enemy counter-barrage, Battlecruisers lock onto the Science Vessel
+                for (var bi = 1; bi <= 4; bi++) {
+                    var bc = p1Army[bi];
+                    if (T.isAliveUnit(bc) != 0) {
+                        bwrite(bc + 0x4D, 10);
+                        dwwrite(bc + 0x5C, vesselUnit);
+                    }
+                }
+            }
+        }
+        if (vesselPhase == 2 && age >= vesselDeadTick + 34 && cloaked >= 10 && detected == 0) {
+            s1ReloakedAfterDet = 1;
+        }
+
+        // Count P2 Marine & Goliath shots by weapon cooldown edge detection (Goliath uses turret subunit)
+        var frameShots = 0;
+        for (var j = 0; j < ENEMY_COUNT; j++) {
+            var eu = p2Enemies[j];
+            if (T.isAliveUnit(eu) == 0) continue;
+            var wu = dwread(eu + 0x70);
+            if (T.isAliveUnit(wu) == 0) wu = eu;
+            var gcd = bread(wu + 0x55);
+            var acd = bread(wu + 0x56);
+            if (gcd > p2PrevGCd[j]) frameShots += 1;
+            if (acd > p2PrevACd[j]) frameShots += 1;
+            p2PrevGCd[j] = gcd;
+            p2PrevACd[j] = acd;
+        }
+
+        if (frameShots > 0) {
+            if (age <= 29) {
+                s1ShotsPreCloak += frameShots;
+            } else if (vesselPhase == 0 && age >= 35) {
+                s1ShotsPostCloak += frameShots;
+            } else if (vesselPhase == 1) {
+                s1ShotsDuringDetect += frameShots;
+            } else if (vesselPhase == 2 && age >= vesselDeadTick + 36) {
+                s1ShotsAfterDetDead += frameShots;
+            }
+        }
+        if ((age & 3) == 0) tablesOk = T.isSelfCloakActive();
+    } else {
+        s3CloakedCount = cloaked;
+        for (var k = 0; k < ENEMY_COUNT; k++) {
+            var eu3 = p2Enemies[k];
+            if (T.isAliveUnit(eu3) == 0) continue;
+            var wu3 = dwread(eu3 + 0x70);
+            if (T.isAliveUnit(wu3) == 0) wu3 = eu3;
+            var gcd3 = bread(wu3 + 0x55);
+            var acd3 = bread(wu3 + 0x56);
+            if (gcd3 > p2PrevGCd[k]) s3StockShots += 1;
+            if (acd3 > p2PrevACd[k]) s3StockShots += 1;
+            p2PrevGCd[k] = gcd3;
+            p2PrevACd[k] = acd3;
+        }
+        if ((age & 3) == 0) tablesOk = T.isStockActive();
+    }
+}
+
+function updateScene2() {
+    var cloaked = 0;
+    var dead = 0;
+    var stripped = 0;
+
+    for (var w = 0; w < WRAITH_COUNT; w++) {
+        var wu = wraiths[w];
+        if (T.isAliveUnit(wu) == 0) {
+            dead += 1;
+            if (wraithEverStr[w] != 0) stripped += 1;
+            continue;
+        }
+        var wx = wread(wu + 0x28);
+        var wy = wread(wu + 0x2A);
+        if (wx != wraithInitX[w] || wy != wraithInitY[w] || bread(wu + 0x4D) == 6) {
+            wraithEverMv[w] = 1;
+            s2AnyMoved = 1;
+        }
+        if (T.hasAnyCloakBit(wu) != 0) {
+            cloaked += 1;
+        } else {
+            wraithEverStr[w] = 1;
+        }
+        if (wraithEverStr[w] != 0) stripped += 1;
+    }
+
+    s2CloakedWraiths = cloaked;
+    s2WraithsKilled = dead;
+    s2StrippedCount = stripped;
+    var w0 = wraiths[0];
+    if (T.isAliveUnit(w0) != 0) {
+        s2Wraith0X = wread(w0 + 0x28);
+        s2Wraith0Order = bread(w0 + 0x4D);
+        s2Wraith0Cloak = (dwread(w0 + 0xDC) >> 8) & 3;
+    } else {
+        s2Wraith0X = 0;
+        s2Wraith0Order = 0;
+        s2Wraith0Cloak = 0;
+    }
+
+    // Count P2 Goliath anti-air missile volleys (Goliath fires via turret subunit)
+    var airShots = 0;
+    for (var g = 0; g < S2_GOL_COUNT; g++) {
+        var gu = s2Gols[g];
+        if (T.isAliveUnit(gu) == 0) continue;
+        var gSub = dwread(gu + 0x70);
+        if (T.isAliveUnit(gSub) == 0) gSub = gu;
+        var acd = bread(gSub + 0x56);
+        if (acd > s2GolPrevACd[g]) airShots += 1;
+        s2GolPrevACd[g] = acd;
+    }
+    if (airShots > 0) {
+        if (s2AnyMoved == 0) s2GolAirPreMove += airShots;
+        else s2GolAirPostMove += airShots;
+    }
+
+    if ((age & 3) == 0) tablesOk = T.isAntiCloakActive();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2) {
+        spawnScene1or3(1);
+        return;
+    }
+    if (tick == 4) {
+        ready = 1;
+        aimCamera();
+    }
+    if (ready == 0) return;
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) spawnScene1or3(1);       // [J] Mode 2 Self-Cloak
+        else if (r == 2) spawnDetectorVessel(); // [H] Send Detector Vessel
+        else if (r == 3) spawnScene2();      // [K] Mode 4 Anti-Cloak Thruster Strip
+        else if (r == 4) spawnScene1or3(0);  // [L] Stock Restore
+        return;
+    }
+
+    age += 1;
+    if (scene == 1 || scene == 3) updateScene1or3();
+    else if (scene == 2) updateScene2();
+}
+
+function initStage() {
+    T.saveStock();
+    T.restoreAll();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    // P2 as Human type prevents Computer AI from overriding scripted detector paths
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+    // Research Charon Boosters (upgrade 54) for P2 Goliaths so air range covers the full arena
+    bwrite(UPG_BW_RES + 1 * 15 + 8, 1);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    bwrite(ALLIES + 5, 0);
+    wwrite(ALLIES + 6, 0);
+
+    // Map revealers outside building footprint so both sides have clear arena vision
+    makeUnit(UID_REVEALER, P1, 736, 768);
+    makeUnit(UID_REVEALER, P1, 1024, 768);
+    makeUnit(UID_REVEALER, P1, 1312, 768);
+    makeUnit(UID_REVEALER, P1, 1024, 1184);
+    makeUnit(UID_REVEALER, P2, 736, 768);
+    makeUnit(UID_REVEALER, P2, 1024, 768);
+    makeUnit(UID_REVEALER, P2, 1312, 768);
+
+    // Off-screen invincible anchors prevent victory/defeat during scene switches
+    spawnInv(UID_DEPOT, P1, 96, 96);
+    spawnInv(UID_DEPOT, P2, 192, 96);
+
+    tablesOk = T.isStockActive();
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                            200);
+    SetDeaths(P8, SetTo, scene,                           201);
+    SetDeaths(P8, SetTo, ready,                           202);
+    SetDeaths(P8, SetTo, age,                             203);
+    SetDeaths(P8, SetTo, T.getDrawMode(T.IMG_BC),         204);
+    SetDeaths(P8, SetTo, T.getDrawMode(T.IMG_ULTRALISK),  205);
+    SetDeaths(P8, SetTo, T.getDrawMode(T.IMG_CC),         206);
+    SetDeaths(P8, SetTo, T.getDrawMode(T.IMG_WRAITH_GLOW),207);
+    SetDeaths(P8, SetTo, s1CloakedCount,                  208);
+    SetDeaths(P8, SetTo, s1PeakCloaked,                   209);
+    SetDeaths(P8, SetTo, s1ShotsPreCloak,                 210);
+    SetDeaths(P8, SetTo, s1ShotsPostCloak,                211);
+    SetDeaths(P8, SetTo, vesselPhase,                     212);
+    SetDeaths(P8, SetTo, s1PeakDetected,                  213);
+    SetDeaths(P8, SetTo, s1ShotsDuringDetect,             214);
+    SetDeaths(P8, SetTo, s1ShotsAfterDetDead,             215);
+    SetDeaths(P8, SetTo, s1ReloakedAfterDet,              216);
+    SetDeaths(P8, SetTo, s2CloakedWraiths,                217);
+    SetDeaths(P8, SetTo, s2StrippedCount,                 218);
+    SetDeaths(P8, SetTo, s2WraithsKilled,                 219);
+    SetDeaths(P8, SetTo, s2GolAirPreMove,                 220);
+    SetDeaths(P8, SetTo, s2GolAirPostMove,                221);
+    SetDeaths(P8, SetTo, s2Wraith0X,                      222);
+    SetDeaths(P8, SetTo, countSelectedWraiths(),          223);
+    if (scene == 2) {
+        SetDeaths(P8, SetTo, s2Wraith0Order,              224);
+        SetDeaths(P8, SetTo, s2Wraith0Cloak,              225);
+    } else {
+        SetDeaths(P8, SetTo, s3CloakedCount,              224);
+        SetDeaths(P8, SetTo, s3StockShots,                225);
+    }
+    SetDeaths(P8, SetTo, errors,                          226);
+    SetDeaths(P8, SetTo, tablesOk,                        227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == 1) {
+        if (vesselPhase == 1) {
+            hud.printfAt(9, "\x03Enemy Detector Active: \x07{}/13 Detected\x04 | Enemy Resumes Fire!", s1DetectedCount);
+            hud.printAt(10, "\x04[J] Mode 2 Cloak   \x07[H] Detector   \x04[K] Mode 4 Strip   \x04[L] Stock Reset");
+        } else if (vesselPhase == 2) {
+            hud.printfAt(9, "\x03Detector Destroyed: \x07{}/13 Cloaked Again\x04 | Enemy Fire Halted", s1CloakedCount);
+            hud.printAt(10, "\x07[J] Mode 2 Cloak   \x04[H] Detector   \x04[K] Mode 4 Strip   \x04[L] Stock Reset");
+        } else {
+            hud.printfAt(9, "\x03Self-Cloak (Draw Mode 2): \x07{}/13 Cloaked\x04 | Arbiters: 0 | Energy: 0", s1CloakedCount);
+            hud.printAt(10, "\x07[J] Mode 2 Cloak   \x04[H] Detector   \x04[K] Mode 4 Strip   \x04[L] Stock Reset");
+        }
+    } else if (scene == 2) {
+        if (s2StrippedCount == 0) {
+            hud.printfAt(9, "\x03Anti-Cloak Thruster (Draw Mode 4): \x07{}/6 Cloaked\x04 | Move Wraiths to Trigger!", s2CloakedWraiths);
+        } else {
+            hud.printfAt(9, "\x03Cloak Stripped in 1 Tick! \x07{} Stripped\x04 | Shot Down: {}/6 (Detectors: 0)", s2StrippedCount, s2WraithsKilled);
+        }
+        hud.printAt(10, "\x04[J] Mode 2 Cloak   \x04[H] Detector   \x07[K] Mode 4 Strip   \x04[L] Stock Reset");
+    } else {
+        hud.printfAt(9, "\x03Stock Restore (Default Modes): \x07{}/13 Cloaked\x04 | Normal Opaque Battle", s3CloakedCount);
+        hud.printAt(10, "\x04[J] Mode 2 Cloak   \x04[H] Detector   \x04[K] Mode 4 Strip   \x07[L] Stock Reset");
+    }
+    setcurpl(cp);
+}

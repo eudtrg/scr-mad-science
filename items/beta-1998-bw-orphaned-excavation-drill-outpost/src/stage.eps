@@ -1,0 +1,839 @@
+// Bright Ice World (ERA=6) Braxis Snowfield Stage for 1998 Orphaned 4K HD4 Outpost:
+//   [H] Zone A (0..4.5s)  : Pure 0B CHK THG2 Outpost — 3 rotating screw drills (spr 393),
+//                           2 twin-spire watchtowers (spr 416), 2 angled radar dishes (spr 406),
+//                           8 giant snow pines (spr 410..413), 2 Korhal plants (spr 452) + patrolling Marines.
+//   [J] Zone B (4.5..10.8s): Live Operational Terran Base — Lddrill Refinery actively harvested by 3 SCVs
+//                           into Command Center (top gas counter rises live!), flanked by 2 HDTwr02
+//                           Watchtower Turrets firing anti-air missiles & 2 HDradarl Radar Bunkers
+//                           with an outpost Marine/Firebat/Medic squad wiping an incoming Zerg wave.
+//   [K] Zone B (10.8..17.2s): Clean Demolition Finale — 4 enemy Siege Tanks + 2 Yamato Battlecruisers
+//                           bombard and obliterate all 5 converted 1998 buildings in ~3.8s with zero
+//                           crashes (verified for 48+ clean frames after full destruction).
+//   [L] Reset             : Cleanly restores all 12 DAT entries to stock Brood War and resets stage.
+import tech as T;
+
+const LOC_WORK   = $L("Location 1");
+const LOC_TARGET = $L("Location 2");
+const LOC_ZONE_A = $L("Location 3");
+const LOC_ZONE_B = $L("Location 4");
+
+// Camera framing (viewport center = 320, 192; safe blind crop screen_y in [28..252]):
+//   Zone A (CAM_A =  640, 1024): screen_x = wx -  320, screen_y = wy - 832
+//   Zone B (CAM_B = 1408, 1024): screen_x = wx - 1088, screen_y = wy - 832
+const CAM_A_X = 640;
+const CAM_A_Y = 1024;
+const CAM_B_X = 1408;
+const CAM_B_Y = 1024;
+
+// Unit IDs
+const UID_MARINE        = 0;
+const UID_SCV           = 7;
+const UID_BATTLECRUISER = 12;
+const UID_SIEGE_TANK    = 30;
+const UID_SIEGE_TURRET  = 31;
+const UID_FIREBAT       = 32;
+const UID_MEDIC         = 34;
+const UID_ZERGLING      = 37;
+const UID_MUTALISK      = 43;
+const UID_REVEALER      = 101;
+const UID_CC            = 106;
+const UID_DEPOT         = 109;
+const UID_REFINERY      = 110;
+const UID_TURRET        = 124;
+const UID_BUNKER        = 125;
+const UID_GEYSER        = 188;
+
+// Orders
+const ORD_MOVE        = 6;
+const ORD_ATTACK_UNIT = 10;
+const ORD_MOVE_TO_GAS = 81;
+const ORD_RETURN_GAS  = 84;
+const ORD_HOLD        = 107;
+const ORD_YAMATO      = 113;
+
+// Logical memory addresses
+const NEXT_UNIT   = 0x628438;
+const SEL_P1      = 0x6284E8;
+const P1_GAS      = 0x57F120;
+const VK_ARRAY    = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8;
+
+const STATUS_INVINCIBLE = 0x04000000;
+
+const KEY_H = 0x48;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// Modes
+const MODE_OUTPOST = 1; // [H] Pure CHK THG2 Outpost (Zone A)
+const MODE_LIVE    = 2; // [J] Live Operational Base & Defense (Zone B)
+const MODE_DEMO    = 3; // [K] Base Demolition & Clean Death Finale (Zone B)
+
+// Zone A Patrol Squad (6 Marines + 2 Firebats patrolling open snow roads around the 3 drills)
+const PATROL_CNT = 8;
+const PATROL_UID = [0, 0, 0, 32, 0, 0, 0, 32];
+const PATROL_X0  = [500, 520, 540, 560, 720, 740, 760, 780];
+const PATROL_Y0  = [1052, 1066, 1052, 1066, 1052, 1066, 1052, 1066];
+const PATROL_X1  = [740, 760, 780, 720, 500, 520, 540, 560];
+const PATROL_Y1  = [1058, 1044, 1058, 1044, 1058, 1044, 1058, 1044];
+
+// Zone B Operational Terran Base (tile-aligned for zero placement friction)
+//   CC (4x3)       : (1184,  976) -> screen ( 96, 144)
+//   Refinery (4x2) : (1344,  960) -> screen (256, 128) [Lddrill rotating screw drill!]
+//   Turrets (2x2)  : (1440,  928), (1440, 1024) -> screen (352,  96), (352, 192) [HDTwr02!]
+//   Bunkers (3x2)  : (1520,  928), (1520, 1024) -> screen (432,  96), (432, 192) [HDradarl!]
+const CC_X  = 1184;
+const CC_Y  = 976;
+const REF_X = 1344;
+const REF_Y = 960;
+
+const TUR_X = [1440, 1440];
+const TUR_Y = [ 928, 1024];
+
+const BNK_X = [1520, 1520];
+const BNK_Y = [ 928, 1024];
+
+// 3 SCVs right beside Drill Refinery entrance for rapid gas harvesting loops
+const SCV_CNT = 3;
+const SCV_X   = [1278, 1286, 1278];
+const SCV_Y   = [ 948,  968,  988];
+
+// Outpost Defense Squad stationed between the 2 Radar Bunkers & 2 Watchtowers:
+//   2 Firebats in front + 6 Marines in center + 2 Medics healing from behind
+const DEF_CNT = 10;
+const DEF_UID = [32, 32, 0, 0, 0, 0, 0, 0, 34, 34];
+const DEF_X   = [1564, 1564, 1536, 1536, 1508, 1508, 1480, 1480, 1456, 1456];
+const DEF_Y   = [ 964,  988,  964,  988,  964,  988,  964,  988,  966,  986];
+
+// [J] Enemy Zerg Wave (Wave 1: 6 Zerglings + 4 Mutalisks; Wave 2 at +2.4s: 6 Zerglings + 3 Mutalisks = 19 total)
+const ZERG_CNT = 12;
+const ZERG_X   = [1628, 1648, 1668, 1628, 1648, 1668, 1628, 1648, 1668, 1628, 1648, 1668];
+const ZERG_Y   = [ 912,  940,  968,  992, 1020, 1044,  912,  940,  968,  992, 1020, 1044];
+
+const MUTA_CNT = 7;
+const MUTA_X   = [1648, 1668, 1668, 1648, 1656, 1668, 1656];
+const MUTA_Y   = [ 898,  944, 1008, 1052,  914,  976, 1038];
+
+// [K] Enemy Terran Demolition Force (4 Siege Mode Tanks + 2 Yamato Battlecruisers)
+const TANK_CNT = 4;
+const TANK_X   = [1632, 1632, 1632, 1632];
+const TANK_Y   = [ 900,  952, 1004, 1052];
+
+const BC_CNT   = 2;
+const BC_X     = [1668, 1668];
+const BC_Y     = [ 932, 1020];
+
+const hud = StringBuffer(1024);
+
+// Tracked pointers
+const patrolUnits = EUDArray(PATROL_CNT);
+const scvUnits    = EUDArray(SCV_CNT);
+const defUnits    = EUDArray(DEF_CNT);
+const turUnits    = EUDArray(2);
+const bnkUnits    = EUDArray(2);
+const zergUnits   = EUDArray(ZERG_CNT);
+const mutaUnits   = EUDArray(MUTA_CNT);
+const tankUnits   = EUDArray(TANK_CNT);
+const bcUnits     = EUDArray(BC_CNT);
+const scvWasRet   = EUDArray(SCV_CNT);
+
+var uCC       = 0;
+var uRefinery = 0;
+
+// Stage state
+var tick            = 0;
+var mode            = MODE_OUTPOST;
+var modeAge         = 0;
+var ready           = 0;
+var baseBuilt       = 0;
+var pendingReset    = 0;
+var pendingBaseInit = 0;
+var waveSpawned     = 0;
+var wave2Spawned    = 0;
+var demoSpawned     = 0;
+var patrolPhase     = 0;
+var resetCount      = 0;
+var errors          = 0;
+
+var keyHPrev = 0;
+var keyJPrev = 0;
+var keyKPrev = 0;
+var keyLPrev = 0;
+
+// Telemetry exported via P8 Deaths 200..227
+var thg2SpeciesMask        = 0;
+var thg2TotalCount         = 0;
+var patchActive            = 0;
+var stockRestoredOk        = 0;
+var refineryAlive          = 0;
+var turretsAlive           = 0;
+var bunkersAlive           = 0;
+var defendersAlive         = 0;
+var scvsAlive              = 0;
+var gasCollected           = 0;
+var gasTripsObserved       = 0;
+var waveEnemiesSpawned     = 0;
+var waveEnemiesKilled      = 0;
+var turretAttackTicks      = 0;
+var mutalsKilled           = 0;
+var zerglingsKilled        = 0;
+var refineryDestroyed      = 0;
+var turretsDestroyed       = 0;
+var bunkersDestroyed       = 0;
+var totalOutpostDestroyed  = 0;
+var postDestroyCleanFrames = 0;
+var selectedUid            = 0;
+var refinerySelected       = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cx, cy) {
+    boxLoc(LOC_WORK, cx, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(LOC_WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    var curUid = wread(u + 0x64);
+    if (uid == UID_SIEGE_TANK && curUid == UID_SIEGE_TURRET) {
+        u = dwread(u + 0x70);
+    }
+    if (u == 0 || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function issueMove(u, x, y) {
+    if (!isAlive(u)) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+function issueTargetOrder(u, tgt, ordId) {
+    if (!isAlive(u) || !isAlive(tgt)) return;
+    dwwrite(u + 0x58, dwread(tgt + 0x28));
+    dwwrite(u + 0x5C, tgt);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x4D, ordId);
+}
+
+function pollKey(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2;
+        return 1;
+    }
+    return 0;
+}
+
+function clearZoneA() {
+    setloc(LOC_ZONE_A, 320, 800, 960, 1184);
+    RemoveUnitAt(All, UID_MARINE,  LOC_ZONE_A, P1);
+    RemoveUnitAt(All, UID_FIREBAT, LOC_ZONE_A, P1);
+    for (var i = 0; i < PATROL_CNT; i++) patrolUnits[i] = 0;
+}
+
+function clearZoneB() {
+    setloc(LOC_ZONE_B, 1088, 800, 1792, 1184);
+    RemoveUnitAt(All, "(any unit)", LOC_ZONE_B, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ZONE_B, P2);
+    RemoveUnitAt(All, UID_GEYSER,   LOC_ZONE_B, P12);
+
+    uCC       = 0;
+    uRefinery = 0;
+    for (var t = 0; t < 2; t++) { turUnits[t] = 0; bnkUnits[t] = 0; }
+    for (var s = 0; s < SCV_CNT; s++)  { scvUnits[s] = 0; scvWasRet[s] = 0; }
+    for (var d = 0; d < DEF_CNT; d++)  defUnits[d]  = 0;
+    for (var z = 0; z < ZERG_CNT; z++) zergUnits[z] = 0;
+    for (var m = 0; m < MUTA_CNT; m++) mutaUnits[m] = 0;
+    for (var k = 0; k < TANK_CNT; k++) tankUnits[k] = 0;
+    for (var b = 0; b < BC_CNT; b++)   bcUnits[b]   = 0;
+    baseBuilt = 0;
+}
+
+function resetMetrics() {
+    refineryAlive          = 0;
+    turretsAlive           = 0;
+    bunkersAlive           = 0;
+    defendersAlive         = 0;
+    scvsAlive              = 0;
+    gasCollected           = 0;
+    gasTripsObserved       = 0;
+    waveEnemiesSpawned     = 0;
+    waveEnemiesKilled      = 0;
+    turretAttackTicks      = 0;
+    mutalsKilled           = 0;
+    zerglingsKilled        = 0;
+    refineryDestroyed      = 0;
+    turretsDestroyed       = 0;
+    bunkersDestroyed       = 0;
+    totalOutpostDestroyed  = 0;
+    postDestroyCleanFrames = 0;
+    selectedUid            = 0;
+    refinerySelected       = 0;
+    waveSpawned            = 0;
+    wave2Spawned           = 0;
+    demoSpawned            = 0;
+}
+
+function spawnZoneAPatrol() {
+    clearZoneA();
+    for (var i = 0; i < PATROL_CNT; i++) {
+        var u = spawnUnit(PATROL_UID[i], P1, PATROL_X0[i], PATROL_Y0[i], 6);
+        patrolUnits[i] = u;
+        if (isAlive(u)) {
+            dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INVINCIBLE);
+            issueMove(u, PATROL_X1[i], PATROL_Y1[i]);
+        }
+    }
+    patrolPhase = 1;
+}
+
+function buildZoneBBase() {
+    clearZoneB();
+    T.applyOutpostPatch();
+
+    // Command Center (invincible depot anchor so SCVs always have a clean return point)
+    uCC = spawnUnit(UID_CC, P1, CC_X, CC_Y, 16);
+    if (isAlive(uCC)) {
+        dwwrite(uCC + 0xDC, dwread(uCC + 0xDC) | STATUS_INVINCIBLE);
+    }
+
+    // Operational Lddrill Screw-Drill Refinery (with 5000 live Vespene Gas!)
+    uRefinery = spawnUnit(UID_REFINERY, P1, REF_X, REF_Y, 16);
+    if (isAlive(uRefinery)) {
+        wwrite(uRefinery + 0xD0, 5000);
+    }
+
+    // 2 HDTwr02 Watchtower Missile Turrets (live anti-air fire!)
+    for (var t = 0; t < 2; t++) {
+        turUnits[t] = spawnUnit(UID_TURRET, P1, TUR_X[t], TUR_Y[t], 12);
+    }
+
+    // 2 HDradarl Radar Bunkers (safe large-explosion Death!)
+    for (var b = 0; b < 2; b++) {
+        bnkUnits[b] = spawnUnit(UID_BUNKER, P1, BNK_X[b], BNK_Y[b], 16);
+    }
+
+    // 3 SCVs staged right beside the Drill Refinery (start harvesting on [J])
+    for (var s = 0; s < SCV_CNT; s++) {
+        var scv = spawnUnit(UID_SCV, P1, SCV_X[s], SCV_Y[s], 6);
+        scvUnits[s] = scv;
+        if (isAlive(scv)) bwrite(scv + 0x4D, ORD_HOLD);
+    }
+
+    // Outpost Defense Squad stationed between the 2 Radar Bunkers & 2 Watchtowers
+    for (var d = 0; d < DEF_CNT; d++) {
+        var du = spawnUnit(DEF_UID[d], P1, DEF_X[d], DEF_Y[d], 6);
+        defUnits[d] = du;
+        if (isAlive(du) && DEF_UID[d] != UID_MEDIC) {
+            bwrite(du + 0x4D, ORD_HOLD);
+        }
+    }
+
+    setloc(LOC_ZONE_B, 1400, 900, 1600, 1050);
+    ModifyUnitEnergy(All, UID_MEDIC, P1, LOC_ZONE_B, 100);
+
+    baseBuilt = 1;
+}
+
+function startHarvestAndWave() {
+    if (waveSpawned != 0) return;
+    waveSpawned = 1;
+
+    SetResources(P1, SetTo, 0, Gas);
+
+    // Send all 3 SCVs into active gas harvesting at the rotating Lddrill Refinery!
+    if (isAlive(uRefinery)) {
+        for (var s = 0; s < SCV_CNT; s++) {
+            issueTargetOrder(scvUnits[s], uRefinery, ORD_MOVE_TO_GAS);
+        }
+    }
+
+    // Spawn Wave 1: 6 Zerglings + 4 Mutalisks charging from the east
+    for (var z = 0; z < 6; z++) {
+        var zu = spawnUnit(UID_ZERGLING, P2, ZERG_X[z], ZERG_Y[z], 8);
+        zergUnits[z] = zu;
+        if (zu != 0) waveEnemiesSpawned += 1;
+    }
+    for (var m = 0; m < 4; m++) {
+        var mu = spawnUnit(UID_MUTALISK, P2, MUTA_X[m], MUTA_Y[m], 8);
+        mutaUnits[m] = mu;
+        if (mu != 0) waveEnemiesSpawned += 1;
+    }
+
+    // Tune Zerg raid HP for non-stop ~5.0s combat across Wave 1 + Wave 2 with decisive defense victory
+    setloc(LOC_ZONE_B, 1580, 840, 1740, 1120);
+    ModifyUnitHitPoints(All, UID_MUTALISK, P2, LOC_ZONE_B, 22);
+    ModifyUnitHitPoints(All, UID_ZERGLING, P2, LOC_ZONE_B, 45);
+
+    // Zerglings charge the outpost trench; Mutalisks swoop straight over Watchtower AA range!
+    boxLoc(LOC_TARGET, 1520, 976, 36);
+    Order(UID_ZERGLING, P2, LOC_ZONE_B, Attack, LOC_TARGET);
+    boxLoc(LOC_TARGET, 1440, 976, 32);
+    Order(UID_MUTALISK, P2, LOC_ZONE_B, Attack, LOC_TARGET);
+}
+
+function spawnWave2Reinforcements() {
+    if (wave2Spawned != 0) return;
+    wave2Spawned = 1;
+
+    for (var z = 6; z < ZERG_CNT; z++) {
+        var zu = spawnUnit(UID_ZERGLING, P2, ZERG_X[z], ZERG_Y[z], 8);
+        zergUnits[z] = zu;
+        if (zu != 0) waveEnemiesSpawned += 1;
+    }
+    for (var m = 4; m < MUTA_CNT; m++) {
+        var mu = spawnUnit(UID_MUTALISK, P2, MUTA_X[m], MUTA_Y[m], 8);
+        mutaUnits[m] = mu;
+        if (mu != 0) waveEnemiesSpawned += 1;
+    }
+
+    setloc(LOC_ZONE_B, 1580, 840, 1740, 1120);
+    ModifyUnitHitPoints(All, UID_MUTALISK, P2, LOC_ZONE_B, 22);
+    ModifyUnitHitPoints(All, UID_ZERGLING, P2, LOC_ZONE_B, 45);
+
+    boxLoc(LOC_TARGET, 1520, 976, 36);
+    Order(UID_ZERGLING, P2, LOC_ZONE_B, Attack, LOC_TARGET);
+    boxLoc(LOC_TARGET, 1440, 976, 32);
+    Order(UID_MUTALISK, P2, LOC_ZONE_B, Attack, LOC_TARGET);
+}
+
+function launchDemolitionWave() {
+    if (demoSpawned != 0) return;
+    demoSpawned = 1;
+
+    // Clear any leftover Zerg wave units
+    setloc(LOC_ZONE_B, 1088, 800, 1792, 1184);
+    RemoveUnitAt(All, UID_ZERGLING, LOC_ZONE_B, P2);
+    RemoveUnitAt(All, UID_MUTALISK, LOC_ZONE_B, P2);
+
+    // Tune building HP for a dramatic ~3.8s synchronized Siege + Double Yamato demolition cascade
+    if (isAlive(uRefinery) && wread(uRefinery + 0x64) == UID_REFINERY) {
+        dwwrite(uRefinery + 0x08, 380 * 256);
+    }
+    for (var b = 0; b < 2; b++) {
+        if (isAlive(bnkUnits[b])) {
+            dwwrite(bnkUnits[b] + 0x08, 130 * 256);
+        }
+    }
+    for (var t = 0; t < 2; t++) {
+        if (isAlive(turUnits[t])) {
+            dwwrite(turUnits[t] + 0x08, 130 * 256);
+        }
+    }
+
+    // Spawn 4 enemy Siege Mode Tanks + 2 full-energy Yamato Battlecruisers!
+    for (var k = 0; k < TANK_CNT; k++) {
+        var tk = spawnUnit(UID_SIEGE_TANK, P2, TANK_X[k], TANK_Y[k], 10);
+        tankUnits[k] = tk;
+        if (isAlive(tk)) {
+            dwwrite(tk + 0xDC, dwread(tk + 0xDC) | STATUS_INVINCIBLE);
+        }
+    }
+    for (var c = 0; c < BC_CNT; c++) {
+        var bc = spawnUnit(UID_BATTLECRUISER, P2, BC_X[c], BC_Y[c], 10);
+        bcUnits[c] = bc;
+        if (isAlive(bc)) {
+            dwwrite(bc + 0xDC, dwread(bc + 0xDC) | STATUS_INVINCIBLE);
+        }
+    }
+
+    setloc(LOC_ZONE_B, 1560, 840, 1760, 1120);
+    ModifyUnitEnergy(All, UID_BATTLECRUISER, P2, LOC_ZONE_B, 100);
+
+    // Synchronized barrage:
+    //   - 2 Battlecruisers fire double Yamato Gun (520 dmg) directly into the rotating Drill Refinery!
+    //   - Tanks 0 & 1 paired on Top Turret -> Top Radar Bunker (140 dmg instant volley!)
+    //   - Tanks 2 & 3 paired on Bot Turret -> Bot Radar Bunker (140 dmg instant volley!)
+    if (isAlive(uRefinery) && wread(uRefinery + 0x64) == UID_REFINERY) {
+        issueTargetOrder(bcUnits[0], uRefinery, ORD_YAMATO);
+        issueTargetOrder(bcUnits[1], uRefinery, ORD_YAMATO);
+    }
+    if (isAlive(turUnits[0])) {
+        issueTargetOrder(tankUnits[0], turUnits[0], ORD_ATTACK_UNIT);
+        issueTargetOrder(tankUnits[1], turUnits[0], ORD_ATTACK_UNIT);
+    }
+    if (isAlive(turUnits[1])) {
+        issueTargetOrder(tankUnits[2], turUnits[1], ORD_ATTACK_UNIT);
+        issueTargetOrder(tankUnits[3], turUnits[1], ORD_ATTACK_UNIT);
+    }
+}
+
+function pickLaneTarget(lane) {
+    // lane 0 (Tanks 0 & 1): Top Turret -> Top Radar Bunker -> Bot Radar Bunker -> Bot Turret -> Refinery
+    // lane 1 (Tanks 2 & 3): Bot Turret -> Bot Radar Bunker -> Top Radar Bunker -> Top Turret -> Refinery
+    var a = lane;
+    var b = 1 - lane;
+    if (isAlive(turUnits[a])) return turUnits[a];
+    if (isAlive(bnkUnits[a])) return bnkUnits[a];
+    if (isAlive(bnkUnits[b])) return bnkUnits[b];
+    if (isAlive(turUnits[b])) return turUnits[b];
+    if (isAlive(uRefinery) && wread(uRefinery + 0x64) == UID_REFINERY) return uRefinery;
+    return 0;
+}
+
+function retargetDemolitionForce() {
+    for (var k = 0; k < TANK_CNT; k++) {
+        var tk = tankUnits[k];
+        if (isAlive(tk)) {
+            var curTgt = dwread(tk + 0x5C);
+            if (!isAlive(curTgt) || curTgt == uCC || wread(curTgt + 0x64) == UID_GEYSER) {
+                var lane = 0;
+                if (k >= 2) lane = 1;
+                var nt = pickLaneTarget(lane);
+                if (nt != 0) issueTargetOrder(tk, nt, ORD_ATTACK_UNIT);
+            }
+        }
+    }
+    for (var c = 0; c < BC_CNT; c++) {
+        var bc = bcUnits[c];
+        if (isAlive(bc) && bread(bc + 0x4D) != ORD_YAMATO) {
+            var bTgt = dwread(bc + 0x5C);
+            if (!isAlive(bTgt) || bTgt == uCC || wread(bTgt + 0x64) == UID_GEYSER) {
+                var bt = pickLaneTarget(c);
+                if (bt != 0) issueTargetOrder(bc, bt, ORD_ATTACK_UNIT);
+            }
+        }
+    }
+}
+
+function switchMode(nextMode) {
+    mode    = nextMode;
+    modeAge = 0;
+
+    if (nextMode == MODE_OUTPOST) {
+        aimCamera(CAM_A_X, CAM_A_Y);
+    } else if (nextMode == MODE_LIVE) {
+        if (baseBuilt == 0) buildZoneBBase();
+        aimCamera(CAM_B_X, CAM_B_Y);
+        startHarvestAndWave();
+    } else if (nextMode == MODE_DEMO) {
+        if (baseBuilt == 0) buildZoneBBase();
+        aimCamera(CAM_B_X, CAM_B_Y);
+        launchDemolitionWave();
+    }
+}
+
+function triggerFullReset() {
+    resetCount += 1;
+    clearZoneB();
+    T.restoreStock();
+    stockRestoredOk = T.isStockRestored();
+    patchActive     = T.isPatchActive();
+    resetMetrics();
+    spawnZoneAPatrol();
+    mode         = MODE_OUTPOST;
+    modeAge      = 0;
+    pendingReset = 16; // Hold stock restoration visible/verifiable before rebuilding Zone B
+    aimCamera(CAM_A_X, CAM_A_Y);
+}
+
+function sampleTelemetry() {
+    patchActive     = T.isPatchActive();
+    stockRestoredOk = T.isStockRestored();
+
+    // Check single-building selection (verifies Clickable=1 on Drill Refinery)
+    var sel0 = dwread(SEL_P1);
+    if (isAlive(sel0)) {
+        selectedUid = wread(sel0 + 0x64);
+        if (selectedUid == UID_REFINERY) {
+            refinerySelected = 1;
+        }
+    } else {
+        selectedUid = 0;
+    }
+
+    // Track Refinery (destroyed Refinery reverts cleanly to Vespene Geyser u188!)
+    if (uRefinery != 0 && isAlive(uRefinery) && wread(uRefinery + 0x64) == UID_REFINERY) {
+        refineryAlive = 1;
+        if (wread(uRefinery + 0xD0) < 2000) wwrite(uRefinery + 0xD0, 5000);
+    } else {
+        refineryAlive = 0;
+        if (baseBuilt != 0) refineryDestroyed = 1;
+    }
+
+    // Track 2 Watchtower Turrets + genuine anti-air fire ticks (airWeaponCooldown CUnit+0x56 > 0)
+    var tAlive = 0;
+    for (var t = 0; t < 2; t++) {
+        var tu = turUnits[t];
+        if (isAlive(tu) && wread(tu + 0x64) == UID_TURRET) {
+            tAlive += 1;
+            if (bread(tu + 0x56) > 0) {
+                turretAttackTicks += 1;
+            }
+        }
+    }
+    turretsAlive = tAlive;
+    if (baseBuilt != 0) turretsDestroyed = 2 - tAlive;
+
+    // Track 2 Radar Bunkers
+    var bAlive = 0;
+    for (var b = 0; b < 2; b++) {
+        if (isAlive(bnkUnits[b]) && wread(bnkUnits[b] + 0x64) == UID_BUNKER) {
+            bAlive += 1;
+        }
+    }
+    bunkersAlive = bAlive;
+    if (baseBuilt != 0) bunkersDestroyed = 2 - bAlive;
+
+    totalOutpostDestroyed = refineryDestroyed + turretsDestroyed + bunkersDestroyed;
+    if (mode == MODE_DEMO && demoSpawned != 0 && totalOutpostDestroyed >= 5) {
+        postDestroyCleanFrames += 1;
+    }
+
+    // Track outpost defense squad alive
+    var dCnt = 0;
+    for (var d = 0; d < DEF_CNT; d++) {
+        if (isAlive(defUnits[d])) dCnt += 1;
+    }
+    defendersAlive = dCnt;
+
+    // Track SCVs & gas trips
+    var sCnt = 0;
+    for (var s = 0; s < SCV_CNT; s++) {
+        var scv = scvUnits[s];
+        if (isAlive(scv)) {
+            sCnt += 1;
+            var ord = bread(scv + 0x4D);
+            if (ord == ORD_RETURN_GAS) {
+                scvWasRet[s] = 1;
+            } else if (scvWasRet[s] != 0 && ord == ORD_MOVE_TO_GAS) {
+                scvWasRet[s] = 0;
+                gasTripsObserved += 1;
+            }
+        }
+    }
+    scvsAlive    = sCnt;
+    gasCollected = dwread(P1_GAS);
+
+    // Track [J] Zerg wave kills (across Wave 1 + Wave 2 spawned so far)
+    if (waveSpawned != 0) {
+        var zSpawned = 6;
+        var mSpawned = 4;
+        if (wave2Spawned != 0) {
+            zSpawned = ZERG_CNT;
+            mSpawned = MUTA_CNT;
+        }
+        var zAlive = 0;
+        for (var z = 0; z < zSpawned; z++) {
+            if (isAlive(zergUnits[z])) zAlive += 1;
+        }
+        var mAlive = 0;
+        for (var m = 0; m < mSpawned; m++) {
+            if (isAlive(mutaUnits[m])) mAlive += 1;
+        }
+        zerglingsKilled   = zSpawned - zAlive;
+        mutalsKilled      = mSpawned - mAlive;
+        waveEnemiesKilled = zerglingsKilled + mutalsKilled;
+    }
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (tick == 2) {
+        T.scanOrphanedThg2Sprites();
+        thg2SpeciesMask = T.getThg2SpeciesMask();
+        thg2TotalCount  = T.getThg2TotalCount();
+        spawnZoneAPatrol();
+        ready = 1;
+        pendingBaseInit = 4;
+        aimCamera(CAM_A_X, CAM_A_Y);
+        return;
+    }
+
+    // Handle [H]/[J]/[K]/[L] keys
+    var kh = pollKey(KEY_H, keyHPrev);
+    if (kh == 2) { keyHPrev = 1; switchMode(MODE_OUTPOST); return; }
+    else if (kh == 0) keyHPrev = 0;
+
+    var kj = pollKey(KEY_J, keyJPrev);
+    if (kj == 2) { keyJPrev = 1; switchMode(MODE_LIVE); return; }
+    else if (kj == 0) keyJPrev = 0;
+
+    var kk = pollKey(KEY_K, keyKPrev);
+    if (kk == 2) { keyKPrev = 1; switchMode(MODE_DEMO); return; }
+    else if (kk == 0) keyKPrev = 0;
+
+    var kl = pollKey(KEY_L, keyLPrev);
+    if (kl == 2) { keyLPrev = 1; triggerFullReset(); return; }
+    else if (kl == 0) keyLPrev = 0;
+
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) {
+            pendingBaseInit = 1;
+        }
+        sampleTelemetry();
+        return;
+    }
+
+    if (pendingBaseInit > 0) {
+        pendingBaseInit -= 1;
+        if (pendingBaseInit == 0) {
+            buildZoneBBase();
+        }
+    }
+
+    modeAge += 1;
+
+    // Zone A Marine/Firebat patrol reversal every 54 frames (~2.25s)
+    if (mode == MODE_OUTPOST && (modeAge % 54) == 0) {
+        patrolPhase = 1 - patrolPhase;
+        for (var i = 0; i < PATROL_CNT; i++) {
+            if (patrolPhase == 1) issueMove(patrolUnits[i], PATROL_X1[i], PATROL_Y1[i]);
+            else                  issueMove(patrolUnits[i], PATROL_X0[i], PATROL_Y0[i]);
+        }
+    }
+
+    // Trigger Wave 2 reinforcement at +2.4s (modeAge == 58) for non-stop defense action
+    if (mode == MODE_LIVE && waveSpawned != 0 && wave2Spawned == 0 && modeAge == 58) {
+        spawnWave2Reinforcements();
+    }
+
+    // Keep [J] Zerg wave aggressively pressing the Watchtowers & Radar Bunkers
+    if (mode == MODE_LIVE && waveSpawned != 0 && (modeAge % 20) == 0) {
+        setloc(LOC_ZONE_B, 1340, 840, 1760, 1140);
+        boxLoc(LOC_TARGET, 1440, 976, 36);
+        Order(UID_MUTALISK, P2, LOC_ZONE_B, Attack, LOC_TARGET);
+        boxLoc(LOC_TARGET, 1520, 976, 36);
+        Order(UID_ZERGLING, P2, LOC_ZONE_B, Attack, LOC_TARGET);
+    }
+
+    // Keep [K] Siege Tanks & Battlecruisers smoothly chaining across all 5 converted buildings
+    if (mode == MODE_DEMO && demoSpawned != 0 && (modeAge % 4) == 0) {
+        retargetDemolitionForce();
+    }
+
+    sampleTelemetry();
+}
+
+function initStage() {
+    T.init();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    SetResources(P1, SetTo, 500, Ore);
+    SetResources(P1, SetTo, 0,   Gas);
+
+    // Off-screen invincible defeat-prevention & supply anchors (NW corner)
+    for (var d = 0; d < 4; d++) {
+        var dep = spawnUnit(UID_DEPOT, P1, 128 + d * 96, 160, 12);
+        if (dep != 0) dwwrite(dep + 0xDC, dwread(dep + 0xDC) | STATUS_INVINCIBLE);
+    }
+    var p2cc = spawnUnit(UID_CC, P2, 256, 288, 16);
+    if (p2cc != 0) dwwrite(p2cc + 0xDC, dwread(p2cc + 0xDC) | STATUS_INVINCIBLE);
+
+    // Off-stage Map Revealers outside both Zone A & Zone B for full daylight snow vision
+    for (var p = 0; p < 2; p++) {
+        boxLoc(LOC_WORK,  416,  768, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+        boxLoc(LOC_WORK,  640,  768, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+        boxLoc(LOC_WORK,  864,  768, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+        boxLoc(LOC_WORK,  416, 1248, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+        boxLoc(LOC_WORK,  640, 1248, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+        boxLoc(LOC_WORK,  864, 1248, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+
+        boxLoc(LOC_WORK, 1184,  768, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+        boxLoc(LOC_WORK, 1408,  768, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+        boxLoc(LOC_WORK, 1632,  768, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+        boxLoc(LOC_WORK, 1184, 1248, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+        boxLoc(LOC_WORK, 1408, 1248, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+        boxLoc(LOC_WORK, 1632, 1248, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, p);
+    }
+
+    aimCamera(CAM_A_X, CAM_A_Y);
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                   200);
+    SetDeaths(P8, SetTo, mode,                   201);
+    SetDeaths(P8, SetTo, ready,                  202);
+    SetDeaths(P8, SetTo, thg2SpeciesMask,        203);
+    SetDeaths(P8, SetTo, thg2TotalCount,         204);
+    SetDeaths(P8, SetTo, patchActive,            205);
+    SetDeaths(P8, SetTo, stockRestoredOk,        206);
+    SetDeaths(P8, SetTo, refineryAlive,          207);
+    SetDeaths(P8, SetTo, turretsAlive,           208);
+    SetDeaths(P8, SetTo, bunkersAlive,           209);
+    SetDeaths(P8, SetTo, defendersAlive,         210);
+    SetDeaths(P8, SetTo, scvsAlive,              211);
+    SetDeaths(P8, SetTo, gasCollected,           212);
+    SetDeaths(P8, SetTo, gasTripsObserved,       213);
+    SetDeaths(P8, SetTo, waveEnemiesSpawned,     214);
+    SetDeaths(P8, SetTo, waveEnemiesKilled,      215);
+    SetDeaths(P8, SetTo, turretAttackTicks,      216);
+    SetDeaths(P8, SetTo, mutalsKilled,           217);
+    SetDeaths(P8, SetTo, zerglingsKilled,        218);
+    SetDeaths(P8, SetTo, refineryDestroyed,      219);
+    SetDeaths(P8, SetTo, turretsDestroyed,       220);
+    SetDeaths(P8, SetTo, bunkersDestroyed,       221);
+    SetDeaths(P8, SetTo, totalOutpostDestroyed,  222);
+    SetDeaths(P8, SetTo, postDestroyCleanFrames, 223);
+    SetDeaths(P8, SetTo, selectedUid,            224);
+    SetDeaths(P8, SetTo, refinerySelected,       225);
+    SetDeaths(P8, SetTo, resetCount,             226);
+    SetDeaths(P8, SetTo, errors,                 227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode == MODE_OUTPOST) {
+        hud.printAt(9, "\x03Lost 1998 Outpost: \x078 Cut Structures\x04 Live on Braxis Snow | Rotating Drills & Pine Forest");
+        hud.printAt(10, "\x07[H] Pure Outpost   \x04[J] Live Drill Base   \x04[K] Base Demolition   \x04[L] Reset");
+    } else if (mode == MODE_LIVE) {
+        hud.printfAt(9, "\x03Live 1998 Base: \x04Drill Gas \x07+{}\x04 | Watchtower AA & Outpost Defense | Kills: \x07{}/{}",
+            gasCollected, waveEnemiesKilled, waveEnemiesSpawned);
+        hud.printAt(10, "\x04[H] Pure Outpost   \x07[J] Live Drill Base   \x04[K] Base Demolition   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Clean Demolition: \x04Siege & Yamato Barrage | Outpost Destroyed: \x07{}/5\x04 | Clean End",
+            totalOutpostDestroyed);
+        hud.printAt(10, "\x04[H] Pure Outpost   \x04[J] Live Drill Base   \x07[K] Base Demolition   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

@@ -1,0 +1,194 @@
+// Pure DAT Restoration: Unused 1998 Beta 4K Corsair Twin Wing Lasers & Ground Attack
+//
+// The retail Corsair ships with its ground-attack animation handlers (GndAttkInit / GndAttkRpt)
+// still present and an unused 4K remastered 68-frame (4-stage x 17-direction) twin wing-tip
+// cyan laser sprite (image 932, sprite 507, additive cyan remapping) sealed in the data tables.
+//
+// Applying this reversible DAT patch unlocks:
+//   1) units.dat[60] (Corsair): GroundWeapon = 100 (Neutron Flare), MaxGroundHits = 1
+//   2) weapons.dat[100] (Neutron Flare): TargetFlags |= 0x02 (Ground + Air),
+//      MaxRange = 256 (8 tiles), Behavior = 1 (Homing), Cooldown = 12
+//   3) flingy.dat[206] (Neutron Flare): Sprite = 507 (image 932), slow cruise speed 1600
+//      (~6.25 px/tick) so 2-4 pulsing cyan twin wing lasers stream cleanly across 7-8 tiles
+//   4) images.dat[932] (68f wing laser): IscriptID = 381 (4-stage x 17-dir cycle + sigorder + dmg)
+//   5) images.dat[963] (impact overlay): IscriptID = 250 (2-tick silent end) + DrawFunction = 3
+//      (colorless refraction) to eliminate the purple acid-bubble visual artifact cleanly
+
+const UNIT_GND_WEAP   = 0x6636B8; // units.dat Ground Weapon (1B x 228)
+const UNIT_GND_HITS   = 0x6645E0; // units.dat Max Ground Hits (1B x 228)
+
+const WEAP_TGT_FLAGS  = 0x657998; // weapons.dat Target Flags (2B x 130)
+const WEAP_MAX_RANGE  = 0x657470; // weapons.dat Maximum Range (4B x 130)
+const WEAP_BEHAVIOR   = 0x656670; // weapons.dat Behavior (1B x 130)
+const WEAP_COOLDOWN   = 0x656FB8; // weapons.dat Cooldown (1B x 130)
+
+const FLINGY_SPRITE   = 0x6CA318; // flingy.dat Sprite (2B x 209)
+const FLINGY_SPEED    = 0x6C9EF8; // flingy.dat Top Speed (4B x 209)
+const FLINGY_ACCEL    = 0x6C9C78; // flingy.dat Acceleration (2B x 209)
+const FLINGY_HALT     = 0x6C9930; // flingy.dat Halt Distance (4B x 209)
+const FLINGY_TURN     = 0x6C9E20; // flingy.dat Turn Radius (1B x 209)
+const FLINGY_MOVE_CTL = 0x6C9858; // flingy.dat Movement Control (1B x 209)
+
+const IMG_DRAW_FUNC   = 0x669E28; // images.dat Drawing Function (1B x 999)
+const IMG_ISCRIPT     = 0x66EC48; // images.dat Iscript ID (4B x 999)
+
+const UID_CORSAIR     = 60;
+const WEAP_FLARE      = 100;
+const FLINGY_FLARE    = 206;
+const SPR_WING_LASER  = 507;
+const IMG_WING_LASER  = 932;
+const IMG_IMPACT_FX   = 963;
+
+const ISC_WING_CYCLE  = 381; // playfram 0 -> 17 -> 34 -> 51 (68f OOB-0) + sigorder(1) + domissiledmg
+const ISC_CLEAN_END   = 250; // playfram 0 -> wait 2 -> end (silent 2-tick cleanup, no bubble growth)
+const DF_COLORLESS    = 3;   // NonVisionCloaked: 0% purple pigment in both HD & SD
+
+// Long-range slow-cruise homing flight tuning for flingy 206 & weapons.dat[100]
+const LASER_RANGE     = 256;  // 8 tiles (stock 160 = 5 tiles)
+const LASER_COOLDOWN  = 12;   // rhythmic 0.5s salvo spacing (stock 8)
+const LASER_SPEED     = 1600; // ~6.25 px/tick -> ~35-40 ticks across 7-8 tiles
+const LASER_ACCEL     = 1600; // instant smooth cruise velocity for uniform bolt rows
+const LASER_HALT      = 800;  // v/2 clean missile halt ratio
+const LASER_TURN      = 127;  // crisp directional lock
+const LASER_MOVE_CTL  = 1;    // Partially Mobile / Weapon
+
+var saved       = 0;
+var active      = 0;
+
+var origGndWeap = 130;
+var origGndHits = 0;
+var origTgtFlg  = 1;
+var origRange   = 160;
+var origBehav   = 2;
+var origCd      = 8;
+
+var origFlSpr   = 506;
+var origFlSpd   = 0;
+var origFlAcc   = 0;
+var origFlHalt  = 0;
+var origFlTurn  = 0;
+var origFlCtl   = 2;
+
+var origImg932Isc = 371;
+var origImg963Isc = 382;
+var origImg963Df  = 0;
+
+function init() {
+    if (saved != 0) return;
+    origGndWeap   = bread(UNIT_GND_WEAP + UID_CORSAIR);
+    origGndHits   = bread(UNIT_GND_HITS + UID_CORSAIR);
+    origTgtFlg    = wread(WEAP_TGT_FLAGS + WEAP_FLARE * 2);
+    origRange     = dwread(WEAP_MAX_RANGE + WEAP_FLARE * 4);
+    origBehav     = bread(WEAP_BEHAVIOR + WEAP_FLARE);
+    origCd        = bread(WEAP_COOLDOWN + WEAP_FLARE);
+
+    origFlSpr     = wread(FLINGY_SPRITE + FLINGY_FLARE * 2);
+    origFlSpd     = dwread(FLINGY_SPEED + FLINGY_FLARE * 4);
+    origFlAcc     = wread(FLINGY_ACCEL + FLINGY_FLARE * 2);
+    origFlHalt    = dwread(FLINGY_HALT + FLINGY_FLARE * 4);
+    origFlTurn    = bread(FLINGY_TURN + FLINGY_FLARE);
+    origFlCtl     = bread(FLINGY_MOVE_CTL + FLINGY_FLARE);
+
+    origImg932Isc = dwread(IMG_ISCRIPT + IMG_WING_LASER * 4);
+    origImg963Isc = dwread(IMG_ISCRIPT + IMG_IMPACT_FX * 4);
+    origImg963Df  = bread(IMG_DRAW_FUNC + IMG_IMPACT_FX);
+
+    saved  = 1;
+    active = 0;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function applyBetaCorsair() {
+    if (saved == 0) init();
+
+    bwrite(UNIT_GND_WEAP + UID_CORSAIR, WEAP_FLARE);
+    bwrite(UNIT_GND_HITS + UID_CORSAIR, 1);
+
+    wwrite(WEAP_TGT_FLAGS + WEAP_FLARE * 2, origTgtFlg | 0x0002);
+    dwwrite(WEAP_MAX_RANGE + WEAP_FLARE * 4, LASER_RANGE);
+    bwrite(WEAP_BEHAVIOR + WEAP_FLARE, 1);
+    bwrite(WEAP_COOLDOWN + WEAP_FLARE, LASER_COOLDOWN);
+
+    wwrite(FLINGY_SPRITE + FLINGY_FLARE * 2, SPR_WING_LASER);
+    dwwrite(FLINGY_SPEED + FLINGY_FLARE * 4, LASER_SPEED);
+    wwrite(FLINGY_ACCEL + FLINGY_FLARE * 2, LASER_ACCEL);
+    dwwrite(FLINGY_HALT + FLINGY_FLARE * 4, LASER_HALT);
+    bwrite(FLINGY_TURN + FLINGY_FLARE, LASER_TURN);
+    bwrite(FLINGY_MOVE_CTL + FLINGY_FLARE, LASER_MOVE_CTL);
+
+    dwwrite(IMG_ISCRIPT + IMG_WING_LASER * 4, ISC_WING_CYCLE);
+
+    dwwrite(IMG_ISCRIPT + IMG_IMPACT_FX * 4, ISC_CLEAN_END);
+    bwrite(IMG_DRAW_FUNC + IMG_IMPACT_FX, DF_COLORLESS);
+
+    active = 1;
+}
+
+function restoreStock() {
+    if (saved == 0) init();
+
+    bwrite(UNIT_GND_WEAP + UID_CORSAIR, origGndWeap);
+    bwrite(UNIT_GND_HITS + UID_CORSAIR, origGndHits);
+
+    wwrite(WEAP_TGT_FLAGS + WEAP_FLARE * 2, origTgtFlg);
+    dwwrite(WEAP_MAX_RANGE + WEAP_FLARE * 4, origRange);
+    bwrite(WEAP_BEHAVIOR + WEAP_FLARE, origBehav);
+    bwrite(WEAP_COOLDOWN + WEAP_FLARE, origCd);
+
+    wwrite(FLINGY_SPRITE + FLINGY_FLARE * 2, origFlSpr);
+    dwwrite(FLINGY_SPEED + FLINGY_FLARE * 4, origFlSpd);
+    wwrite(FLINGY_ACCEL + FLINGY_FLARE * 2, origFlAcc);
+    dwwrite(FLINGY_HALT + FLINGY_FLARE * 4, origFlHalt);
+    bwrite(FLINGY_TURN + FLINGY_FLARE, origFlTurn);
+    bwrite(FLINGY_MOVE_CTL + FLINGY_FLARE, origFlCtl);
+
+    dwwrite(IMG_ISCRIPT + IMG_WING_LASER * 4, origImg932Isc);
+
+    dwwrite(IMG_ISCRIPT + IMG_IMPACT_FX * 4, origImg963Isc);
+    bwrite(IMG_DRAW_FUNC + IMG_IMPACT_FX, origImg963Df);
+
+    active = 0;
+}
+
+function isBetaApplied() {
+    if (saved == 0) return 0;
+    if (bread(UNIT_GND_WEAP + UID_CORSAIR) != WEAP_FLARE) return 0;
+    if (bread(UNIT_GND_HITS + UID_CORSAIR) != 1) return 0;
+    if (wread(WEAP_TGT_FLAGS + WEAP_FLARE * 2) != (origTgtFlg | 0x0002)) return 0;
+    if (dwread(WEAP_MAX_RANGE + WEAP_FLARE * 4) != LASER_RANGE) return 0;
+    if (bread(WEAP_BEHAVIOR + WEAP_FLARE) != 1) return 0;
+    if (bread(WEAP_COOLDOWN + WEAP_FLARE) != LASER_COOLDOWN) return 0;
+    if (wread(FLINGY_SPRITE + FLINGY_FLARE * 2) != SPR_WING_LASER) return 0;
+    if (dwread(FLINGY_SPEED + FLINGY_FLARE * 4) != LASER_SPEED) return 0;
+    if (wread(FLINGY_ACCEL + FLINGY_FLARE * 2) != LASER_ACCEL) return 0;
+    if (dwread(FLINGY_HALT + FLINGY_FLARE * 4) != LASER_HALT) return 0;
+    if (bread(FLINGY_MOVE_CTL + FLINGY_FLARE) != LASER_MOVE_CTL) return 0;
+    if (dwread(IMG_ISCRIPT + IMG_WING_LASER * 4) != ISC_WING_CYCLE) return 0;
+    if (dwread(IMG_ISCRIPT + IMG_IMPACT_FX * 4) != ISC_CLEAN_END) return 0;
+    if (bread(IMG_DRAW_FUNC + IMG_IMPACT_FX) != DF_COLORLESS) return 0;
+    return 1;
+}
+
+function isStockRestored() {
+    if (saved == 0) return 0;
+    if (bread(UNIT_GND_WEAP + UID_CORSAIR) != origGndWeap) return 0;
+    if (bread(UNIT_GND_HITS + UID_CORSAIR) != origGndHits) return 0;
+    if (wread(WEAP_TGT_FLAGS + WEAP_FLARE * 2) != origTgtFlg) return 0;
+    if (dwread(WEAP_MAX_RANGE + WEAP_FLARE * 4) != origRange) return 0;
+    if (bread(WEAP_BEHAVIOR + WEAP_FLARE) != origBehav) return 0;
+    if (bread(WEAP_COOLDOWN + WEAP_FLARE) != origCd) return 0;
+    if (wread(FLINGY_SPRITE + FLINGY_FLARE * 2) != origFlSpr) return 0;
+    if (dwread(FLINGY_SPEED + FLINGY_FLARE * 4) != origFlSpd) return 0;
+    if (wread(FLINGY_ACCEL + FLINGY_FLARE * 2) != origFlAcc) return 0;
+    if (dwread(FLINGY_HALT + FLINGY_FLARE * 4) != origFlHalt) return 0;
+    if (bread(FLINGY_MOVE_CTL + FLINGY_FLARE) != origFlCtl) return 0;
+    if (dwread(IMG_ISCRIPT + IMG_WING_LASER * 4) != origImg932Isc) return 0;
+    if (dwread(IMG_ISCRIPT + IMG_IMPACT_FX * 4) != origImg963Isc) return 0;
+    if (bread(IMG_DRAW_FUNC + IMG_IMPACT_FX) != origImg963Df) return 0;
+    return 1;
+}

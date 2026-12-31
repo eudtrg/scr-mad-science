@@ -1,0 +1,488 @@
+// Two-scene stage on bright sand.
+//   [J] Scene 1: the same Bunker, 24 Marines and Zerg rush on both sides. Left normal, right forgetful.
+//   [K] Scene 2: a Bunker with 24 Marines inside is shot down, and everybody gets out first
+//   [L] Reset the active scene
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+
+const NEXT_UNIT    = 0x628438;
+const VK_ARRAY     = 0x596A18;
+const PLAYER_T     = 0x57EEE8;
+const UPGRADE      = 0x58D2B0;   // 46 upgrade levels per player, 1 byte each
+const UPG_INFANTRY = 7;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const UID_ZERGLING  = 37;
+const UID_ULTRALISK = 39;
+const UID_GUARDIAN  = 44;
+const UID_REVEALER  = 101;
+const UID_DEPOT     = 109;
+
+const ORD_ATTACK_UNIT = 10;
+const INVINCIBLE      = 0x04000000;
+
+const CREW    = 24;
+const SPAWN_T = 3;               // frames between clearing the field and placing the new units
+const BOARD_T = 14;
+
+// Scene 1. Both halves are mirrored around the black column.
+const J_CAM_X = 1040;
+const J_CAM_Y = 303;
+const J_BUNKER_Y = 192;
+const J_BUNKER_X = [880, 1200];
+const J_LINE_X = [830, 1150];    // first Marine of a row, 20 px apart, 6 in a row
+const J_LINE_Y = 258;            // first row, 22 px apart, 4 rows
+
+// Rush of one side: 20 Zerglings, then 3 Ultralisks and 4 Zerglings.
+const FOES       = 27;
+const WAVE_ONE   = 20;
+const WAVE_DELAY = 40;
+const FEW_LEFT   = 8;            // with this few Marines outside, the Zerg turn to the Bunker itself
+
+const STAGE_WEAPONS = 3;         // Infantry Weapons level for every Marine
+const STIM          = 255;       // every Marine is on a Stim Pack
+const STIMMED_HP    = 30 << 8;   // which costs 10 health
+
+// Scene 2
+const K_CAM_X = 1040;
+const K_CAM_Y = 943;
+const K_BUNKER_X = 1040;
+const K_BUNKER_Y = 864;
+const GUARDS = 12;
+
+const hud    = StringBuffer(1024);
+const mL     = EUDArray(CREW);
+const mR     = EUDArray(CREW);
+const slotOf = EUDArray(CREW);
+const fired  = EUDArray(CREW);
+const foeL   = EUDArray(FOES);
+const foeR   = EUDArray(FOES);
+const guards = EUDArray(GUARDS);
+
+var tick, scene, sTick, ready, errors, camLeft;
+var prevJ, prevK, prevL;
+var bunkerL, bunkerR;
+var lIn, lMaxIn, lOut, lFireMax, lFoes, lHp;
+var rIn, rMaxIn, rOut, rFireMax, rShooters, rFoes, rHp, rMinHp, rLined;
+var fullAt, rushAt, lDeadAt, lFallAt, rClearAt, leaveAt, jDone;
+var kPhase, kEvacHp, kEvacAt, kFallAt, kOutAtFall, kAfter, kDone;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    if (scene == 1) boxLoc(LOC_WORK, J_CAM_X, J_CAM_Y, 16);
+    else            boxLoc(LOC_WORK, K_CAM_X, K_CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function absDiff(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+function attackUnit(u, target) {
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_ATTACK_UNIT);
+}
+
+function clearField() {
+    T.evacuate();                // nobody may stay inside a Bunker that is being removed
+    RemoveUnit(T.UID_MARINE, P1);
+    RemoveUnit(T.UID_BUNKER, P1);
+    RemoveUnit(UID_ZERGLING, P2);
+    RemoveUnit(UID_ULTRALISK, P2);
+    RemoveUnit(UID_GUARDIAN, P2);
+    bunkerL = 0;
+    bunkerR = 0;
+    for (var i = 0; i < CREW; i++) { mL[i] = 0; mR[i] = 0; slotOf[i] = CREW; fired[i] = 0; }
+    for (var f = 0; f < FOES; f++) { foeL[f] = 0; foeR[f] = 0; }
+    for (var g = 0; g < GUARDS; g++) guards[g] = 0;
+}
+
+function beginScene(n) {
+    clearField();
+    scene = n;
+    sTick = 0;
+    ready = 0;
+    camLeft = 4;
+    lIn = 0; lMaxIn = 0; lOut = 0; lFireMax = 0; lFoes = 0; lHp = 0;
+    rIn = 0; rMaxIn = 0; rOut = 0; rFireMax = 0; rShooters = 0; rFoes = 0; rHp = 0; rMinHp = 999; rLined = 0;
+    fullAt = 0; rushAt = 0; lFallAt = 0; rClearAt = 0; leaveAt = 0; jDone = 0;
+    kPhase = 0; kEvacHp = 0; kEvacAt = 0; kFallAt = 0; kOutAtFall = 0; kAfter = 0; kDone = 0;
+    aimCamera();
+}
+
+function countInside(arr: EUDArray, k) {
+    var n = 0;
+    for (var i = 0; i < CREW; i++) {
+        if (T.isInside(arr[i], k)) n += 1;
+    }
+    return n;
+}
+
+function countOutside(arr: EUDArray) {
+    var n = 0;
+    for (var i = 0; i < CREW; i++) {
+        if (T.isOutside(arr[i])) n += 1;
+    }
+    return n;
+}
+
+// Marines inside whose rifle is between two shots right now.
+function countFiring(arr: EUDArray, k) {
+    var n = 0;
+    for (var i = 0; i < CREW; i++) {
+        var m = arr[i];
+        if (T.isInside(m, k) && bread(m + 0x55) != 0) n += 1;
+    }
+    return n;
+}
+
+function countFoes(arr: EUDArray) {
+    var n = 0;
+    for (var i = 0; i < FOES; i++) {
+        if (T.isAlive(arr[i])) n += 1;
+    }
+    return n;
+}
+
+function observeUnits() {
+    lIn = countInside(mL, bunkerL);
+    rIn = countInside(mR, bunkerR);
+    lOut = countOutside(mL);
+    rOut = countOutside(mR);
+    lHp = T.hitPoints(bunkerL);
+    rHp = T.hitPoints(bunkerR);
+    if (lIn > lMaxIn) lMaxIn = lIn;
+    if (rIn > rMaxIn) rMaxIn = rIn;
+    if (rHp < rMinHp) rMinHp = rHp;
+    var a = countFiring(mL, bunkerL);
+    var b = countFiring(mR, bunkerR);
+    if (a > lFireMax) lFireMax = a;
+    if (b > rFireMax) rFireMax = b;
+    if (fullAt == 0 && rIn == CREW) fullAt = sTick;
+    for (var i = 0; i < CREW; i++) {
+        if (fired[i] != 0 || T.isInside(mR[i], bunkerR) == 0) continue;
+        if (bread(mR[i] + 0x55) != 0) { fired[i] = 1; rShooters += 1; }
+    }
+}
+
+// =========================================================================
+// SCENE 1 [J]
+// =========================================================================
+function lineX(s, i) { return J_LINE_X[s] + 20 * (i % 6); }
+function lineY(i)    { return J_LINE_Y + 22 * (i / 6); }
+
+function placeScene1() {
+    bwrite(UPGRADE + UPG_INFANTRY, STAGE_WEAPONS);
+    bunkerL = spawnU(T.UID_BUNKER, P1, J_BUNKER_X[0], J_BUNKER_Y);
+    bunkerR = spawnU(T.UID_BUNKER, P1, J_BUNKER_X[1], J_BUNKER_Y);
+    for (var i = 0; i < CREW; i++) {
+        var a = spawnU(T.UID_MARINE, P1, lineX(0, i), lineY(i));
+        var b = spawnU(T.UID_MARINE, P1, lineX(1, i), lineY(i));
+        if (a != 0) { bwrite(a + 0x115, STIM); dwwrite(a + 0x08, STIMMED_HP); }
+        if (b != 0) { bwrite(b + 0x115, STIM); dwwrite(b + 0x08, STIMMED_HP); }
+        mL[i] = a;
+        mR[i] = b;
+    }
+}
+
+function foeType(i) {
+    if (i >= WAVE_ONE && i < WAVE_ONE + 3) return UID_ULTRALISK;
+    return UID_ZERGLING;
+}
+
+// Distance from the Bunker toward the outer edge of the half, shifted by 500 to stay positive.
+function foeOut(i) {
+    if (i < 10) return 755 + 34 * (i & 1);
+    if (i < 20) {
+        var c = (i - 10) % 5;
+        return 410 + 30 * c + 30 * (c / 3);
+    }
+    if (foeType(i) == UID_ULTRALISK) return 725;
+    return 835 + 34 * (i & 1);
+}
+
+function foeY(i) {
+    if (i < 10) return 160 + 40 * (i / 2);
+    if (i < 20) return 34 + 34 * ((i - 10) / 5);
+    if (foeType(i) == UID_ULTRALISK) return 160 + 62 * (i - WAVE_ONE);
+    return 170 + 45 * (i - WAVE_ONE - 3);
+}
+
+function sendWave(first, last) {
+    for (var i = first; i < last; i++) {
+        var out = foeOut(i);
+        foeL[i] = spawnU(foeType(i), P2, J_BUNKER_X[0] + 500 - out, foeY(i));
+        foeR[i] = spawnU(foeType(i), P2, J_BUNKER_X[1] - 500 + out, foeY(i));
+    }
+}
+
+// Attack toward the Bunker. Once the ground around it is almost empty, attack the Bunker itself.
+function driveSide(s, arr: EUDArray, k, outside) {
+    if (outside > FEW_LEFT || T.isAlive(k) == 0) {
+        if (s == 0) setloc(LOC_ARENA, 480, 0, 1024, 352);
+        else        setloc(LOC_ARENA, 1056, 0, 1600, 352);
+        boxLoc(LOC_DST, J_BUNKER_X[s], J_BUNKER_Y + 40, 24);
+        Order(UID_ZERGLING, P2, LOC_ARENA, Attack, LOC_DST);
+        Order(UID_ULTRALISK, P2, LOC_ARENA, Attack, LOC_DST);
+        return;
+    }
+    for (var i = 0; i < FOES; i++) {
+        var u = arr[i];
+        if (T.isAlive(u) == 0) continue;
+        // Leave the ones at the wall alone, and send the ones that got stuck on the way again.
+        if (bread(u + 0x4D) == ORD_ATTACK_UNIT
+            && absDiff(wread(u + 0x28), J_BUNKER_X[s]) < 95 && absDiff(wread(u + 0x2A), J_BUNKER_Y) < 80) continue;
+        attackUnit(u, k);
+    }
+}
+
+function driveRush() {
+    driveSide(0, foeL, bunkerL, lOut);
+    driveSide(1, foeR, bunkerR, rOut);
+}
+
+// Give every slot of the four rows, last row first, to the closest Marine that has none yet.
+function assignLine() {
+    for (var i = 0; i < CREW; i++) slotOf[i] = CREW;
+    for (var n = CREW; n > 0; n--) {
+        var x = lineX(1, n - 1);
+        var y = lineY(n - 1);
+        var best = CREW;
+        var bestD = 9999;
+        for (var k = 0; k < CREW; k++) {
+            if (slotOf[k] != CREW || T.isOutside(mR[k]) == 0) continue;
+            var d = absDiff(wread(mR[k] + 0x28), x) + absDiff(wread(mR[k] + 0x2A), y);
+            if (d < bestD) { bestD = d; best = k; }
+        }
+        if (best != CREW) slotOf[best] = n - 1;
+    }
+}
+
+function lineUp() {
+    var n = 0;
+    for (var i = 0; i < CREW; i++) {
+        var m = mR[i];
+        if (slotOf[i] == CREW || T.isOutside(m) == 0) continue;
+        var x = lineX(1, slotOf[i]);
+        var y = lineY(slotOf[i]);
+        if (absDiff(wread(m + 0x28), x) <= 12 && absDiff(wread(m + 0x2A), y) <= 12) n += 1;
+        else if (bread(m + 0x4D) != T.ORD_MOVE) T.moveTo(m, x, y);
+    }
+    rLined = n;
+}
+
+// The left side gets the same treatment as the right one: whoever is still outside is told to board again.
+function keepBoarding() {
+    if (T.isAlive(bunkerL) == 0) return;
+    for (var i = 0; i < CREW; i++) {
+        if (T.isOutside(mL[i]) && bread(mL[i] + 0x4D) != T.ORD_BOARD) T.board(mL[i], bunkerL);
+    }
+}
+
+function stepScene1() {
+    if (sTick == BOARD_T) {
+        T.openBunker(bunkerR);
+        for (var i = 0; i < CREW; i++) {
+            T.board(mL[i], bunkerL);
+            T.enlist(mR[i]);
+        }
+    }
+    if (sTick <= BOARD_T) return;
+    if (leaveAt == 0 || sTick < leaveAt) T.service();
+    keepBoarding();
+
+    if (rushAt == 0) {
+        if (fullAt != 0 && sTick >= fullAt + 8) { sendWave(0, WAVE_ONE); driveRush(); rushAt = sTick; }
+        else if (sTick >= 400) { errors += 1; jDone = 2; }
+        return;
+    }
+    if (sTick == rushAt + WAVE_DELAY) { sendWave(WAVE_ONE, FOES); driveRush(); }
+    if (((sTick - rushAt) & 15) == 0) driveRush();
+    lFoes = countFoes(foeL);
+    rFoes = countFoes(foeR);
+    if (lFallAt == 0 && T.isAlive(bunkerL) == 0) lFallAt = sTick;
+    if (rClearAt == 0 && rFoes == 0 && sTick > rushAt + WAVE_DELAY + 1) { rClearAt = sTick; leaveAt = sTick + 16; }
+    if (leaveAt == 0) return;
+    if (sTick == leaveAt) T.evacuate();
+    if (sTick == leaveAt + 14) assignLine();
+    if (sTick >= leaveAt + 14) lineUp();
+    if (jDone == 0 && lFallAt != 0 && sTick >= leaveAt + 72) jDone = 1;
+}
+
+// =========================================================================
+// SCENE 2 [K]
+// =========================================================================
+function placeScene2() {
+    bwrite(UPGRADE + UPG_INFANTRY, 0);
+    bunkerR = spawnU(T.UID_BUNKER, P1, K_BUNKER_X, K_BUNKER_Y);
+    for (var i = 0; i < CREW; i++) {
+        mR[i] = spawnU(T.UID_MARINE, P1, K_BUNKER_X - 70 + 20 * (i % 8), K_BUNKER_Y + 60 + 22 * (i / 8));
+    }
+}
+
+function sendGuardians(y) {
+    setloc(LOC_ARENA, 640, 480, 1440, 1024);
+    boxLoc(LOC_DST, K_BUNKER_X, y, 16);
+    Order(UID_GUARDIAN, P2, LOC_ARENA, Move, LOC_DST);
+}
+
+function stepScene2() {
+    if (sTick == BOARD_T) {
+        T.openBunker(bunkerR);
+        for (var i = 0; i < CREW; i++) T.enlist(mR[i]);
+    }
+    if (sTick <= BOARD_T) return;
+    if (T.doorOpen != 0) {
+        T.service();
+        if (T.doorOpen == 0) { kEvacAt = sTick; kEvacHp = T.lastHp; }
+    }
+    if (kPhase == 0) {
+        if (fullAt == 0) {
+            if (sTick >= 400) { errors += 1; kDone = 2; }
+            return;
+        }
+        for (var g = 0; g < GUARDS; g++) {
+            guards[g] = spawnU(UID_GUARDIAN, P2, K_BUNKER_X - 165 + 66 * (g % 6), 600 + 50 * (g / 6));
+        }
+        sendGuardians(K_BUNKER_Y);
+        kPhase = 1;
+        rushAt = sTick;
+        return;
+    }
+    if (kPhase == 1) {
+        if (sTick < rushAt + 40) return;
+        for (var h = 0; h < GUARDS; h++) {
+            if (T.isAlive(guards[h])) attackUnit(guards[h], bunkerR);
+        }
+        kPhase = 2;
+        return;
+    }
+    if (kPhase == 2) {
+        if (T.isAlive(bunkerR)) return;
+        kFallAt = sTick;
+        sendGuardians(300);
+        kPhase = 3;
+        return;
+    }
+    kAfter = sTick - kFallAt;
+    if (kAfter == 3) kOutAtFall = rOut;     // the listed four step out when the Bunker is gone
+    if (kAfter == 110) RemoveUnit(UID_GUARDIAN, P2);     // far off the screen by now
+    if (kDone == 0 && kAfter >= 200) kDone = 1;
+}
+
+// =========================================================================
+function initStage() {
+    for (var p = 0; p < 2; p++) bwrite(PLAYER_T + 36 * p, 2);
+    for (var i = 0; i < 5; i++) {
+        boxLoc(LOC_WORK, 560 + 240 * i, 400, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, 560 + 240 * i, 1040, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    boxLoc(LOC_WORK, 1040, 48, 8);  CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1040, 608, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    makeInvincible(spawnU(UID_DEPOT, P1, 160, 1344));
+    makeInvincible(spawnU(UID_DEPOT, P2, 352, 1344));
+    beginScene(1);
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var j = 0;
+    var k = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_J) != 0) j = 1;
+    if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (j != 0 && prevJ == 0)      beginScene(1);
+    else if (k != 0 && prevK == 0) beginScene(2);
+    else if (l != 0 && prevL == 0) beginScene(scene);
+    prevJ = j; prevK = k; prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick == SPAWN_T) {
+        if (scene == 1) placeScene1();
+        else            placeScene2();
+        ready = scene;
+    }
+    if (ready == 0) return;
+    observeUnits();
+    if (scene == 1) stepScene1();
+    else            stepScene2();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, rFireMax,   200);
+    SetDeaths(P8, SetTo, scene,      201);
+    SetDeaths(P8, SetTo, ready,      202);
+    SetDeaths(P8, SetTo, sTick,      203);
+    SetDeaths(P8, SetTo, lMaxIn,     204);
+    SetDeaths(P8, SetTo, rIn,        205);
+    SetDeaths(P8, SetTo, rMaxIn,     206);
+    SetDeaths(P8, SetTo, T.listed,   207);
+    SetDeaths(P8, SetTo, lOut,       208);
+    SetDeaths(P8, SetTo, rOut,       209);
+    SetDeaths(P8, SetTo, lFireMax,   210);
+    SetDeaths(P8, SetTo, rShooters,  211);
+    SetDeaths(P8, SetTo, lFoes,      212);
+    SetDeaths(P8, SetTo, rFoes,      213);
+    SetDeaths(P8, SetTo, rMinHp,     214);
+    SetDeaths(P8, SetTo, fullAt,     215);
+    SetDeaths(P8, SetTo, rushAt,     216);
+    SetDeaths(P8, SetTo, lFallAt,    217);
+    SetDeaths(P8, SetTo, lHp,        218);
+    SetDeaths(P8, SetTo, rClearAt,   219);
+    SetDeaths(P8, SetTo, rLined,     220);
+    SetDeaths(P8, SetTo, jDone,      221);
+    SetDeaths(P8, SetTo, kEvacHp,    222);
+    SetDeaths(P8, SetTo, kFallAt - kEvacAt, 223);
+    SetDeaths(P8, SetTo, kOutAtFall, 224);
+    SetDeaths(P8, SetTo, kAfter,     225);
+    SetDeaths(P8, SetTo, kDone,      226);
+    SetDeaths(P8, SetTo, errors,     227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 1) {
+        hud.printfAt(9, "\x03One Bunker, 24 Marines \x04| Left: normal seats, {} inside | \x07Right: forgetful seats, {} inside", lIn, rIn);
+        hud.printAt(10, "\x07[J] Zerg rush   \x04[K] Bunker shot down   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x0324 Marines leave before the Bunker falls \x04| Bunker HP {} | \x07{} inside, {} safe outside", rHp, rIn, rOut);
+        hud.printAt(10, "\x04[J] Zerg rush   \x07[K] Bunker shot down   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

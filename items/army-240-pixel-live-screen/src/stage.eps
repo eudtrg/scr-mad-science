@@ -1,0 +1,328 @@
+// Archon Ring Legion. Times are game frames at Fastest.
+import tech as T;
+
+const ARCHON    = 68;
+const ZERGLING  = 37;
+const HYDRALISK = 38;
+const MARINE    = 0;
+const REVEALER  = 101;
+const UNIT_SIZE = 0x6617C8;
+const KEYS      = 0x596A18;
+const DEATHS    = 0x58A364;
+
+const FROM = $L("Location 1");
+const TO   = $L("Location 2");
+const VIEW = $L("Location 3");
+const X0 = 448;
+const Y0 = 832;
+const GRID = 96;
+const ORBIT = 144;
+const STRIDE = 14;
+
+// Space Platform WPE in hue order, with silver and white between hues.
+// 50 unique RGB colors, minimum D65 L* 35.33 and minimum CIE76 distance 18.36.
+const PAL50 = [
+    102, 175, 111, 113, 108, 177, 115, 152, 114,  30,
+     22,  29, 242,  83, 156, 180, 131, 116, 109, 133,
+    101, 166,  61, 136,  63,  75,  35, 185, 188, 191,
+    117,  82,  77, 159,  59, 255,  52, 128,  56,  54,
+     47, 196, 127, 165, 126,  53, 155, 164,  10,   8
+];
+
+// Clockwise samples of three rounded orbits. Assign nearby grid cells once,
+// then rotate the destination index. The middle lane runs counterclockwise.
+const PILOT = [
+     5, 6, 7, 8, 9,19,29,39,49,48,47,46,45,44,43,42,41,40,30,20,10, 0, 1, 2, 3, 4,
+    15,16,17,18,28,38,37,36,34,33,32,31,21,11,12,13,
+    25,27,26,35,24,22,23,14
+];
+const PATH_X = [
+    345,395,445,495,544,585,594,585,544,495,445,395,345,
+    295,245,195,145, 96, 55, 46, 55, 96,145,195,245,295,
+    320,377,435,491,522,491,435,377,320,263,205,149,118,149,205,263,
+    350,409,409,350,290,231,231,290
+];
+const PATH_Y = [
+     42, 42, 44, 49, 61, 89,137,185,213,225,230,232,232,
+    232,232,230,225,213,185,137, 89, 61, 49, 44, 42, 42,
+     80, 80, 84, 95,137,179,190,194,194,194,190,179,137, 95, 84, 80,
+    117,118,156,157,157,156,118,117
+];
+
+const keyOld = EUDArray(2);
+const startX = EUDArray(T.PIXELS);
+const startY = EUDArray(T.PIXELS);
+const moved  = EUDArray(T.PIXELS);
+
+var frame = 0;
+var scene = 0;        // 0 prepare, 1 spectrum, 2 orbits, 3 battle
+var tick = 0;
+var step = 0;
+var age = 0;
+var phase = 0;
+var waveTick = 0;
+var movedCount = 0;
+var replays = 0;
+var alive = 0;
+var losses = 0;
+var foes = 0;
+
+function setScene(n) {
+    scene = n;
+    tick = 0;
+}
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function look(offset) {
+    boxLoc(VIEW, X0 + 320 + offset, Y0 + 192, 8);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(VIEW);
+    setcurpl(cp);
+}
+
+function keyHit(slot, vk) {
+    var down = bread(KEYS + vk);
+    var was = keyOld[slot];
+    keyOld[slot] = down;
+    if (down != 0 && was == 0) return 1;
+    return 0;
+}
+
+function initStage() {
+    // 19 x 19 collision box. Leave the stock acceleration, turn rate and weapon.
+    dwwrite(UNIT_SIZE + ARCHON * 8, 0x00090009);
+    dwwrite(UNIT_SIZE + ARCHON * 8 + 4, 0x00090009);
+}
+
+function paint() {
+    var p = phase;
+    for (var i = 0; i < T.PIXELS; i++) {
+        T.setPixel(i, PAL50[p]);
+        p += 1;
+        if (p == T.PIXELS) p = 0;
+    }
+}
+
+function advanceWave() {
+    waveTick += 1;
+    if (waveTick == 2) {
+        waveTick = 0;
+        phase += 1;
+        if (phase == T.PIXELS) phase = 0;
+        paint();
+    }
+}
+
+function prepare() {
+    if (step == 0) {
+        if (T.sealedCount < T.PIXELS) { T.sealStamps(); return; }
+        for (var k = 0; k < 5; k++) {
+            boxLoc(FROM, X0 + 80 + k * 256, Y0 + 136, 8);
+            CreateUnit(1, REVEALER, FROM, P2);
+        }
+        step = 1;
+    } else if (step == 1) {
+        look(0);
+        T.resetLegion();
+        movedCount = 0;
+        phase = 0;
+        waveTick = 0;
+        paint();
+        for (var i = 0; i < T.PIXELS; i++) {
+            moved[i] = 0;
+            // Ring pixels extend 42 px above and 46 below the center. Keep them above the HUD.
+            var x = X0 + 64 + (i % 10) * 57;
+            var y = Y0 + 48 + (i / 10) * 38;
+            T.makeEmpty(i, ARCHON, x, y);
+        }
+        step = 2;
+    } else if (step == 2) {
+        if (T.allEmpty() == 1) { T.wearStamps(); step = 3; }
+    } else if (step == 3) {
+        T.placeUnits(64);
+        T.sampleColors();
+        age = 0;
+        setScene(1);
+    } else if (tick >= 12) step = 1;
+}
+
+function replay() {
+    T.restoreDraw();
+    RemoveUnit(ARCHON, P2);
+    RemoveUnit(ZERGLING, P4);
+    RemoveUnit(HYDRALISK, P4);
+    RemoveUnit(MARINE, P4);
+    SetDeaths(P2, SetTo, 0, ARCHON);
+    SetDeaths(P4, SetTo, 0, ZERGLING);
+    SetDeaths(P4, SetTo, 0, HYDRALISK);
+    SetDeaths(P4, SetTo, 0, MARINE);
+    replays += 1;
+    alive = 0;
+    step = 4;
+    setScene(0);
+}
+
+// Snapshot actual positions after setup. Only count each Archon's first
+// displacement of at least 48 pixels while it is still wearing its stamp.
+function beginOrbit() {
+    for (var i = 0; i < T.PIXELS; i++) {
+        if (T.wears(i) == 1) {
+            var u = T.unitOf[i];
+            startX[i] = wread(u + 0x28);
+            startY[i] = wread(u + 0x2A);
+        }
+    }
+    setScene(2);
+}
+
+function measureMotion() {
+    if (movedCount == T.PIXELS) return;
+    for (var i = 0; i < T.PIXELS; i++) {
+        if (moved[i] == 0 && T.wears(i) == 1) {
+            var u = T.unitOf[i];
+            var dx = wread(u + 0x28) - startX[i];
+            var dy = wread(u + 0x2A) - startY[i];
+            if (dx * dx + dy * dy >= 48 * 48) {
+                moved[i] = 1;
+                movedCount += 1;
+            }
+        }
+    }
+}
+
+function steer(first, size, offset) {
+    var at = first + offset;
+    for (var j = first; j < first + size; j++) {
+        var i = PILOT[j];
+        if (T.wears(i) == 1) {
+            var u = T.unitOf[i];
+            boxLoc(FROM, wread(u + 0x28), wread(u + 0x2A), 1);
+            boxLoc(TO, X0 + PATH_X[at], Y0 + PATH_Y[at], 1);
+            Order(ARCHON, P2, FROM, Move, TO);
+        }
+        at += 1;
+        if (at == first + size) at = first;
+    }
+}
+
+function orbit() {
+    if (tick % STRIDE == 0) {
+        var leg = tick / STRIDE;
+        steer(0, 26, leg % 26);
+        steer(26, 16, (16 - leg) % 16);
+        steer(42, 8, leg % 8);
+    }
+    measureMotion();
+}
+
+// All three groups use ordinary attack-move. Keep a few exposed vanguard
+// shields low enough for enemy fire to take down real stamped units.
+function launchLegion() {
+    var exposed = 0;
+    for (var i = 0; i < T.PIXELS; i++) {
+        if (T.wears(i) == 1) {
+            var u = T.unitOf[i];
+            var x = wread(u + 0x28);
+            var y = wread(u + 0x2A);
+            if (x >= X0 + 520 && exposed < 5) {
+                dwwrite(u + 0x60, 4 * 256);
+                exposed += 1;
+            }
+            boxLoc(FROM, x, y, 1);
+            boxLoc(TO, X0 + 1000, y, 1);
+            Order(ARCHON, P2, FROM, Attack, TO);
+        }
+    }
+}
+
+function rush(uid, x, y, cols, rows, sx, sy, aimX, aimY) {
+    for (var c = 0; c < cols; c++) {
+        for (var r = 0; r < rows; r++) {
+            boxLoc(FROM, x + c * sx, y + r * sy, 4);
+            CreateUnit(1, uid, FROM, P4);
+        }
+    }
+    setloc(FROM, x - 10, y - 10, x + (cols - 1) * sx + 10, y + (rows - 1) * sy + 10);
+    boxLoc(TO, aimX, aimY, 4);
+    Order(uid, P4, FROM, Attack, TO);
+}
+
+function battle() {
+    if (tick == 0) {
+        const cp = getcurpl();
+        setcurpl(1); SetAllianceStatus(P4, Enemy);
+        setcurpl(3); SetAllianceStatus(P2, Enemy);
+        setcurpl(cp);
+        launchLegion();
+        rush(ZERGLING,  X0 + 654, Y0 + 36, 6, 10, 22, 22, X0 + 190, Y0 + 136);
+        rush(HYDRALISK, X0 + 800, Y0 + 32, 3,  8, 30, 30, X0 + 245, Y0 + 136);
+        rush(MARINE, X0 + 410, Y0 - 52, 8, 2, 28, 26, X0 + 380, Y0 + 186);
+        rush(MARINE, X0 + 410, Y0 + 305, 8, 2, 28, 26, X0 + 380, Y0 + 86);
+    }
+    if (tick == 66) {
+        rush(ZERGLING, X0 + 930, Y0 + 26, 4, 11, 22, 22, X0 + 400, Y0 + 136);
+        rush(HYDRALISK, X0 + 1040, Y0 + 41, 2, 8, 30, 28, X0 + 460, Y0 + 136);
+    }
+    if (tick > 10 && tick <= 170) look((tick - 10) * 2);
+}
+
+function stepStage() {
+    frame += 1;
+    tick += 1;
+    if (scene == 0) { prepare(); return; }
+
+    age += 1;
+    if (age == 48) T.restoreDraw();
+    T.sampleColors();
+    var j = keyHit(0, 0x4A);
+    var k = keyHit(1, 0x4B);
+    if (j == 1) { replay(); return; }
+    if (k == 1 && scene < 3) setScene(3);
+    if (scene == 1 && tick == GRID) beginOrbit();
+    if (scene == 2 && tick == ORBIT) setScene(3);
+
+    if (scene >= 2) advanceWave();
+    if (scene == 2) orbit();
+    if (scene == 3) battle();
+}
+
+function report() {
+    if (scene != 0) alive = T.countWearing();
+    losses = dwread(DEATHS + ARCHON * 48 + 4);
+    foes = dwread(DEATHS + ZERGLING * 48 + 12)
+         + dwread(DEATHS + HYDRALISK * 48 + 12)
+         + dwread(DEATHS + MARINE * 48 + 12);
+    SetDeaths(P8, SetTo, scene, 200);
+    SetDeaths(P8, SetTo, tick, 201);
+    SetDeaths(P8, SetTo, phase, 202);
+    SetDeaths(P8, SetTo, T.found, 203);
+    SetDeaths(P8, SetTo, T.sealedCount, 204);
+    SetDeaths(P8, SetTo, alive, 205);
+    SetDeaths(P8, SetTo, movedCount, 206);
+    SetDeaths(P8, SetTo, T.fails, 207);
+    SetDeaths(P8, SetTo, T.distinct, 208);
+    SetDeaths(P8, SetTo, T.dyed, 211);
+    SetDeaths(P8, SetTo, T.spoiled, 212);
+    SetDeaths(P8, SetTo, losses, 213);
+    SetDeaths(P8, SetTo, foes, 214);
+    SetDeaths(P8, SetTo, replays, 215);
+    SetDeaths(P8, SetTo, frame, 217);
+    SetDeaths(P8, SetTo, dwread(T.DONE_UNITS + ARCHON * 48 + 4), 218);
+}
+
+const hud = StringBuffer(256);
+
+function drawHud() {
+    report();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 3) hud.printfAt(9, "\x03Archon Legion   \x04Rings standing \x07{}   \x04Foes fallen \x07{}", alive, foes);
+    else if (scene == 2) hud.printAt(9, "\x03Archon Legion   \x0450 colors in orbit");
+    else hud.printAt(9, "\x03Archon Legion   \x0450 rings   \x0750 colors");
+    hud.printAt(10, "\x07[J] \x04Replay     \x07[K] \x04Fight now");
+    setcurpl(cp);
+}

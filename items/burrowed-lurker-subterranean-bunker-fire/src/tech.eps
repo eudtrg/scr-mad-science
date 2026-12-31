@@ -1,0 +1,412 @@
+// Subterranean Lurker Bunker: pure technique module.
+//
+// Lets Marine, Firebat, and Ghost passengers board a burrowed Zerg Lurker and fire straight
+// out of the dirt mound in all directions with full bunker range bonus (+64 px), bunker muzzle
+// flash, and bunker flamethrower plume overlays, while still letting the Lurker unburrow, walk
+// to a new position, re-burrow, and unload its passengers cleanly.
+//
+// How it works:
+//   1) Static table patch gives Lurker (103) transport capacity (4), the stock transport status
+//      panel (showing live passenger wireframes), and Load / Unload All command buttons.
+//   2) While a Terran infantry passenger rides inside a living Lurker that is not unloading,
+//      the passenger receives Bunker Guard (Order 5), InBuilding (0x20), flight-snap tracking
+//      of the Lurker's coordinates, and a linked overlay-offset anchor pointing to a Terran
+//      Bunker (whose 8-direction attack overlay table keeps every directional muzzle/flame
+//      lookup strictly in bounds; the Lurker's own burrowed frames exceed its stock table).
+//   3) When the Lurker begins Unload All (Order 111) or drops to critical health, each
+//      passenger is disarmed and re-linked to the Lurker before the unload step runs, so cargo
+//      exits directly onto the mound and restores all stock walking parameters on exit.
+
+const UID_MARINE          = 0;
+const UID_GHOST           = 1;
+const UID_FIREBAT         = 32;
+const UID_MUTALISK        = 43;
+const UID_ZEALOT          = 65;
+const UID_WRAITH          = 8;
+const UID_DRAGOON         = 66;
+const UID_REVEALER        = 101;
+const UID_LURKER          = 103;
+const UID_DEPOT           = 109;
+const UID_BUNKER          = 125;
+
+// Table addresses (saved once and restored cleanly)
+const SPACE_PROV_BASE     = 0x660988; // Transport Space Provided (1B x 228)
+const S_BUTTON_BASE       = 0x5187E8; // s_button[uid] (12B: count, ptr, linked)
+const UNIT_INFO_BASE      = 0x5193A0; // Unit Information[uid] (12B: native, checkFn, displayFn)
+const CUR_BTNSET          = 0x68C14C; // Active command-card refresh register (2B)
+const STAT_REFR           = 0x59723C; // Selection status panel refresh flag (1B)
+
+// Unused 9-entry command-card buffer (9 x 20B)
+const BTN_BUF_LURKER      = 0x516D08;
+
+// Whitelisted Unit Information callbacks
+const UI_CHK_TRANSPORT    = 0x00424F10;
+const UI_DSP_TRANSPORT    = 0x00427C90;
+
+// Whitelisted command-card condition & action callbacks
+const COND_MOVE_ZERG      = 0x004283C0;
+const COND_STOP_LURKER    = 0x00428360;
+const COND_BURROW         = 0x004290F0;
+const COND_UNBURROW       = 0x00429070;
+const COND_LOAD           = 0x00428FF0;
+const COND_UNLOAD_ALL     = 0x00428EA0;
+
+const ACT_MOVE            = 0x00424440;
+const ACT_STOP            = 0x004233F0;
+const ACT_ATTACK          = 0x00424380;
+const ACT_PATROL          = 0x00424140;
+const ACT_HOLD            = 0x00423370;
+const ACT_BURROW          = 0x004232B0;
+const ACT_UNBURROW        = 0x00423290;
+const ACT_LOAD            = 0x00423B40;
+const ACT_UNLOAD_ALL      = 0x00423B00;
+
+// Stock icon IDs
+const ICON_MOVE           = 228;
+const ICON_STOP           = 229;
+const ICON_ATTACK         = 230;
+const ICON_PATROL         = 254;
+const ICON_HOLD           = 255;
+const ICON_BURROW         = 259;
+const ICON_UNBURROW       = 260;
+const ICON_LOAD           = 309;
+const ICON_UNLOAD_ALL     = 312;
+
+// Unit structure field offsets
+const CU_HP               = 0x08;
+const CU_SPRITE           = 0x0C;
+const CU_MOVE_X           = 0x10;
+const CU_MOVE_Y           = 0x12;
+const CU_NEXT_WP_X        = 0x18;
+const CU_NEXT_WP_Y        = 0x1A;
+const CU_MOVEMENT_FLAGS   = 0x20;
+const CU_TURN_RADIUS      = 0x22;
+const CU_MOVE_CTRL        = 0x27;
+const CU_POS_X            = 0x28;
+const CU_POS_Y            = 0x2A;
+const CU_TOP_SPEED        = 0x34;
+const CU_CUR_SPEED1       = 0x38;
+const CU_CUR_SPEED2       = 0x3C;
+const CU_VEL_X            = 0x40;
+const CU_VEL_Y            = 0x44;
+const CU_ACCEL            = 0x48;
+const CU_ORDER            = 0x4D;
+const CU_ORDER_STATE      = 0x4E;
+const CU_ORDER_TIMER      = 0x54;
+const CU_GND_CD           = 0x55;
+const CU_AIR_CD           = 0x56;
+const CU_ORDER_TGT_X      = 0x58;
+const CU_ORDER_TGT_Y      = 0x5A;
+const CU_TARGET           = 0x5C;
+const CU_TYPE             = 0x64;
+const CU_CONNECTED        = 0x80;
+const CU_SUB_TIMER        = 0x85;
+const CU_PATH_STATE       = 0x97;
+const CU_STATUS           = 0xDC;
+
+// Orders & status flags
+const ORD_DIE             = 0;
+const ORD_BUNKER_GUARD    = 5;
+const ORD_MOVE            = 6;
+const ORD_ATTACK_FIXED    = 11;
+const ORD_NOTHING         = 23;
+const ORD_LOAD_MOBILE     = 94;
+const ORD_UNLOAD_ALL      = 111;
+const ORD_BURROW          = 116;
+const ORD_UNBURROW        = 118;
+
+const STATUS_BURROWED     = 0x00000010;
+const STATUS_IN_BUILDING  = 0x00000020;
+const STATUS_IN_TRANSPORT = 0x00000040;
+const STATUS_CAN_MOVE     = 0x00020000;
+const MASK_NO_IN_BLDG     = 0xFFFFFFDF;
+const MASK_NO_CAN_MOVE    = 0xFFFDFFFF;
+
+// Flight-snap tracking constants for hidden passengers
+const SNAP_SPEED          = 0x10000;
+const SNAP_ACCEL          = 0x7FFF;
+const SNAP_TURN           = 127;
+const AIM_HOLD_MARGIN     = 16;
+const CRIT_CARRIER_HP     = 2560; // 10 HP (256 units per HP)
+
+var hasSaved              = 0;
+var bakSpaceProv          = 0;
+var bakUiCheck            = 0;
+var bakUiDisp             = 0;
+var bakBtnCount           = 0;
+var bakBtnPtr             = 0;
+var bakBtnLink            = 0;
+
+function writeButtonEntry(addr, pos, icon, condFn, actFn, condVar, actVar, enaStr, reqStr) {
+    dwwrite(addr + 0x00, pos + icon * 65536);
+    dwwrite(addr + 0x04, condFn);
+    dwwrite(addr + 0x08, actFn);
+    dwwrite(addr + 0x0C, condVar + actVar * 65536);
+    dwwrite(addr + 0x10, enaStr + reqStr * 65536);
+}
+
+function saveDefaults() {
+    if (hasSaved != 0) return 1;
+    bakSpaceProv = bread(SPACE_PROV_BASE + UID_LURKER);
+    bakUiCheck   = dwread(UNIT_INFO_BASE + UID_LURKER * 12 + 4);
+    bakUiDisp    = dwread(UNIT_INFO_BASE + UID_LURKER * 12 + 8);
+    bakBtnCount  = dwread(S_BUTTON_BASE + UID_LURKER * 12 + 0);
+    bakBtnPtr    = dwread(S_BUTTON_BASE + UID_LURKER * 12 + 4);
+    bakBtnLink   = dwread(S_BUTTON_BASE + UID_LURKER * 12 + 8);
+    hasSaved = 1;
+    return 1;
+}
+
+function buildLurkerCard() {
+    writeButtonEntry(BTN_BUF_LURKER +   0, 1, ICON_MOVE,       COND_MOVE_ZERG,   ACT_MOVE,       0,  0, 664, 0);
+    writeButtonEntry(BTN_BUF_LURKER +  20, 2, ICON_STOP,       COND_STOP_LURKER, ACT_STOP,       0,  0, 665, 0);
+    writeButtonEntry(BTN_BUF_LURKER +  40, 3, ICON_ATTACK,     COND_UNBURROW,    ACT_ATTACK,    11,  0, 666, 0);
+    writeButtonEntry(BTN_BUF_LURKER +  60, 4, ICON_PATROL,     COND_MOVE_ZERG,   ACT_PATROL,     0,  0, 667, 0);
+    writeButtonEntry(BTN_BUF_LURKER +  80, 5, ICON_HOLD,       COND_MOVE_ZERG,   ACT_HOLD,       0,  0, 668, 0);
+    writeButtonEntry(BTN_BUF_LURKER + 100, 6, ICON_LOAD,       COND_LOAD,        ACT_LOAD,       0,  0, 683, 0);
+    writeButtonEntry(BTN_BUF_LURKER + 120, 8, ICON_UNLOAD_ALL, COND_UNLOAD_ALL,  ACT_UNLOAD_ALL, 0,  0, 684, 0);
+    writeButtonEntry(BTN_BUF_LURKER + 140, 9, ICON_BURROW,     COND_BURROW,      ACT_BURROW,    11, 11, 372, 382);
+    writeButtonEntry(BTN_BUF_LURKER + 160, 9, ICON_UNBURROW,   COND_UNBURROW,    ACT_UNBURROW,  11,  0, 373, 0);
+}
+
+// Enable subterranean bunker transport on Lurker (capacity 4, transport wireframe panel,
+// and Load / Unload All / Burrow / Unburrow command card).
+function enableSubterraneanBunker(capacity) {
+    saveDefaults();
+    buildLurkerCard();
+
+    bwrite(SPACE_PROV_BASE + UID_LURKER, capacity);
+
+    dwwrite(UNIT_INFO_BASE + UID_LURKER * 12 + 4, UI_CHK_TRANSPORT);
+    dwwrite(UNIT_INFO_BASE + UID_LURKER * 12 + 8, UI_DSP_TRANSPORT);
+
+    dwwrite(S_BUTTON_BASE + UID_LURKER * 12 + 0, 9);
+    dwwrite(S_BUTTON_BASE + UID_LURKER * 12 + 4, BTN_BUF_LURKER);
+    dwwrite(S_BUTTON_BASE + UID_LURKER * 12 + 8, 0xFFFF);
+
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    bwrite(STAT_REFR, 1);
+    return 1;
+}
+
+// Restore Lurker capacity, status panel (display callback before check callback), and card.
+function restoreDefaults() {
+    if (hasSaved == 0) return 0;
+    bwrite(SPACE_PROV_BASE + UID_LURKER, bakSpaceProv);
+    dwwrite(UNIT_INFO_BASE + UID_LURKER * 12 + 8, bakUiDisp);
+    dwwrite(UNIT_INFO_BASE + UID_LURKER * 12 + 4, bakUiCheck);
+    dwwrite(S_BUTTON_BASE + UID_LURKER * 12 + 0, bakBtnCount);
+    dwwrite(S_BUTTON_BASE + UID_LURKER * 12 + 4, bakBtnPtr);
+    dwwrite(S_BUTTON_BASE + UID_LURKER * 12 + 8, bakBtnLink);
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    bwrite(STAT_REFR, 1);
+    return 1;
+}
+
+function isRestored() {
+    if (hasSaved == 0) return 0;
+    if (bread(SPACE_PROV_BASE + UID_LURKER) != bakSpaceProv) return 0;
+    if (dwread(UNIT_INFO_BASE + UID_LURKER * 12 + 4) != bakUiCheck) return 0;
+    if (dwread(UNIT_INFO_BASE + UID_LURKER * 12 + 8) != bakUiDisp) return 0;
+    if (dwread(S_BUTTON_BASE + UID_LURKER * 12 + 4) != bakBtnPtr) return 0;
+    return 1;
+}
+
+function getSpaceProvided(uid) {
+    return bread(SPACE_PROV_BASE + uid);
+}
+
+// --- Read-only unit inspection helpers ---
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + CU_ORDER) == ORD_DIE || dwread(u + CU_HP) == 0 || dwread(u + CU_SPRITE) == 0) return 0;
+    return 1;
+}
+
+function isBurrowed(u) {
+    if (isAlive(u) == 0) return 0;
+    return ((dwread(u + CU_STATUS) & STATUS_BURROWED) != 0) ? 1 : 0;
+}
+
+function isInTransport(u) {
+    if (isAlive(u) == 0) return 0;
+    return ((dwread(u + CU_STATUS) & STATUS_IN_TRANSPORT) != 0) ? 1 : 0;
+}
+
+function isInBuilding(u) {
+    if (isAlive(u) == 0) return 0;
+    return ((dwread(u + CU_STATUS) & STATUS_IN_BUILDING) != 0) ? 1 : 0;
+}
+
+function isBunkerShooterType(u) {
+    if (u == 0) return 0;
+    var uid = wread(u + CU_TYPE);
+    if (uid == 0 || uid == 20) return 1;                                    // Marine, Raynor
+    if (uid == 32 || uid == 10) return 1;                                   // Firebat, Gui Montag
+    if (uid == 1 || uid == 16 || uid == 99 || uid == 100 || uid == 104) return 1; // Ghost line
+    return 0;
+}
+
+function diffAbs(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+// --- Passenger bunker-fire arming, tracking, disarm, and post-exit restore ---
+
+function armBunkerPassenger(u, carrier) {
+    dwwrite(u + CU_CONNECTED, carrier);
+    dwwrite(u + CU_STATUS, (dwread(u + CU_STATUS) | STATUS_IN_BUILDING) & MASK_NO_CAN_MOVE);
+    bwrite(u + CU_ORDER, ORD_BUNKER_GUARD);
+    bwrite(u + CU_ORDER_STATE, 0);
+    bwrite(u + CU_SUB_TIMER, 0);
+    bwrite(u + CU_PATH_STATE, 7);
+    bwrite(u + CU_MOVE_CTRL, 1);
+    bwrite(u + CU_TURN_RADIUS, SNAP_TURN);
+    dwwrite(u + CU_TOP_SPEED, SNAP_SPEED);
+    dwwrite(u + CU_CUR_SPEED1, SNAP_SPEED);
+    dwwrite(u + CU_CUR_SPEED2, SNAP_SPEED);
+    wwrite(u + CU_ACCEL, SNAP_ACCEL);
+}
+
+// Disarms a riding passenger and re-links it to its real carrier so Unload All / death
+// ejects directly onto the Lurker mound without touching the off-screen overlay anchor.
+function disarmPassenger(u, carrier) {
+    if (u == 0) return 0;
+    dwwrite(u + CU_STATUS, dwread(u + CU_STATUS) & MASK_NO_IN_BLDG);
+    if (carrier != 0) dwwrite(u + CU_CONNECTED, carrier);
+    dwwrite(u + CU_TARGET, 0);
+    bwrite(u + CU_ORDER, ORD_NOTHING);
+    bwrite(u + CU_ORDER_STATE, 0);
+    return 1;
+}
+
+// Restores vanilla ground-infantry movement parameters once a passenger has exited.
+function restorePassengerMovement(u) {
+    bwrite(u + CU_MOVE_CTRL, 2);
+    bwrite(u + CU_TURN_RADIUS, 40);
+    dwwrite(u + CU_TOP_SPEED, 1);
+    dwwrite(u + CU_CUR_SPEED1, 0);
+    dwwrite(u + CU_CUR_SPEED2, 0);
+    dwwrite(u + CU_VEL_X, 0);
+    dwwrite(u + CU_VEL_Y, 0);
+    wwrite(u + CU_ACCEL, 1);
+    dwwrite(u + CU_STATUS, (dwread(u + CU_STATUS) & MASK_NO_IN_BLDG) | STATUS_CAN_MOVE);
+}
+
+// Never block the Lurker's own Guard scan timer so the Lurker fires its own subterranean
+// spines freely alongside its passengers. While already in Attack Fixed Range (Order 11, which
+// ignores the guard timer) hold it >= 2 to defer mid-combat Unload All by 1 tick for link restore;
+// once Unload All (Order 111) starts, zero both timers so all 4 passengers exit immediately.
+function gateCarrierUnload(carrier, anyArmed) {
+    if (isAlive(carrier) == 0) return 0;
+    var ord = bread(carrier + CU_ORDER);
+    if (ord == ORD_UNLOAD_ALL) {
+        bwrite(carrier + CU_ORDER_TIMER, 0);
+        bwrite(carrier + CU_SUB_TIMER, 0);
+        return 2;
+    }
+    if (ord == ORD_ATTACK_FIXED && anyArmed != 0 && bread(carrier + CU_ORDER_TIMER) < 2) {
+        bwrite(carrier + CU_ORDER_TIMER, 2);
+        return 1;
+    }
+    return 0;
+}
+
+// Per-frame maintenance for one passenger assigned to a subterranean bunker carrier.
+// Connects the Bunker LO anchor only while the passenger has a live target (ensuring 8-way
+// overlay lookups stay strictly in bounds, while leaving connectedUnit == carrier whenever
+// idle so Unload All always exits onto the Lurker mound).
+// Returns:
+//   0 = outside & idle
+//   1 = armed & firing / tracking inside carrier
+//   2 = disarmed for unload / critical carrier HP
+//   3 = exited & movement restored
+function syncSubterraneanPassenger(u, carrier, loAnchor, allowFire) {
+    if (isAlive(u) == 0 || isBunkerShooterType(u) == 0) return 0;
+
+    var st = dwread(u + CU_STATUS);
+    if ((st & STATUS_IN_TRANSPORT) != 0) {
+        // Safety gate: disarm immediately on carrier death, critical HP, Unload All, or pause
+        if (
+            isAlive(carrier) == 0
+            || isAlive(loAnchor) == 0
+            || dwread(carrier + CU_HP) <= CRIT_CARRIER_HP
+            || bread(carrier + CU_ORDER) == ORD_UNLOAD_ALL
+            || allowFire == 0
+        ) {
+            if ((st & STATUS_IN_BUILDING) != 0 || dwread(u + CU_CONNECTED) != carrier) {
+                disarmPassenger(u, carrier);
+            }
+            return 2;
+        }
+
+        if (
+            (st & STATUS_IN_BUILDING) == 0
+            || bread(u + CU_ORDER) != ORD_BUNKER_GUARD
+            || bread(u + CU_MOVE_CTRL) != 1
+        ) {
+            armBunkerPassenger(u, carrier);
+        }
+        bwrite(u + CU_SUB_TIMER, 0);
+
+        // Link overlay anchor only while actively targeting an enemy; keep real carrier otherwise
+        var tgt = dwread(u + CU_TARGET);
+        if (tgt != 0) {
+            if (dwread(u + CU_CONNECTED) != loAnchor) dwwrite(u + CU_CONNECTED, loAnchor);
+        } else {
+            if (dwread(u + CU_CONNECTED) != carrier) dwwrite(u + CU_CONNECTED, carrier);
+        }
+
+        var ux = wread(u + CU_POS_X);
+        var uy = wread(u + CU_POS_Y);
+        var cx = wread(carrier + CU_POS_X);
+        var cy = wread(carrier + CU_POS_Y);
+        var dx = diffAbs(cx, ux);
+        var dy = diffAbs(cy, uy);
+
+        // Hold fire while snapping from old position to a moving carrier
+        if (dx > AIM_HOLD_MARGIN || dy > AIM_HOLD_MARGIN) {
+            if (bread(u + CU_GND_CD) < 2) bwrite(u + CU_GND_CD, 2);
+            if (bread(u + CU_AIR_CD) < 2) bwrite(u + CU_AIR_CD, 2);
+            wwrite(u + CU_MOVE_X, cx);
+            wwrite(u + CU_MOVE_Y, cy);
+            wwrite(u + CU_NEXT_WP_X, cx);
+            wwrite(u + CU_NEXT_WP_Y, cy);
+            dwwrite(u + CU_CUR_SPEED1, SNAP_SPEED);
+            dwwrite(u + CU_CUR_SPEED2, SNAP_SPEED);
+            return 1;
+        }
+
+        // At carrier position: hold 1-2 ticks when aiming to finish 360-degree turn cleanly
+        if (
+            tgt != 0
+            && (bread(u + CU_GND_CD) <= 1 || bread(u + CU_AIR_CD) <= 1)
+            && (bread(u + CU_MOVEMENT_FLAGS) & 8) == 0
+        ) {
+            wwrite(u + CU_MOVE_X, ux);
+            wwrite(u + CU_MOVE_Y, uy);
+            wwrite(u + CU_NEXT_WP_X, ux);
+            wwrite(u + CU_NEXT_WP_Y, uy);
+        } else {
+            wwrite(u + CU_MOVE_X, cx);
+            wwrite(u + CU_MOVE_Y, cy);
+            wwrite(u + CU_NEXT_WP_X, cx);
+            wwrite(u + CU_NEXT_WP_Y, cy);
+            dwwrite(u + CU_CUR_SPEED1, SNAP_SPEED);
+            dwwrite(u + CU_CUR_SPEED2, SNAP_SPEED);
+        }
+        return 1;
+    }
+
+    // Exited onto map: restore stock walking parameters once
+    if ((st & (STATUS_IN_TRANSPORT | STATUS_IN_BUILDING)) == 0
+        && bread(u + CU_MOVE_CTRL) == 1
+        && dwread(u + CU_TOP_SPEED) == SNAP_SPEED
+    ) {
+        restorePassengerMovement(u);
+        return 3;
+    }
+    return 0;
+}
