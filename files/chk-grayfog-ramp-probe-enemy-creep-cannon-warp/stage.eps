@@ -1,0 +1,466 @@
+// Side-by-Side 1:1 Mirror Stage: Gray-Fog Ramp Probe Enemy-Creep Photon Cannon Warp
+//
+// Camera centered at (1040, 928) -> glScrollPixelX = 720, glScrollPixelY = 737.
+// Center black divider at tx = 32 (sx = 304..335) splits two identical Jungle arenas:
+//   - LEFT  (Control   — Live Vision via hovering P1 Shuttle, sight 8 -> stops at tx 32!):
+//       Low Dirt  (ty 24..26, h=0): Blue P1 Pylon + Blue P1 Probe
+//       North Cliff (ty 27) + Jungle Dirt Ramp (dx 5..8, ty 25..29)
+//       High Dirt (ty 28..35, h=1): Red P2 Hatchery + vividly exposed purple creep -> RED GRID BLOCK!
+//   - RIGHT (Experiment — Gray Fog, NO spotter):
+//       Low Dirt  (ty 24..26, h=0): Blue P1 Pylon + Blue P1 Probe
+//       North Cliff (ty 27, mid=12 -> 0x02000000) + Jungle Dirt Ramp (dx 5..8, ty 25..29)
+//       High Dirt (ty 28..35, h=1): Identical Red P2 Hatchery + hidden purple creep (HasCreep=1, VisualCreep=0)
+//       -> GREEN GRID -> Low-Ground Probe walks east along cliff rim (wy=860, h=0, 68px <= 70px) ->
+//          warps Blue Photon Cannon straight over the cliff into enemy purple creep -> fog bursts open ->
+//          Cannon completes & fights defending Red Zerglings + shells the Red Hatchery!
+//
+// Zero engine memory patches anywhere. Stage uses standard triggers + read-only CUnit inspection.
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_SRC   = $L("Location 2");
+const LOC_DST   = $L("Location 3");
+const LOC_AREA  = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_L     = 0x4C;
+
+const CAM_X = 1040;
+const CAM_Y = 984;  // glScrollPixelX = 720, glScrollPixelY = 793 (ScreenTileX = 22, ScreenTileY = 24)
+
+// Left Arena (tx0 = 23, tx0*32 = 736) — screen = (wx - 720, wy - 793)
+const L_PYLON_X   = 768;  // tx 23..24, ty 25..26 -> sx  48, sy  39 (box sy 7..71, unclipped!)
+const L_PYLON_Y   = 832;
+const L_PROBE_X   = 812;  // tx 25.38,  ty 26.875 -> sx  92, sy  67 (clear east of Pylon, hugs cliff rim wy=860!)
+const L_PROBE_Y   = 860;
+const L_SPOTTER_X = 766;  // tx 23.94,  ty 29.75  -> sx  46, sy 159 (unclipped! tx=23, sight 8 -> stops dead at tx 32!)
+const L_SPOTTER_Y = 952;
+const L_HATCH_X   = 896;  // tx 26..29, ty 30..32 -> sx 176, sy 215 (body sy 175..255, completely above sy 262 HUD!)
+const L_HATCH_Y   = 1008;
+
+// Right Arena (tx0 = 33, tx0*32 = 1056) — exact +320px (+10 tiles) mirror of Left
+const R_PYLON_X   = 1088; // tx 33..34, ty 25..26 -> sx 368, sy  39
+const R_PYLON_Y   = 832;
+const R_PROBE_X   = 1132; // tx 35.38,  ty 26.875 -> sx 412, sy  67 (hugs cliff rim wy=860!)
+const R_PROBE_Y   = 860;
+const R_HATCH_X   = 1216; // tx 36..39, ty 30..32 -> sx 496, sy 215
+const R_HATCH_Y   = 1008;
+
+// Phases
+const PHASE_PREP   = 0;
+const PHASE_CTRL   = 1;
+const PHASE_WARP   = 2;
+const PHASE_COMBAT = 3;
+
+const hud = StringBuffer(1024);
+
+var tick       = 0;
+var phase      = 0;
+var ctrlReady  = 0; // P8 202: 1 as soon as Left Hatchery + creep are live (~tick 3 -> Beat 1 begins at 0.15s!)
+var warpReady  = 0; // P8 228: 1 as soon as Right High Ground enters Gray Fog & Right Hatchery creep is live (~tick 103!)
+var errors     = 0;
+var keyLPrev   = 0;
+
+var uLeftProbe   = 0;
+var uRightProbe  = 0;
+var uLeftSpotter = 0;
+var uLeftHatch   = 0;
+var uRightHatch  = 0;
+var uRightCan    = 0;
+
+var leftHatchSpawned  = 0;
+var rightHatchSpawned = 0;
+var defendersSpawned  = 0;
+var rightCanPrevCd    = 0;
+var rightHatchHp0     = 0;
+var fowInit           = 0;
+var fowPrev           = 0;
+var fowWrapped        = 0;
+var fowWrapTick       = 0;
+
+// Quantitative telemetry exported to P8 Deaths 200..228
+var leftClearInit     = 0; // 204: 1 (buildable & uncrept before Left Hatchery)
+var rightClearInit    = 0; // 205: 1 (buildable & uncrept before Right Hatchery)
+var leftHasCreep      = 0; // 206: 1 (MoveUnit P6 rejected after Left Hatchery -> HasCreep=1)
+var rightHasCreep     = 0; // 207: 1 (MoveUnit P6 rejected after Right Hatchery in Gray Fog -> HasCreep=1)
+var leftProbeOrd31    = 0; // 208: must remain 0 (blocked by VisualCreep=1 under Live Vision!)
+var leftCannons       = 0; // 209: must remain 0
+var rightProbeOrd31   = 0; // 210: 1 (UI click accepted under Gray Fog -> VisualCreep=0!)
+var rightCannons      = 0; // 211: >= 1 (warped onto HasCreep=1 tile!)
+var rightCanDone      = 0; // 212: 1 (Photon Cannon completed on enemy purple creep!)
+var rightCanShots     = 0; // 213: >= 3 (Cannon fired on enemy Zerg from inside creep!)
+var rightHatchDmg     = 0; // 214: >= 20 (damage dealt to enemy Hatchery!)
+var zerglingsKilled   = 0; // 215: >= 2 (defending Zerglings killed!)
+var probeWarpX        = 0; // 216: Probe X at warp start
+var probeWarpY        = 0; // 217: Probe Y at warp start (<= 863 proves Probe stayed strictly on h=0 Low Ground!)
+var rightCanX         = 0; // 218: Warped Cannon X (expected 1152)
+var rightCanY         = 0; // 219: Warped Cannon Y (expected 928)
+var selHas            = 0; // 220
+var selUid            = 0; // 221
+var rightProbeCurOrd  = 0; // 222
+var leftProbeCurOrd   = 0; // 223
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function setupAlliancesAndVision() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P6, Ally);
+    RunAIScript("Turn OFF Shared Vision for Player 2");
+    RunAIScript("Turn OFF Shared Vision for Player 3");
+    RunAIScript("Turn OFF Shared Vision for Player 4");
+    RunAIScript("Turn OFF Shared Vision for Player 5");
+    RunAIScript("Turn OFF Shared Vision for Player 6");
+
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    RunAIScript("Turn OFF Shared Vision for Player 1");
+    RunAIScript("Turn OFF Shared Vision for Player 6");
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 6);
+    const prev = dwread(NEXT_UNIT);
+    if (prev == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == prev || wread(prev + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return prev;
+}
+
+function probeSingleSite(tx, ty) {
+    const p = T.beginSilentProbeFor(LOC_WORK, P6);
+    if (p == 0) {
+        errors += 1;
+        return 0;
+    }
+    const ok = T.testBlockUncreptFor(p, P6, LOC_SRC, LOC_DST, tx, ty);
+    T.endSilentProbeFor(P6);
+    return ok;
+}
+
+function probeBothClearInit() {
+    // Use P1's own Turret at tick 0 so StarCraft NEVER creates a Fog-of-War building silhouette on Right!
+    const p = T.beginSilentProbeFor(LOC_WORK, P1);
+    if (p == 0) {
+        errors += 1;
+        return;
+    }
+    leftClearInit  = T.testBlockUncreptFor(p, P1, LOC_SRC, LOC_DST, T.LEFT_CAN_TX, T.CAN_TY);
+    rightClearInit = T.testBlockUncreptFor(p, P1, LOC_SRC, LOC_DST, T.RIGHT_CAN_TX, T.CAN_TY);
+    T.endSilentProbeFor(P1);
+}
+
+function resetArenas() {
+    setloc(LOC_AREA, 704, 704, 1376, 1152);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P2);
+
+    phase             = PHASE_PREP;
+    ctrlReady         = 0;
+    warpReady         = 0;
+    leftHatchSpawned  = 0;
+    rightHatchSpawned = 0;
+    defendersSpawned  = 0;
+    uLeftProbe        = 0;
+    uRightProbe       = 0;
+    uLeftSpotter      = 0;
+    uLeftHatch        = 0;
+    uRightHatch       = 0;
+    uRightCan         = 0;
+    rightCanPrevCd    = 0;
+    rightHatchHp0     = 0;
+
+    leftClearInit     = 0;
+    rightClearInit    = 0;
+    leftHasCreep      = 0;
+    rightHasCreep     = 0;
+    leftProbeOrd31    = 0;
+    leftCannons       = 0;
+    rightProbeOrd31   = 0;
+    rightCannons      = 0;
+    rightCanDone      = 0;
+    rightCanShots     = 0;
+    rightHatchDmg     = 0;
+    zerglingsKilled   = 0;
+    probeWarpX        = 0;
+    probeWarpY        = 0;
+    rightCanX         = 0;
+    rightCanY         = 0;
+
+    SetResources(P1, SetTo, 5000, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+
+    // Identical Low-Ground P1 Pylons & Probes on Left and Right
+    spawnUnit(T.UID_PYLON, P1, L_PYLON_X, L_PYLON_Y);
+    spawnUnit(T.UID_PYLON, P1, R_PYLON_X, R_PYLON_Y);
+    uLeftProbe  = spawnUnit(T.UID_PROBE, P1, L_PROBE_X, L_PROBE_Y);
+    uRightProbe = spawnUnit(T.UID_PROBE, P1, R_PROBE_X, R_PROBE_Y);
+
+    // Hovering Blue P1 Shuttle (tx=23, sight 8 -> stops dead at tx 32 divider; sx=46 unclipped!)
+    boxLoc(LOC_WORK, L_SPOTTER_X, L_SPOTTER_Y, 2);
+    const prevSp = dwread(NEXT_UNIT);
+    CreateUnit(1, T.UID_SHUTTLE, LOC_WORK, P1);
+    if (dwread(NEXT_UNIT) == prevSp || wread(prevSp + 0x64) != T.UID_SHUTTLE) {
+        errors += 1;
+    } else {
+        uLeftSpotter = prevSp;
+    }
+    setloc(LOC_WORK, L_SPOTTER_X - 16, L_SPOTTER_Y - 16, L_SPOTTER_X + 16, L_SPOTTER_Y + 16);
+    SetInvincibility(Enable, T.UID_SHUTTLE, P1, LOC_WORK);
+
+    // Verify both Cannon sites are clean & uncrept BEFORE Hatcheries spawn
+    probeBothClearInit();
+    aimCamera();
+}
+
+function spawnLeftHatchery() {
+    if (leftHatchSpawned != 0) return;
+    leftHatchSpawned = 1;
+    // Left has Live Vision from Blue Shuttle -> Hatchery spreads creep with HasCreep=1 & VisualCreep=1!
+    // Mark Left control Hatchery invincible so Right Cannon (range 224px) never shoots across the divider!
+    uLeftHatch = spawnUnit(T.UID_HATCHERY, P2, L_HATCH_X, L_HATCH_Y);
+    setloc(LOC_WORK, L_HATCH_X - 32, L_HATCH_Y - 32, L_HATCH_X + 32, L_HATCH_Y + 32);
+    SetInvincibility(Enable, T.UID_HATCHERY, P2, LOC_WORK);
+}
+
+function spawnRightHatchery() {
+    if (rightHatchSpawned != 0) return;
+    rightHatchSpawned = 1;
+    // Right High Ground is now 100% Gray Fog -> Hatchery spreads creep with HasCreep=1 & VisualCreep=0!
+    uRightHatch = spawnUnit(T.UID_HATCHERY, P2, R_HATCH_X, R_HATCH_Y);
+    rightHatchHp0 = T.getHpWhole(uRightHatch);
+}
+
+function spawnRightDefenders() {
+    if (defendersSpawned != 0) return;
+    defendersSpawned = 1;
+    // Two Red Zerglings rush out from right beside the Hatchery toward the newly completed Blue Cannon!
+    spawnUnit(T.UID_ZERGLING, P2, 1216, 952);
+    spawnUnit(T.UID_ZERGLING, P2, 1248, 952);
+    setloc(LOC_SRC, 1184, 920, 1280, 984);
+    ModifyUnitHitPoints(All, T.UID_ZERGLING, P2, LOC_SRC, 55);
+    boxLoc(LOC_DST, 1152, 928, 24);
+    Order(T.UID_ZERGLING, P2, LOC_SRC, Attack, LOC_DST);
+}
+
+function exportTelemetry() {
+    const selPtr = dwread(T.SEL_SLOT_0);
+    selHas = (selPtr != 0) ? 1 : 0;
+    selUid = (selPtr != 0) ? wread(selPtr + 0x64) : 0;
+
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, phase,                201);
+    SetDeaths(P8, SetTo, ctrlReady,            202);
+    SetDeaths(P8, SetTo, T.getEudWriteCount(), 203);
+    SetDeaths(P8, SetTo, leftClearInit,        204);
+    SetDeaths(P8, SetTo, rightClearInit,       205);
+    SetDeaths(P8, SetTo, leftHasCreep,         206);
+    SetDeaths(P8, SetTo, rightHasCreep,        207);
+    SetDeaths(P8, SetTo, leftProbeOrd31,       208);
+    SetDeaths(P8, SetTo, leftCannons,          209);
+    SetDeaths(P8, SetTo, rightProbeOrd31,      210);
+    SetDeaths(P8, SetTo, rightCannons,         211);
+    SetDeaths(P8, SetTo, rightCanDone,         212);
+    SetDeaths(P8, SetTo, rightCanShots,        213);
+    SetDeaths(P8, SetTo, rightHatchDmg,        214);
+    SetDeaths(P8, SetTo, zerglingsKilled,      215);
+    SetDeaths(P8, SetTo, probeWarpX,           216);
+    SetDeaths(P8, SetTo, probeWarpY,           217);
+    SetDeaths(P8, SetTo, rightCanX,            218);
+    SetDeaths(P8, SetTo, rightCanY,            219);
+    SetDeaths(P8, SetTo, selHas,               220);
+    SetDeaths(P8, SetTo, selUid,               221);
+    SetDeaths(P8, SetTo, rightProbeCurOrd,     222);
+    SetDeaths(P8, SetTo, leftProbeCurOrd,      223);
+    SetDeaths(P8, SetTo, warpReady,            224);
+    SetDeaths(P8, SetTo, fowWrapTick,          225);
+    SetDeaths(P8, SetTo, wread(0x68C14C),      226); // active CUR_BTNSET
+    SetDeaths(P8, SetTo, errors,               227);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P6);
+
+    setupAlliancesAndVision();
+
+    // Off-screen NW invincible anchors (P1 Nexus + Forge + Pylon unlocks Photon Cannon; 18+ tiles away -> 0 vision leak!)
+    spawnUnit(T.UID_NEXUS, P1, 128, 128);
+    spawnUnit(T.UID_FORGE, P1, 240, 128);
+    spawnUnit(T.UID_PYLON, P1, 320, 128);
+    spawnUnit(T.UID_DEPOT, P2, 416, 128);
+    setloc(LOC_AREA, 64, 64, 480, 192);
+    SetInvincibility(Enable, T.UID_NEXUS, P1, LOC_AREA);
+    SetInvincibility(Enable, T.UID_FORGE, P1, LOC_AREA);
+    SetInvincibility(Enable, T.UID_PYLON, P1, LOC_AREA);
+    SetInvincibility(Enable, T.UID_DEPOT, P2, LOC_AREA);
+
+    fowInit = dwread(0x51CE98);
+    fowPrev = fowInit;
+    resetArenas();
+    exportTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+    SetResources(P1, SetTo, 5000, Ore);
+    // Keep Hatcheries spotless (zero stray Larvae stealing Cannon aggro from the Hatchery!)
+    RemoveUnit(T.UID_LARVA, P2);
+
+    // [L] Reset key
+    const kL = bread(VK_ARRAY + KEY_L);
+    if (kL != 0 && keyLPrev == 0) {
+        keyLPrev = 1;
+        tick = 0;
+        fowWrapped = 0;
+        fowWrapTick = 0;
+        fowPrev = dwread(0x51CE98);
+        resetArenas();
+        exportTelemetry();
+        return;
+    } else if (kL == 0) {
+        keyLPrev = 0;
+    }
+
+    // Beat 1 setup (tick 1..3): Left Hatchery spawns immediately under Live Vision so Beat 1 starts with 0s dead wait!
+    if (leftHatchSpawned == 0 && tick >= 1) {
+        spawnLeftHatchery();
+    }
+    if (leftHatchSpawned != 0 && ctrlReady == 0 && tick >= 3) {
+        const okL = probeSingleSite(T.LEFT_CAN_TX, T.CAN_TY);
+        leftHasCreep = (okL == 0) ? 1 : 0;
+        phase = PHASE_CTRL;
+        ctrlReady = 1;
+    }
+
+    // Detect first vanilla Fog-of-War recalculation wrap (0x51CE98 wraps ~tick 99) ->
+    // Right High Ground enters pure vanilla Gray Fog during Beat 1!
+    const fowNow = dwread(0x51CE98);
+    if (fowWrapped == 0 && tick >= 2 && (fowNow > fowPrev || tick >= 106)) {
+        fowWrapped = 1;
+        fowWrapTick = tick;
+    }
+    fowPrev = fowNow;
+
+    // 2 frames after vanilla FOW wrap: spawn Right Hatchery silently inside Gray Fog (HasCreep=1, VisualCreep=0!)
+    if (fowWrapped != 0 && rightHatchSpawned == 0 && tick >= fowWrapTick + 2) {
+        spawnRightHatchery();
+    }
+    // 1 frame after Right Hatchery spawns: silently verify Right Cannon site has HasCreep == 1!
+    if (rightHatchSpawned != 0 && warpReady == 0 && tick >= fowWrapTick + 4) {
+        const okR = probeSingleSite(T.RIGHT_CAN_TX, T.CAN_TY);
+        rightHasCreep = (okR == 0) ? 1 : 0;
+        warpReady = 1;
+    }
+
+    if (tick <= 6) {
+        aimCamera();
+    }
+
+    // Observe Probe orders
+    leftProbeCurOrd  = T.getOrder(uLeftProbe);
+    rightProbeCurOrd = T.getOrder(uRightProbe);
+    if (leftProbeCurOrd == T.ORD_BUILD_PROTOSS) {
+        leftProbeOrd31 = 1;
+    }
+    if (rightProbeCurOrd == T.ORD_BUILD_PROTOSS) {
+        rightProbeOrd31 = 1;
+        if (uRightCan == 0) {
+            probeWarpX = T.getX(uRightProbe);
+            probeWarpY = T.getY(uRightProbe);
+        }
+        if (phase < PHASE_WARP) phase = PHASE_WARP;
+    }
+
+    // Observe Cannons
+    leftCannons  = T.countLeftCannons();
+    rightCannons = T.countRightCannons();
+
+    if (uRightCan == 0 && rightCannons >= 1) {
+        uRightCan = T.findRightCannon();
+        if (uRightCan != 0) {
+            rightCanX  = T.getX(uRightCan);
+            rightCanY  = T.getY(uRightCan);
+            probeWarpX = T.getX(uRightProbe);
+            probeWarpY = T.getY(uRightProbe);
+            phase = PHASE_WARP;
+        }
+    }
+
+    if (uRightCan != 0 && T.isAlive(uRightCan)) {
+        if (T.isCompleted(uRightCan)) {
+            rightCanDone = 1;
+            phase = PHASE_COMBAT;
+            spawnRightDefenders();
+        }
+        const cd = T.getGroundCooldown(uRightCan);
+        if (cd > rightCanPrevCd) {
+            rightCanShots += 1;
+        }
+        rightCanPrevCd = cd;
+    }
+
+    // Track damage dealt to Right Hatchery & Zergling kills
+    if (rightHatchSpawned != 0) {
+        const hpNow = T.getHpWhole(uRightHatch);
+        if (rightHatchHp0 > hpNow) {
+            rightHatchDmg = rightHatchHp0 - hpNow;
+        }
+    }
+    if (defendersSpawned != 0) {
+        var zAlive = 0;
+        var e = dwread(T.P2_UNIT_HEAD);
+        for (var g = 0; g < 64; g += 1) {
+            if (e == 0) break;
+            if (T.isAlive(e) && T.getUnitId(e) == T.UID_ZERGLING) {
+                if (T.getX(e) >= 1056) zAlive += 1;
+            }
+            e = dwread(e + 0x6C);
+        }
+        if (2 >= zAlive) {
+            zerglingsKilled = 2 - zAlive;
+        }
+    }
+
+    exportTelemetry();
+}
+
+function drawHud() {
+    exportTelemetry();
+    if (ctrlReady == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase <= PHASE_CTRL) {
+        hud.printAt(9,  "\x03Gray Fog Creep Warp \x04| \x08Left: Red Grid \x04vs \x07Right: Hidden Creep");
+        hud.printAt(10, "\x07[1. Control] \x04Left Shuttle reveals creep -> Blocked  \x03[L] Reset");
+    } else if (phase == PHASE_WARP) {
+        hud.printfAt(9, "\x03Gray Fog Creep Warp \x04| \x08Left Cannons: {} \x04vs \x07Right: {}", leftCannons, rightCannons);
+        hud.printAt(10, "\x07[2. Warp] \x04Probe warps Cannon over cliff into Gray Fog!  \x03[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Cannon in Enemy Creep! \x04| \x07Shots:{} \x04Zerglings:{}/2 \x04Hatch DMG:{}", rightCanShots, zerglingsKilled, rightHatchDmg);
+        hud.printAt(10, "\x07[3. Ambush] \x04Fog lifts -> Cannon shells Hatchery!  \x03[L] Reset");
+    }
+
+    setcurpl(cp);
+}

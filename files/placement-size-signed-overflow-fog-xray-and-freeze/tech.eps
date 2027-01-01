@@ -1,0 +1,107 @@
+// Placement box visibility control via the 4-byte placement dimensions table.
+//
+// Each unit type has a packed pair of signed 16-bit dimensions (width, height) at
+// 0x662860 + unitType * 4. Every frame, the engine updates each unit's sprite visibility
+// mask by scanning the tile rectangle centered on the unit with that width and height:
+//   leftTile = (unitX - width  / 2) / 32,   widthTiles  = (width  + 31) >>> 5
+//   topTile  = (unitY - height / 2) / 32,   heightTiles = (height + 31) >>> 5
+//
+// Two opposite regimes emerge from those 4 bytes alone on moving units (applied strictly
+// after spawn so tile-occupancy placement is never affected):
+//   1) Large positive (w, h): the scanned tile rectangle extends many tiles beyond the
+//      unit's actual position. If any tile inside that enlarged box is currently lit by
+//      a friendly unit, the enemy pops into view through dark Explored Fog in 1 frame.
+//   2) Signed negative overflow (0xE000, 0xE000 = -8192, -8192): subtracting (-8192)/2
+//      pushes leftTile = tileX + 128 past the map edge, so the bounds clamp exits early
+//      before updating the sprite visibility mask. The unit's visibility stays frozen at
+//      whatever bitmask it held when the negative values were written:
+//        - Frozen while lit: stays permanently visible in 100% dark fog with 0 scouts.
+//        - Frozen while hidden: walks into broad daylight right beside Observers and
+//          Missile Turrets at 0px invisibility, then materializes in 1 frame on restore.
+
+const PLACEMENT_TABLE = 0x662860; // 4B per unit type: int16 width (+0), int16 height (+2)
+const FREEZE_DIM      = 0xE000E000; // (-8192, -8192) -> pushes tile origin past map edge
+
+const MAX_SAVED = 8;
+const savedUid  = EUDArray(MAX_SAVED);
+const savedVal  = EUDArray(MAX_SAVED);
+var savedCount  = 0;
+
+function findSlot(uid) {
+    for (var i = 0; i < savedCount; i++) {
+        if (savedUid[i] == uid) return i;
+    }
+    return 0xFFFFFFFF;
+}
+
+// Saves the stock 4-byte placement box of uid once at boot.
+function savePlacement(uid) {
+    if (findSlot(uid) != 0xFFFFFFFF) return 1;
+    if (savedCount >= MAX_SAVED) return 0;
+    var s = savedCount;
+    savedUid[s] = uid;
+    savedVal[s] = dwread(PLACEMENT_TABLE + uid * 4);
+    savedCount = s + 1;
+    return 1;
+}
+
+function readPlacement(uid) {
+    return dwread(PLACEMENT_TABLE + uid * 4);
+}
+
+function readSavedPlacement(uid) {
+    var s = findSlot(uid);
+    if (s == 0xFFFFFFFF) return 0;
+    return savedVal[s];
+}
+
+// Writes custom (w, h) signed 16-bit dimensions to uid's 4-byte placement entry.
+function setPlacement(uid, w, h) {
+    var packed = ((h & 0xFFFF) << 16) | (w & 0xFFFF);
+    dwwrite(PLACEMENT_TABLE + uid * 4, packed);
+}
+
+// Mode A: large positive dimensions extend the fog visibility probe far beyond the unit.
+function applyXray(uid, w, h) {
+    setPlacement(uid, w, h);
+}
+
+// Mode C: signed negative overflow (-8192, -8192) freezes sprite visibility permanently.
+function applyFreeze(uid) {
+    dwwrite(PLACEMENT_TABLE + uid * 4, FREEZE_DIM);
+}
+
+// Restores one unit type to its saved stock placement dimensions.
+function restorePlacement(uid) {
+    var s = findSlot(uid);
+    if (s == 0xFFFFFFFF) return 0;
+    var stock = savedVal[s];
+    if (dwread(PLACEMENT_TABLE + uid * 4) != stock) {
+        dwwrite(PLACEMENT_TABLE + uid * 4, stock);
+        return 1;
+    }
+    return 0;
+}
+
+// Restores every saved unit type to its stock placement dimensions.
+function restoreAll() {
+    var changed = 0;
+    for (var i = 0; i < savedCount; i++) {
+        var uid = savedUid[i];
+        var stock = savedVal[i];
+        if (dwread(PLACEMENT_TABLE + uid * 4) != stock) {
+            dwwrite(PLACEMENT_TABLE + uid * 4, stock);
+            changed += 1;
+        }
+    }
+    return changed;
+}
+
+// Returns 1 iff every saved unit type currently holds its exact stock value.
+function isAllRestored() {
+    for (var i = 0; i < savedCount; i++) {
+        var uid = savedUid[i];
+        if (dwread(PLACEMENT_TABLE + uid * 4) != savedVal[i]) return 0;
+    }
+    return 1;
+}

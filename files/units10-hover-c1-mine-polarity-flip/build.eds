@@ -1,0 +1,8 @@
+[main]
+input: units10-hover-c1-mine-polarity-flip-base.scx
+output: units10-hover-c1-mine-polarity-flip.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

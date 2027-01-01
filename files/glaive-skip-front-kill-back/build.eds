@@ -1,0 +1,8 @@
+[main]
+input: glaive-skip-front-kill-back-base.scx
+output: glaive-skip-front-kill-back.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

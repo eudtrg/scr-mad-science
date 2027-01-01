@@ -1,0 +1,8 @@
+[main]
+input: forward-offset-255-backstab-base.scx
+output: forward-offset-255-backstab.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,361 @@
+// One stage on clean snow, two equal halves: two Ultralisks in front, Medics hiding behind them.
+//   Left  : regular Mutalisk, normal bounce, damage 120
+//   Right : Kukulza Mutalisk, the shot that skips the front, damage 120
+//   [L] Reset
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_DST  = $L("Location 2");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const PLAYER_T  = 0x57EEE8;
+const MAX_HP    = 0x662350;    // 4 bytes per unit type
+
+const KEY_L = 0x4C;
+
+const UID_HEALER   = 34;
+const UID_FRONT    = 39;
+const UID_PLAIN    = 43;       // Mutalisk
+const UID_SKIP     = 55;       // Kukulza (Mutalisk)
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+const ORD_ATTACK_UNIT = 10;
+const ORD_HOLD        = 107;
+const INVINCIBLE      = 0x04000000;
+const HEALER_HP       = 100;
+
+// ---------------------------------------------------------------------------
+// Layout. Neighbors stand within one bounce (96 px), the healers are out of reach of the first one.
+// ---------------------------------------------------------------------------
+const CAM_X   = 1040;
+const CAM_Y   = 943;
+const SIDE_X  = [720, 1056];   // left edge of each half
+const SHOOT_X = 36;
+const FRONT_X = 110;
+const NEXT_X  = 188;
+const BACK_X  = 264;
+const ROW_Y   = 916;
+const BACK_Y  = [916, 876, 836];
+const ENTRY_Y = 735;           // just above the screen
+
+const SETUP     = 3;           // ticks to let the last run leave the map
+const FIRST     = 30;          // tick of the first shot
+const SECOND    = 128;         // earliest tick of the second shot
+const NEXT_GAP  = 76;          // ticks from the second shot to the third
+const ENTER_ONE = 36;          // ticks after the first shot
+const ENTER_TWO = 50;
+const AFTERMATH = 88;          // ticks to watch after the last shot
+const LIMIT     = 420;
+
+const hud     = StringBuffer(1024);
+const shooter = EUDArray(2);
+const firing  = EUDArray(2);
+const shots   = EUDArray(2);
+const front   = EUDArray(2);
+const second  = EUDArray(2);
+const healer  = EUDArray(6);   // three per half
+const hState  = EUDArray(6);   // 0 = not here, 1 = walking in, 2 = in place, 3 = dead
+const alive   = EUDArray(2);
+const placed  = EUDArray(2);
+const killed  = EUDArray(2);
+
+var tick, sTick, ready, done, errors, camLeft, resets, restoredOk, prevL;
+var beat, shotAt, endTick, moved, killGap, healerLow, frontLow;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function faceTo(u, dir) {
+    if (u == 0) return;
+    bwrite(u + 0x21, dir);
+    bwrite(u + 0x23, dir);
+}
+
+// Units on hold keep their place even when something they cannot hit back shoots at them.
+function hold(u) {
+    if (T.isAlive(u) == 0) return;
+    if (bread(u + 0x4D) == ORD_HOLD) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function absDiff(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+function clearArena() {
+    RemoveUnit(UID_HEALER, P1);
+    RemoveUnit(UID_FRONT, P1);
+    RemoveUnit(UID_PLAIN, P2);
+    RemoveUnit(UID_SKIP, P2);
+    for (var s = 0; s < 2; s++) {
+        shooter[s] = 0; firing[s] = 0; shots[s] = 0; front[s] = 0; second[s] = 0;
+        alive[s] = 0; placed[s] = 0; killed[s] = 0;
+    }
+    for (var i = 0; i < 6; i++) { healer[i] = 0; hState[i] = 0; }
+}
+
+function beginRun() {
+    ready = 0; done = 0;
+    clearArena();
+    T.restoreAll();
+    if (T.isRestored()) restoredOk += 1;
+    T.enableSkip();
+    sTick = 0; beat = 0; shotAt = 0; endTick = 0; moved = 0; killGap = 0;
+    healerLow = HEALER_HP;
+    frontLow = 999;
+    camLeft = 4;
+    aimCamera();
+}
+
+// ---------------------------------------------------------------------------
+// Shooters: one shot per beat, both halves on the same tick.
+// ---------------------------------------------------------------------------
+function restShooter(s) {
+    var u = shooter[s];
+    if (u == 0) return;
+    bwrite(u + 0x55, 240);
+    bwrite(u + 0x56, 240);
+    hold(u);
+}
+
+function fire(s) {
+    var u = shooter[s];
+    if (T.isAlive(u) == 0) { errors += 1; return; }
+    wwrite(u + 0x58, SIDE_X[s] + FRONT_X);
+    wwrite(u + 0x5A, ROW_Y);
+    dwwrite(u + 0x5C, front[s]);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x55, 0);
+    bwrite(u + 0x56, 0);
+    bwrite(u + 0x4D, ORD_ATTACK_UNIT);
+    firing[s] = 1;
+}
+
+function stepShooter(s) {
+    if (firing[s] == 0) { restShooter(s); return; }
+    var u = shooter[s];
+    if (bread(u + 0x55) == 0 && bread(u + 0x56) == 0) return;
+    firing[s] = 0;
+    shots[s] += 1;
+    restShooter(s);
+}
+
+function fireBoth() {
+    fire(0);
+    fire(1);
+    beat += 1;
+    shotAt = sTick;
+}
+
+function populate() {
+    for (var s = 0; s < 2; s++) {
+        var x = SIDE_X[s];
+        var uid = UID_PLAIN;
+        if (s == 1) uid = UID_SKIP;
+        shooter[s] = spawnU(uid, P2, x + SHOOT_X, ROW_Y);
+        faceTo(shooter[s], 64);
+        front[s]  = spawnU(UID_FRONT, P1, x + FRONT_X, ROW_Y);
+        second[s] = spawnU(UID_FRONT, P1, x + NEXT_X, ROW_Y);
+        healer[s * 3] = spawnU(UID_HEALER, P1, x + BACK_X, ROW_Y);
+        hState[s * 3] = 2;
+        faceTo(front[s], 192);
+        faceTo(second[s], 192);
+        faceTo(healer[s * 3], 192);
+        restShooter(s);
+    }
+    ready = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Healers
+// ---------------------------------------------------------------------------
+function enterHealer(n) {
+    for (var s = 0; s < 2; s++) {
+        var x = SIDE_X[s] + BACK_X;
+        var i = s * 3 + n;
+        healer[i] = spawnU(UID_HEALER, P1, x, ENTRY_Y);
+        hState[i] = 1;
+        boxLoc(LOC_WORK, x, ENTRY_Y, 8);
+        boxLoc(LOC_DST, x, BACK_Y[n], 4);
+        Order(UID_HEALER, P1, LOC_WORK, Move, LOC_DST);
+    }
+}
+
+function stepHealers(s) {
+    var a = 0;
+    var p = 0;
+    for (var n = 0; n < 3; n++) {
+        var i = s * 3 + n;
+        var st = hState[i];
+        if (st == 0 || st == 3) continue;
+        var u = healer[i];
+        if (T.isAlive(u) == 0) {
+            hState[i] = 3;
+            killed[s] += 1;
+            var gap = sTick - shotAt;
+            if (gap > killGap) killGap = gap;
+            continue;
+        }
+        a += 1;
+        wwrite(u + 0xA2, 0);   // no energy: nobody heals the front line during the comparison
+        if (st == 1) {
+            if (absDiff(wread(u + 0x2A), BACK_Y[n]) > 5) continue;
+            hState[i] = 2;
+            faceTo(u, 192);
+        }
+        p += 1;
+        hold(u);
+        if (s == 0) {
+            var hp = T.hitPoints(u);
+            if (hp < healerLow) healerLow = hp;
+        }
+    }
+    alive[s] = a;
+    placed[s] = p;
+}
+
+function watchFront(u, x) {
+    if (T.isAlive(u) == 0) { errors += 1; return; }
+    hold(u);
+    var d = absDiff(wread(u + 0x28), x) + absDiff(wread(u + 0x2A), ROW_Y);
+    if (d > moved) moved = d;
+}
+
+function stepRun() {
+    for (var s = 0; s < 2; s++) {
+        stepShooter(s);
+        stepHealers(s);
+        watchFront(front[s],  SIDE_X[s] + FRONT_X);
+        watchFront(second[s], SIDE_X[s] + NEXT_X);
+    }
+    var a = T.hitPoints(front[1]);
+    var b = T.hitPoints(second[1]);
+    if (a < frontLow) frontLow = a;
+    if (b < frontLow) frontLow = b;
+
+    if (done != 0) return;
+    if (sTick >= LIMIT) { errors += 1; done = 2; endTick = sTick; return; }
+    if (beat == 0) {
+        if (sTick >= FIRST) fireBoth();
+    } else if (beat == 1) {
+        if (sTick == shotAt + ENTER_ONE) enterHealer(1);
+        if (sTick == shotAt + ENTER_TWO) enterHealer(2);
+        if (sTick >= SECOND && placed[0] == 3 && placed[1] == 2) fireBoth();
+    } else if (beat == 2) {
+        if (sTick >= shotAt + NEXT_GAP) fireBoth();
+    } else if (sTick >= shotAt + AFTERMATH) {
+        done = 1;
+        endTick = sTick;
+    }
+}
+
+// =========================================================================
+function initStage() {
+    T.backupOriginals();
+    bwrite(PLAYER_T + 36, 2);
+
+    // Same numbers for both halves: equal damage, equal healers.
+    wwrite(T.DAMAGE + T.WPN_PLAIN * 2, T.SHOT_DAMAGE);
+    dwwrite(MAX_HP + UID_HEALER * 4, HEALER_HP * 256);
+
+    for (var i = 0; i < 3; i++) {
+        var x = 780 + 260 * i;
+        boxLoc(LOC_WORK, x,  640, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 1088, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    makeInvincible(spawnU(UID_DEPOT, P1, 256, 256));
+    makeInvincible(spawnU(UID_DEPOT, P2, 384, 256));
+
+    setcurpl(0);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(1);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(0);
+    beginRun();
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) { resets += 1; beginRun(); }
+    prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    sTick += 1;
+    if (ready != 0) stepRun();
+    else if (sTick >= SETUP) { populate(); sTick = 0; }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                    200);
+    SetDeaths(P8, SetTo, beat,                    201);
+    SetDeaths(P8, SetTo, ready,                   202);
+    SetDeaths(P8, SetTo, sTick,                   203);
+    SetDeaths(P8, SetTo, T.isEnabled(),           204);
+    SetDeaths(P8, SetTo, T.isPlainStock(),        205);
+    SetDeaths(P8, SetTo, shots[0],                206);
+    SetDeaths(P8, SetTo, shots[1],                207);
+    SetDeaths(P8, SetTo, T.hitPoints(front[0]),   208);
+    SetDeaths(P8, SetTo, T.hitPoints(second[0]),  209);
+    SetDeaths(P8, SetTo, alive[0],                210);
+    SetDeaths(P8, SetTo, killed[0],               211);
+    SetDeaths(P8, SetTo, T.hitPoints(front[1]),   212);
+    SetDeaths(P8, SetTo, T.hitPoints(second[1]),  213);
+    SetDeaths(P8, SetTo, alive[1],                214);
+    SetDeaths(P8, SetTo, killed[1],               215);
+    SetDeaths(P8, SetTo, healerLow,               216);
+    SetDeaths(P8, SetTo, frontLow,                217);
+    SetDeaths(P8, SetTo, moved,                   218);
+    SetDeaths(P8, SetTo, killGap,                 219);
+    SetDeaths(P8, SetTo, placed[0],               220);
+    SetDeaths(P8, SetTo, placed[1],               221);
+    SetDeaths(P8, SetTo, done,                    222);
+    SetDeaths(P8, SetTo, endTick,                 223);
+    SetDeaths(P8, SetTo, shotAt,                  224);
+    SetDeaths(P8, SetTo, restoredOk,              225);
+    SetDeaths(P8, SetTo, resets,                  226);
+    SetDeaths(P8, SetTo, errors,                  227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x03Normal bounce: \x04HP {}, {}, healers {} \x03| Skip bounce: \x07HP {}, {}, healers {}",
+        T.hitPoints(front[0]), T.hitPoints(second[0]), alive[0],
+        T.hitPoints(front[1]), T.hitPoints(second[1]), alive[1]);
+    hud.printAt(10, "\x04Both shots deal 120 damage   \x07[L] Reset");
+    setcurpl(cp);
+}

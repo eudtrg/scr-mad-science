@@ -1,0 +1,261 @@
+// SCV Drydock: an SCV welds a Battlecruiser on open ground, without a Starport.
+//
+// A) While the yard is open, the Battlecruiser type counts as a building that can lift off, and it
+//    has a 3x2 placement box. The SCV card gets one more button, the regular Terran build button.
+//    The engine then does the rest: placement grid, price, construction site, welding.
+// B) A ship has no construction pictures of its own, so the site borrows the medium Terran scaffold.
+//    One step of the waiting order asks for a picture that the scaffold does not have either. That
+//    step is skipped.
+// C) Just before the last weld the site takes off like any Terran building. The regular lift-off
+//    frees the ground below and marks the unit as flying. Its step number and its signal are filled
+//    in beforehand, because a ship has no lift-off picture.
+// D) In the air the site gets the order of a freshly hatched unit. That order builds the hull picture
+//    from scratch and runs the regular completion, so the ship can move, shoot and cast.
+//
+// Without C and D the SCV still finishes the site, but the ship stays glued to the ground.
+//
+// The type flags are shared by every Battlecruiser, so they are put back as soon as the last site is
+// done. Keep other Battlecruisers off the map while the yard is open. stepYard() runs every frame.
+
+const UID_SCV = 7;
+const UID_BC  = 12;
+
+const ORD_WELD   = 33;
+const ORD_HATCH  = 41;
+const ORD_SITE   = 44;
+const ORD_LIFT   = 72;
+const ORD_RISE   = 74;
+
+const FLAGS      = 0x664080;   // ability flags per unit type, 4 bytes
+const BOX        = 0x662860;   // placement box per unit type, 2 + 2 bytes
+const SCAFFOLD   = 0x6610B0;   // construction picture per unit type, 4 bytes
+const REQ        = 0x660A70;   // requirement entry per unit type, 2 bytes
+const REQ_CODE   = 0x514178;
+const AVAILABLE  = 0x57F27C;
+const BUILD_TIME = 0x660428;
+const MAX_HEALTH = 0x662350;
+const CARD       = 0x5187E8;   // command card per unit type, 12 bytes
+const CARD_BUF   = 0x516630;   // room for ten buttons
+const CARD_SHOWN = 0x68C14C;
+
+const BUILDING_THAT_FLIES = 0x21;
+const BOX_3X2       = 96 + 64 * 65536;
+const MEDIUM_SCAFFOLD = 327;
+const REQ_NOTHING   = 0x0220;
+const CAN_BUILD     = 0x00428E60;
+const TERRAN_BUILD  = 0x00423EB0;
+
+const STEP_PICTURE_SWAP = 5;
+const TIME_LEFT_TO_LIFT = 2;
+const HOLD_TIME         = 200;
+const SIGNAL_HATCHED    = 0x04;
+const SIGNAL_LIFTED     = 0x10;
+const COMPLETED         = 0x01;
+
+const PHASE_WELD = 1;
+const PHASE_RISE = 2;
+const PHASE_BIRTH = 3;
+const PHASE_DONE = 4;
+
+const MAX_SITES = 4;
+const site  = EUDArray(MAX_SITES);
+const plain = EUDArray(MAX_SITES);
+const phase = EUDArray(MAX_SITES);
+
+var saved, yardOpen, skipped;
+var oldFlags, oldBox, oldScaffold, oldReq, oldAvail, oldCount, oldCard, oldLink;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isFinished(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0xDC) & COMPLETED;
+}
+
+// The engine fills the requirement table the first time it needs it. Do that before changing it.
+function fillRequirements() {
+    if (wread(REQ) != 0xFFFF) return;
+    var i = 1;
+    var key = wread(REQ_CODE + 2);
+    for (var n = 0; n < 256; n++) {
+        if (key == 0xFFFF) break;
+        if (key < 228) wwrite(REQ + key * 2, i + 1);
+        var cur = key;
+        for (var k = 0; k < 64; k++) {
+            if (cur == 0xFFFF) break;
+            i += 1;
+            cur = wread(REQ_CODE + i * 2);
+        }
+        i += 1;
+        key = wread(REQ_CODE + i * 2);
+    }
+    for (var u = 0; u < 228; u++) {
+        if (wread(REQ + u * 2) == 0xFFFF) wwrite(REQ + u * 2, 0);
+    }
+}
+
+function saveTables() {
+    if (saved != 0) return;
+    fillRequirements();
+    oldFlags    = dwread(FLAGS + UID_BC * 4);
+    oldBox      = dwread(BOX + UID_BC * 4);
+    oldScaffold = dwread(SCAFFOLD + UID_BC * 4);
+    oldReq      = wread(REQ + UID_BC * 2);
+    oldAvail    = bread(AVAILABLE + UID_BC);
+    oldCount    = dwread(CARD + UID_SCV * 12);
+    oldCard     = dwread(CARD + UID_SCV * 12 + 4);
+    oldLink     = dwread(CARD + UID_SCV * 12 + 8);
+    saved = 1;
+}
+
+// The regular SCV card plus one button in the empty ninth slot.
+function addButton() {
+    for (var i = 0; i < oldCount * 5; i++) dwwrite(CARD_BUF + i * 4, dwread(oldCard + i * 4));
+    var b = CARD_BUF + oldCount * 20;
+    dwwrite(b,      9 + UID_BC * 65536);
+    dwwrite(b + 4,  CAN_BUILD);
+    dwwrite(b + 8,  TERRAN_BUILD);
+    dwwrite(b + 12, UID_BC + UID_BC * 65536);
+    dwwrite(b + 16, 0);
+    dwwrite(CARD + UID_SCV * 12,     oldCount + 1);
+    dwwrite(CARD + UID_SCV * 12 + 4, CARD_BUF);
+    SetMemoryX(CARD_SHOWN, SetTo, 0xFFFF, 0xFFFF);
+}
+
+function openYard() {
+    saveTables();
+    for (var i = 0; i < MAX_SITES; i++) site[i] = 0;
+    skipped = 0;
+    dwwrite(FLAGS + UID_BC * 4, oldFlags | BUILDING_THAT_FLIES);
+    dwwrite(BOX + UID_BC * 4, BOX_3X2);
+    dwwrite(SCAFFOLD + UID_BC * 4, MEDIUM_SCAFFOLD);
+    wwrite(REQ + UID_BC * 2, REQ_NOTHING);
+    bwrite(AVAILABLE + UID_BC, 1);
+    addButton();
+    yardOpen = 1;
+}
+
+function closeYard() {
+    if (yardOpen == 0) return;
+    yardOpen = 0;
+    dwwrite(FLAGS + UID_BC * 4, oldFlags);
+    dwwrite(BOX + UID_BC * 4, oldBox);
+    dwwrite(SCAFFOLD + UID_BC * 4, oldScaffold);
+    wwrite(REQ + UID_BC * 2, oldReq);
+    bwrite(AVAILABLE + UID_BC, oldAvail);
+    dwwrite(CARD + UID_SCV * 12,     oldCount);
+    dwwrite(CARD + UID_SCV * 12 + 4, oldCard);
+    dwwrite(CARD + UID_SCV * 12 + 8, oldLink);
+    SetMemoryX(CARD_SHOWN, SetTo, 0xFFFF, 0xFFFF);
+}
+
+// Call this before ships are removed, and open the yard again only a few frames later. Flying units
+// that stand close push each other apart, and the engine counts them per map square. A ship that is
+// removed while its type is a building stays in that count and pushes the next one. The placement box
+// stays 3x2, so a grounded ship still gives its whole spot back.
+function closeForRemoval() {
+    if (saved == 0) return;
+    closeYard();
+    dwwrite(BOX + UID_BC * 4, BOX_3X2);
+}
+
+function isRestored() {
+    if (yardOpen != 0) return 0;
+    if (dwread(FLAGS + UID_BC * 4) != oldFlags) return 0;
+    if (dwread(BOX + UID_BC * 4) != oldBox) return 0;
+    if (dwread(SCAFFOLD + UID_BC * 4) != oldScaffold) return 0;
+    if (wread(REQ + UID_BC * 2) != oldReq) return 0;
+    if (dwread(CARD + UID_SCV * 12 + 4) != oldCard) return 0;
+    return 1;
+}
+
+// The ship this SCV is welding right now, or 0.
+function siteOf(scv) {
+    if (isAlive(scv) == 0) return 0;
+    if (bread(scv + 0x4D) != ORD_WELD) return 0;
+    var b = dwread(scv + 0x5C);
+    if (isAlive(b) == 0) return 0;
+    if (wread(b + 0x64) != UID_BC) return 0;
+    if (bread(b + 0x4D) != ORD_SITE) return 0;
+    return b;
+}
+
+// Watch a site. With noLift = 1 it only gets A and B (for comparison).
+function addSite(b, noLift) {
+    for (var i = 0; i < MAX_SITES; i++) {
+        if (site[i] != 0) continue;
+        site[i]  = b;
+        plain[i] = noLift;
+        phase[i] = PHASE_WELD;
+        return 1;
+    }
+    return 0;
+}
+
+function phaseOf(b) {
+    if (b == 0) return 0;
+    for (var i = 0; i < MAX_SITES; i++) {
+        if (site[i] == b) return phase[i];
+    }
+    return 0;
+}
+
+// Take off with the last two welds still open. The SCV is let go and walks away the regular way.
+function liftSite(b) {
+    var left = wread(b + 0xAC);
+    var full = dwread(MAX_HEALTH + UID_BC * 4);
+    var hp   = dwread(b + 0x08) + left * (full / 10 * 9 / wread(BUILD_TIME + UID_BC * 2));
+    if (hp > full) hp = full;
+    dwwrite(b + 0x08, hp);
+    var scv = dwread(b + 0x80);
+    if (isAlive(scv) != 0) {
+        if (dwread(scv + 0x5C) == b) dwwrite(scv + 0x5C, 0);
+    }
+    dwwrite(b + 0x80, 0);
+    wwrite(b + 0xAC, HOLD_TIME);
+    bwrite(b + 0x4E, 3);
+    bwrite(b + 0x4F, bread(b + 0x4F) | SIGNAL_LIFTED);
+    bwrite(b + 0x85, 0);
+    bwrite(b + 0x4D, ORD_LIFT);
+}
+
+function hatchSite(b) {
+    wwrite(b + 0xAC, 0);
+    bwrite(b + 0x4E, 0);
+    bwrite(b + 0x4F, bread(b + 0x4F) | SIGNAL_HATCHED);
+    bwrite(b + 0x4D, ORD_HATCH);
+}
+
+// Call once per frame, every frame.
+function stepYard() {
+    for (var i = 0; i < MAX_SITES; i++) {
+        var b = site[i];
+        if (b == 0) continue;
+        if (isAlive(b) == 0) { site[i] = 0; continue; }
+        var order = bread(b + 0x4D);
+        if (phase[i] == PHASE_WELD) {
+            if (isFinished(b) != 0) { phase[i] = PHASE_DONE; continue; }
+            // The waiting order ends by itself at 80% health, the timer runs on until the SCV is done.
+            if (order == ORD_SITE && bread(b + 0x4E) == STEP_PICTURE_SWAP) {
+                bwrite(b + 0x4E, STEP_PICTURE_SWAP + 1);
+                skipped += 1;
+            }
+            if (plain[i] == 0 && wread(b + 0xAC) <= TIME_LEFT_TO_LIFT) {
+                liftSite(b);
+                phase[i] = PHASE_RISE;
+            }
+        } else if (phase[i] == PHASE_RISE) {
+            if (order == ORD_LIFT || order == ORD_RISE) continue;
+            hatchSite(b);
+            phase[i] = PHASE_BIRTH;
+        } else if (phase[i] == PHASE_BIRTH) {
+            if (isFinished(b) != 0) phase[i] = PHASE_DONE;
+        }
+    }
+}

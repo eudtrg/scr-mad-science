@@ -1,0 +1,8 @@
+[main]
+input: severed-centipede-new-head-base.scx
+output: severed-centipede-new-head.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

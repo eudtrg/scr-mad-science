@@ -1,0 +1,8 @@
+[main]
+input: matryoshka-nested-air-transport-base.scx
+output: matryoshka-nested-air-transport.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

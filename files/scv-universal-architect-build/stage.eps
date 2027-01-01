@@ -1,0 +1,425 @@
+// Single-Stage Bright Desert Studio for SCV Universal Architect:
+//   3 SCVs directly weld 6 cross-race & campaign landmarks from their own command card:
+//     Left   SCV #1: Pylon (156) -> Photon Cannon (162) -> auto-intercepts 3 Red Zerglings
+//     Center SCV #2: Hatchery (131) -> Overmind (148)
+//     Right  SCV #3: Ion Cannon (127) -> Xel'Naga Temple (175)
+//   [L] Reset stage   [O] Restore stock SCV command card & tables
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_DST  = $L("Location 3");
+const LOC_AREA = $L("Location 4");
+
+const NEXT_UNIT     = 0x628438;
+const VK_ARRAY      = 0x596A18;
+const UID_OBSERVER  = 84;
+const PLACE_BOX_DAT = 0x662860;
+
+// Logical CSprite pool (2500 slots x 36B) for full-pool rock-artifact (sprite_id == 0) detection
+const CSPRITE_BASE   = 0x629D98;
+const CSPRITE_STRIDE = 36;
+const CSPRITE_TOTAL  = 2500;
+const CSPRITE_CHUNK  = 125; // 20-frame full sweep (0.83s), zero frame overhead
+
+const KEY_L = 0x4C;
+const KEY_O = 0x4F;
+
+// Camera (1024, 1024) -> safe 960x720 framing with zero clipping and zero overlap
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Map revealers strictly outside the visible viewport
+const REV_X = [768, 1024, 1280,  768, 1024, 1280];
+const REV_Y = [736,  736,  736, 1248, 1248, 1248];
+
+const hud = StringBuffer(1024);
+
+var tick         = 0;
+var ready        = 0;
+var errors       = 0;
+var raidersOn    = 0;
+var baseZeroSpr  = 0;
+var sprScanIdx   = 0;
+var sprScanAcc   = 0;
+
+var keyLPrev = 0;
+var keyOPrev = 0;
+
+var scv1 = 0;
+var scv2 = 0;
+var scv3 = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var patchActive   = 0; // 202
+var restoredOk    = 0; // 203
+var pylonDone     = 0; // 204
+var cannonDone    = 0; // 205
+var hatchDone     = 0; // 206
+var ionDone       = 0; // 207
+var overmindDone  = 0; // 208
+var templeDone    = 0; // 209
+var totalDone     = 0; // 210
+var zergDead      = 0; // 211
+var larvaCount    = 0; // 212
+var scvAlive      = 0; // 213
+var sawBuildOrd   = 0; // 214
+var hatchSecOrd   = 0; // 215
+var pylonAura     = 0; // 216
+var cannonPowered = 0; // 217
+var dolmenCount   = 0; // 218
+var guardHits     = 0; // 219
+var hatchSx       = 0; // 220
+var ionSx         = 0; // 221
+var templeSx      = 0; // 222
+var templeSy      = 0; // 223
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cx, cy) {
+    boxLoc(LOC_WORK, cx, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + T.OFF_UNIT_ID) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnBuilding(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function pollKey(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2;
+        return 1;
+    }
+    return 0;
+}
+
+function countActiveZeroSpritesAll() {
+    var cnt = 0;
+    var p = CSPRITE_BASE;
+    for (var i = 0; i < CSPRITE_TOTAL; i++) {
+        if (wread(p + 8) == 0 && dwread(p + 0x10) != 0) {
+            cnt += 1;
+        }
+        p += CSPRITE_STRIDE;
+    }
+    return cnt;
+}
+
+function stepZeroSpriteSweep() {
+    var p = CSPRITE_BASE + sprScanIdx * CSPRITE_STRIDE;
+    for (var i = 0; i < CSPRITE_CHUNK; i++) {
+        if (wread(p + 8) == 0 && dwread(p + 0x10) != 0) {
+            sprScanAcc += 1;
+        }
+        p += CSPRITE_STRIDE;
+    }
+    sprScanIdx += CSPRITE_CHUNK;
+    if (sprScanIdx >= CSPRITE_TOTAL) {
+        if (sprScanAcc > baseZeroSpr) {
+            var delta = sprScanAcc - baseZeroSpr;
+            if (delta > dolmenCount) dolmenCount = delta;
+        }
+        sprScanIdx = 0;
+        sprScanAcc = 0;
+    }
+}
+
+function seedZergCreepPatch() {
+    // Seed a compact 2x2 creep starter patch at tx=29..30, ty=27..28 (east edge of Hatchery,
+    // clear of Pylon, Overmind, and Ion Cannon) so SCV-welded Hatchery spawns Larva cleanly
+    // in the open central lane and expands creep outward natively via Order 102.
+    var oldFlags = dwread(T.UNIT_FLAGS_DAT + UID_OBSERVER * 4);
+    var oldBox   = dwread(PLACE_BOX_DAT + UID_OBSERVER * 4);
+    dwwrite(T.UNIT_FLAGS_DAT + UID_OBSERVER * 4, oldFlags | T.FLAG_REQ_CREEP);
+    dwwrite(PLACE_BOX_DAT + UID_OBSERVER * 4, 64 + 64 * 65536);
+    boxLoc(LOC_WORK, 976, 896, 8);
+    CreateUnit(1, UID_OBSERVER, LOC_WORK, P1);
+    RemoveUnitAt(All, UID_OBSERVER, LOC_WORK, P1);
+    dwwrite(T.UNIT_FLAGS_DAT + UID_OBSERVER * 4, oldFlags);
+    dwwrite(PLACE_BOX_DAT + UID_OBSERVER * 4, oldBox);
+}
+
+function resetStage() {
+    T.enableUniversalArchitect();
+    restoredOk = 0;
+    raidersOn  = 0;
+
+    pylonDone     = 0;
+    cannonDone    = 0;
+    hatchDone     = 0;
+    ionDone       = 0;
+    overmindDone  = 0;
+    templeDone    = 0;
+    totalDone     = 0;
+    zergDead      = 0;
+    larvaCount    = 0;
+    scvAlive      = 0;
+    sawBuildOrd   = 0;
+    hatchSecOrd   = 0;
+    pylonAura     = 0;
+    cannonPowered = 0;
+    dolmenCount   = 0;
+    guardHits     = 0;
+    hatchSx       = 0;
+    ionSx         = 0;
+    templeSx      = 0;
+    templeSy      = 0;
+    sprScanIdx    = 0;
+    sprScanAcc    = 0;
+
+    setloc(LOC_AREA, 640, 768, 1408, 1216);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P2);
+
+    seedZergCreepPatch();
+
+    SetResources(P1, SetTo, 10000, Ore);
+    SetResources(P1, SetTo, 10000, Gas);
+
+    // 3 SCV architects positioned cleanly beside their 2-structure zones:
+    //   SCV #1 (sx=112, sy=144): Pylon click (48,74) & Photon Cannon click (48,170)
+    //   SCV #2 (sx=296, sy= 80): Hatchery click (144,52) & Overmind click (160,160)
+    //   SCV #3 (sx=448, sy=176): Ion Cannon click (336,96) & Xel'Naga Temple click (480,106)
+    scv1 = spawnUnit(T.UID_SCV, P1,  816,  976);
+    scv2 = spawnUnit(T.UID_SCV, P1, 1000,  912);
+    scv3 = spawnUnit(T.UID_SCV, P1, 1152, 1008);
+
+    aimCamera(CAM_X, CAM_Y);
+    baseZeroSpr = countActiveZeroSpritesAll();
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // Off-screen invincible keep-alive anchors
+    spawnBuilding(T.UID_DEPOT, P1, 160, 160);
+    spawnBuilding(T.UID_DEPOT, P2, 320, 160);
+    setloc(LOC_AREA, 64, 64, 448, 256);
+    SetInvincibility(Enable, T.UID_DEPOT, P1, LOC_AREA);
+    SetInvincibility(Enable, T.UID_DEPOT, P2, LOC_AREA);
+
+    // Full daylight vision strictly outside visible stage
+    for (var r = 0; r < 6; r++) {
+        boxLoc(LOC_WORK, REV_X[r], REV_Y[r], 16);
+        CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+        CreateUnit(1, T.UID_REVEALER, LOC_WORK, P2);
+    }
+
+    resetStage();
+    ready = 1;
+}
+
+function stepStage() {
+    tick += 1;
+    if (ready == 0) return;
+
+    T.maintainUniversalArchitect();
+    patchActive = T.isPatchReady();
+    guardHits   = T.getGuardHits();
+    if (patchActive == 0) {
+        restoredOk = T.isRestoredClean();
+    } else {
+        restoredOk = 0;
+    }
+
+    var kl = pollKey(KEY_L, keyLPrev);
+    if (kl == 2) {
+        keyLPrev = 1;
+        resetStage();
+        return;
+    } else if (kl == 0) {
+        keyLPrev = 0;
+    }
+
+    var ko = pollKey(KEY_O, keyOPrev);
+    if (ko == 2) {
+        keyOPrev = 1;
+        T.disableUniversalArchitect();
+        patchActive = T.isPatchReady();
+        restoredOk  = T.isRestoredClean();
+        return;
+    } else if (ko == 0) {
+        keyOPrev = 0;
+    }
+
+    // Incremental full 2500-slot CSprite pool sweep for sprite_id == 0 rock artifacts
+    stepZeroSpriteSweep();
+
+    // Scan P1 units on the studio stage
+    var pyD = 0;
+    var cnD = 0;
+    var htD = 0;
+    var ioD = 0;
+    var ovD = 0;
+    var tmD = 0;
+    var lrv = 0;
+    var scv = 0;
+    var hso = 0;
+    var pau = 0;
+    var cpw = 0;
+
+    var u = dwread(T.P1_UNIT_HEAD);
+    for (var g = 0; g < 180; g++) {
+        if (u == 0) break;
+        if (T.isAlive(u)) {
+            var uid = T.getUnitId(u);
+            var ux  = T.getX(u);
+            var uy  = T.getY(u);
+            if (ux >= 640 && ux <= 1408 && uy >= 768 && uy <= 1216) {
+                if (uid == T.UID_SCV) {
+                    scv += 1;
+                    var ord = T.getOrder(u);
+                    if (ord == T.ORD_PLACE_TERRAN) sawBuildOrd |= 1;
+                    if (ord == T.ORD_CONSTRUCT_T)  sawBuildOrd |= 2;
+                } else if (uid == T.UID_LARVA) {
+                    lrv += 1;
+                } else if (uid == T.UID_PYLON) {
+                    if (T.isCompleted(u)) {
+                        pyD += 1;
+                        if (dwread(u + T.OFF_D0) != 0) pau = 1;
+                    }
+                } else if (uid == T.UID_CANNON) {
+                    if (T.isCompleted(u)) {
+                        cnD += 1;
+                        if (T.isPowered(u)) cpw = 1;
+                    }
+                } else if (uid == T.UID_HATCHERY) {
+                    if (T.isCompleted(u)) {
+                        htD += 1;
+                        hso = T.getSecOrder(u);
+                        if (ux >= 704) hatchSx = ux - 704;
+                    }
+                } else if (uid == T.UID_ION_CANNON) {
+                    if (T.isCompleted(u)) {
+                        ioD += 1;
+                        if (ux >= 704) ionSx = ux - 704;
+                    }
+                } else if (uid == T.UID_OVERMIND) {
+                    if (T.isCompleted(u)) ovD += 1;
+                } else if (uid == T.UID_TEMPLE) {
+                    if (T.isCompleted(u)) {
+                        tmD += 1;
+                        if (ux >= 704) templeSx = ux - 704;
+                        if (uy >= 832) templeSy = uy - 832;
+                    }
+                }
+            }
+        }
+        u = dwread(u + T.OFF_PLAYER_NEXT);
+    }
+
+    pylonDone     = pyD;
+    cannonDone    = cnD;
+    hatchDone     = htD;
+    ionDone       = ioD;
+    overmindDone  = ovD;
+    templeDone    = tmD;
+    totalDone     = pyD + cnD + htD + ioD + ovD + tmD;
+    larvaCount    = lrv;
+    scvAlive      = scv;
+    hatchSecOrd   = hso;
+    pylonAura     = pau;
+    cannonPowered = cpw;
+
+    // Launch 3 Red Zerglings from far left once the Photon Cannon finishes welding
+    if (raidersOn == 0 && cnD >= 1) {
+        raidersOn = 1;
+        spawnUnit(T.UID_ZERGLING, P2, 720,  976);
+        spawnUnit(T.UID_ZERGLING, P2, 720, 1008);
+        spawnUnit(T.UID_ZERGLING, P2, 720, 1040);
+        setloc(LOC_AREA, 688, 928, 768, 1088);
+        ModifyUnitHitPoints(All, T.UID_ZERGLING, P2, LOC_AREA, 35);
+        boxLoc(LOC_DST, 768, 1008, 32);
+        Order(T.UID_ZERGLING, P2, LOC_AREA, Attack, LOC_DST);
+    }
+
+    if (raidersOn != 0) {
+        var zAlive = 0;
+        var e = dwread(T.P2_UNIT_HEAD);
+        for (var g2 = 0; g2 < 64; g2++) {
+            if (e == 0) break;
+            if (T.isAlive(e) && T.getUnitId(e) == T.UID_ZERGLING) {
+                var ex = T.getX(e);
+                if (ex >= 640 && ex <= 1408) zAlive += 1;
+            }
+            e = dwread(e + T.OFF_PLAYER_NEXT);
+        }
+        if (3 >= zAlive) zergDead = 3 - zAlive;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,          200);
+    SetDeaths(P8, SetTo, ready,         201);
+    SetDeaths(P8, SetTo, patchActive,   202);
+    SetDeaths(P8, SetTo, restoredOk,    203);
+    SetDeaths(P8, SetTo, pylonDone,     204);
+    SetDeaths(P8, SetTo, cannonDone,    205);
+    SetDeaths(P8, SetTo, hatchDone,     206);
+    SetDeaths(P8, SetTo, ionDone,       207);
+    SetDeaths(P8, SetTo, overmindDone,  208);
+    SetDeaths(P8, SetTo, templeDone,    209);
+    SetDeaths(P8, SetTo, totalDone,     210);
+    SetDeaths(P8, SetTo, zergDead,      211);
+    SetDeaths(P8, SetTo, larvaCount,    212);
+    SetDeaths(P8, SetTo, scvAlive,      213);
+    SetDeaths(P8, SetTo, sawBuildOrd,   214);
+    SetDeaths(P8, SetTo, hatchSecOrd,   215);
+    SetDeaths(P8, SetTo, pylonAura,     216);
+    SetDeaths(P8, SetTo, cannonPowered, 217);
+    SetDeaths(P8, SetTo, dolmenCount,   218);
+    SetDeaths(P8, SetTo, guardHits,     219);
+    SetDeaths(P8, SetTo, hatchSx,       220);
+    SetDeaths(P8, SetTo, ionSx,         221);
+    SetDeaths(P8, SetTo, templeSx,      222);
+    SetDeaths(P8, SetTo, templeSy,      223);
+    SetDeaths(P8, SetTo, errors,        227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (patchActive != 0) {
+        hud.printfAt(9, "\x03SCV Universal Architect: \x04Completed \x07{}/6  \x04Raiders \x07{}/3  \x04Larvae \x07{}",
+            totalDone, zergDead, larvaCount);
+        hud.printAt(10, "\x04Select SCV & Click Any of 6 Landmarks   \x07[L] Reset   \x04[O] Restore Stock");
+    } else {
+        hud.printAt(9, "\x03SCV Universal Architect: \x04Stock SCV Command Card Restored");
+        hud.printAt(10, "\x04[L] Reset & Re-Enable   \x07[O] Stock Restored");
+    }
+    setcurpl(cp);
+}

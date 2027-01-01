@@ -1,0 +1,280 @@
+// Two-panel stage: both SCVs weld a Battlecruiser on the same kind of spot, with no Starport anywhere.
+//   Left : the SCV simply finishes the site. The ship stays glued to the ground.
+//   Right: the site takes off first and becomes a real ship in the air. It flies, fires and casts.
+//   [L] Restart
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_PANEL = $L("Location 3");
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const KEY_L      = 0x4C;
+const SELECTED   = 0x6284E8;   // first unit player 1 has selected
+const ORE        = 0x57F0F0;
+const GAS        = 0x57F120;
+const DONE_COUNT = 0x584DE4;   // finished units per type and player
+const TECH_OK    = 0x58CE24;   // technology available / researched, 24 bytes per player
+const TECH_DONE  = 0x58CF44;
+const YAMATO     = 8;
+
+const UID_SCV      = 7;
+const UID_BC       = 12;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_STARPORT = 114;
+const UID_TURRET   = 124;
+
+const INVINCIBLE = 0x04000000;
+const ORD_YAMATO = 113;
+
+const CAM_X = 1048;
+const CAM_Y = 992;
+const PANEL_SHIFT = 320;       // left panel = right panel moved 10 tiles to the west
+
+// The turret stands just out of laser reach of the building spot, so a ship has to fly to fight.
+const SCV_X    = 1184;
+const SCV_Y    = 1000;
+const TURRET_X = 1344;
+const TURRET_Y = 864;
+const REST_X   = 1224;          // where the SCV waits after its work
+const REST_Y   = 1008;
+
+const SETUP_AT      = 6;       // the ships of the last run are gone by then
+const WELD_TIME     = 125;     // shortened so that the whole story fits into one clip
+
+const hud = StringBuffer(1024);
+
+var tick, sTick, runs, errors, camLeft, prevL;
+var scvL, scvR, shipL, shipR, turretR, turretL;
+var startL, startR, doneL, doneR, homeXL, homeYL, homeXR, homeYR, movedL, movedR;
+var restored, turretGone, turretHits, sawYamato, armed, ceased, pickedL, baseCount, flying, fullHealth;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function doneCount(uid) {
+    return dwread(DONE_COUNT + (uid * 12) * 4);
+}
+
+function setHostile(on) {
+    const cp = getcurpl();
+    setcurpl(P1);
+    if (on != 0) SetAllianceStatus(P2, Enemy);
+    else         SetAllianceStatus(P2, Ally);
+    setcurpl(cp);
+}
+
+function beginRun() {
+    T.closeForRemoval();
+    setloc(LOC_PANEL, 640, 640, 1472, 1152);
+    RemoveUnitAt(All, UID_BC, LOC_PANEL, P1);
+    RemoveUnitAt(All, UID_SCV, LOC_PANEL, P1);
+    RemoveUnitAt(All, UID_DEPOT, LOC_PANEL, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P2);
+    setHostile(0);
+    runs += 1;
+    sTick = 0; camLeft = 4;
+    shipL = 0; shipR = 0; startL = 0; startR = 0; doneL = 0; doneR = 0; movedL = 0; movedR = 0;
+    restored = 0; turretGone = 0; turretHits = 0; sawYamato = 0; armed = 0; ceased = 0; pickedL = 0; flying = 0; fullHealth = 0;
+    scvL = 0; scvR = 0; turretL = 0; turretR = 0;
+    dwwrite(ORE, 1000);
+    dwwrite(GAS, 1000);
+    aimCamera();
+}
+
+function setUpRun() {
+    T.openYard();
+    scvR    = spawnU(UID_SCV, P1, SCV_X, SCV_Y);
+    scvL    = spawnU(UID_SCV, P1, SCV_X - PANEL_SHIFT, SCV_Y);
+    turretR = spawnU(UID_TURRET, P2, TURRET_X, TURRET_Y);
+    turretL = spawnU(UID_TURRET, P2, TURRET_X - PANEL_SHIFT, TURRET_Y);
+    baseCount = doneCount(UID_BC);
+}
+
+function initStage() {
+    wwrite(T.BUILD_TIME + UID_BC * 2, WELD_TIME);
+    bwrite(TECH_OK + YAMATO, 1);
+    bwrite(TECH_DONE + YAMATO, 1);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);      // the enemy base never shoots back
+
+    for (var k = 0; k < 2; k++) {
+        var x = 880 + 320 * k;
+        boxLoc(LOC_WORK, x,  720, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 1120, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    // Hidden depots: supply for two ships, and one building per player.
+    for (var i = 0; i < 4; i++) {
+        var p = spawnU(UID_DEPOT, P1, 256 + 128 * i, 1600);
+        if (p != 0) dwwrite(p + 0xDC, dwread(p + 0xDC) | INVINCIBLE);
+    }
+    var q = spawnU(UID_DEPOT, P2, 1024, 1600);
+    if (q != 0) dwwrite(q + 0xDC, dwread(q + 0xDC) | INVINCIBLE);
+    beginRun();
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) beginRun();
+    prevL = l;
+}
+
+// A finished SCV steps aside, the same way on both sides.
+function stepAside(shift) {
+    setloc(LOC_PANEL, 1056 - shift, 800, 1376 - shift, 1056);
+    boxLoc(LOC_DST, REST_X - shift, REST_Y, 4);
+    Order(UID_SCV, P1, LOC_PANEL, Move, LOC_DST);
+}
+
+function gap(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+function watchShips() {
+    if (shipL == 0) {
+        shipL = T.siteOf(scvL);
+        if (shipL != 0) { T.addSite(shipL, 1); startL = sTick; }
+    }
+    if (shipR == 0) {
+        shipR = T.siteOf(scvR);
+        if (shipR != 0) { T.addSite(shipR, 0); startR = sTick; }
+    }
+    if (doneL == 0 && T.phaseOf(shipL) == T.PHASE_DONE) {
+        doneL  = sTick;
+        homeXL = wread(shipL + 0x28);
+        homeYL = wread(shipL + 0x2A);
+    }
+    if (doneR == 0 && T.phaseOf(shipR) == T.PHASE_DONE) {
+        doneR  = sTick;
+        homeXR = wread(shipR + 0x28);
+        homeYR = wread(shipR + 0x2A);
+        if (dwread(shipR + 0x08) >= dwread(T.MAX_HEALTH + UID_BC * 4)) fullHealth = 1;
+        wwrite(shipR + 0xA2, 200 * 256);             // energy for the Yamato shot
+    }
+    if (doneL != 0 && sTick == doneL + 3) stepAside(PANEL_SHIFT);
+    if (doneR != 0 && sTick == doneR + 3) stepAside(0);
+    if (restored == 0 && doneL != 0 && doneR != 0) {
+        T.closeYard();
+        restored = T.isRestored();
+    }
+    if (doneL != 0 && T.isAlive(shipL) != 0) {
+        var n = gap(wread(shipL + 0x28), homeXL) + gap(wread(shipL + 0x2A), homeYL);
+        if (n > movedL) movedL = n;
+    }
+    if (doneR != 0 && T.isAlive(shipR) != 0) {
+        var m = gap(wread(shipR + 0x28), homeXR) + gap(wread(shipR + 0x2A), homeYR);
+        if (m > movedR) movedR = m;
+        // Hostile only once the ship is under way. At birth the turret of the other panel is closer.
+        if (armed == 0 && movedR >= 60) {
+            armed = 1;
+            setHostile(1);
+        }
+        flying = (dwread(shipR + 0xDC) >> 2) & 1;
+        if (bread(shipR + 0x4D) == ORD_YAMATO) sawYamato = 1;
+        // The shot is on its way. The ship must not go on to the turret of the other panel.
+        if (sawYamato != 0 && ceased == 0 && bread(shipR + 0x4D) != ORD_YAMATO) {
+            ceased = 1;
+            setHostile(0);
+        }
+    }
+    pickedL = 0;
+    if (doneL != 0 && dwread(SELECTED) == shipL) pickedL = 1;
+    if (turretR != 0 && turretGone == 0 && T.isAlive(turretR) == 0) {
+        turretGone = sTick;
+    }
+    if (sawYamato == 0 && T.isAlive(turretR) != 0) turretHits = 200 - dwread(turretR + 0x08) / 256;
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick == SETUP_AT) setUpRun();
+    if (sTick > SETUP_AT + 1) watchShips();
+}
+
+function healthOf(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return dwread(u + 0x08) / 256;
+}
+
+function orderOf(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function welded(ship, done) {
+    if (done != 0) return 100;
+    if (T.isAlive(ship) == 0) return 0;
+    if (T.phaseOf(ship) != T.PHASE_WELD) return 100;
+    var left = wread(ship + 0xAC);
+    if (left > WELD_TIME) return 0;
+    return (WELD_TIME - left) * 100 / WELD_TIME;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                       200);
+    SetDeaths(P8, SetTo, runs,                       201);
+    SetDeaths(P8, SetTo, sTick,                      202);
+    SetDeaths(P8, SetTo, startL,                     203);
+    SetDeaths(P8, SetTo, startR,                     204);
+    SetDeaths(P8, SetTo, doneL,                      205);
+    SetDeaths(P8, SetTo, doneR,                      206);
+    SetDeaths(P8, SetTo, movedL,                     207);
+    SetDeaths(P8, SetTo, movedR,                     208);
+    SetDeaths(P8, SetTo, T.phaseOf(shipR),           209);
+    SetDeaths(P8, SetTo, flying,                     210);
+    SetDeaths(P8, SetTo, fullHealth,                 211);
+    SetDeaths(P8, SetTo, doneCount(UID_BC) - baseCount, 212);
+    SetDeaths(P8, SetTo, restored,                   213);
+    SetDeaths(P8, SetTo, turretGone,                 214);
+    SetDeaths(P8, SetTo, turretHits,                 215);
+    SetDeaths(P8, SetTo, sawYamato,                  216);
+    SetDeaths(P8, SetTo, T.skipped,                  217);
+    SetDeaths(P8, SetTo, doneCount(UID_STARPORT),    218);
+    SetDeaths(P8, SetTo, doneCount(UID_DEPOT),       219);
+    SetDeaths(P8, SetTo, errors,                     220);
+    SetDeaths(P8, SetTo, dwread(ORE),                221);
+    SetDeaths(P8, SetTo, pickedL,                    222);
+    SetDeaths(P8, SetTo, orderOf(shipR),             223);
+    SetDeaths(P8, SetTo, orderOf(shipL),              224);
+    SetDeaths(P8, SetTo, healthOf(turretL),          225);
+    SetDeaths(P8, SetTo, T.isAlive(shipL),           226);
+    SetDeaths(P8, SetTo, T.isAlive(shipR),           227);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03Welded, never lifted                                                              \x03Lifted, then finished        \x04[L] Restart");
+    if (doneR == 0) {
+        hud.printfAt(10, "\x04Battlecruiser: {}%                                                                \x07Battlecruiser: {}%", welded(shipL, doneL), welded(shipR, doneR));
+    } else {
+        hud.printfAt(10, "\x04Finished, moved {} px                                                             \x07Finished, moved {} px", movedL, movedR);
+    }
+    setcurpl(cp);
+}

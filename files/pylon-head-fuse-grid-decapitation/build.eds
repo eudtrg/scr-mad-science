@@ -1,0 +1,8 @@
+[main]
+input: pylon-head-fuse-grid-decapitation-base.scx
+output: pylon-head-fuse-grid-decapitation.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

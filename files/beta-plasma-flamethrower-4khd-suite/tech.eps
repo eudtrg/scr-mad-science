@@ -1,0 +1,83 @@
+// 1997 Beta 4K HD Plasma Flamethrower Suite (8-byte one-time DAT unlock, zero per-frame patching):
+//   1. sprites.dat[0][378] (2B) = 419 (thingy\plasma.grp,   256x256 16-dir neon green remapped plasma flame)
+//   2. sprites.dat[0][377] (2B) = 420 (thingy\PlasDrip.grp, 60x60 directional liquid plasma drip)
+//   3. weapons.dat[1][1]   (4B) = 164 (unused stock flingy 164 -> sprite 354 -> image 505 bullet\PDripHit.grp)
+//
+//   When Firebats fire inside a Bunker, the engine spawns sprite 378 rotated across 16 directions;
+//   when Marines fire inside a Bunker, it spawns sprite 377 rotated across 8 directions, while
+//   weapon 1 spawns flingy 164 (PDripHit) directly on impact with full native missile damage.
+//   Outdoor Firebats hardcode image 421 in their own iscript, so unloading a Bunker immediately
+//   reverts the exact same Firebats back to stock orange flames with zero per-frame triggers.
+
+const SPRITE_IMAGE_TBL  = 0x666160;  // sprites.dat - Image File (2B x 517, valid range < 999)
+const WEAPON_FLINGY_TBL = 0x656CA8;  // weapons.dat - Graphics Flingy ID (4B x 130)
+
+const SPR_BUNKER_MARINE  = 377;      // stock image 306 (PillBoxT.grp)
+const SPR_BUNKER_FIREBAT = 378;      // stock image 421 (flamer.grp)
+const WPN_PLASMA_MARINE  = 1;        // hero Gauss Rifle slot (stock flingy 142 -> unused 164)
+
+const IMG_PLASMA_FLAME   = 419;      // thingy\plasma.grp   (4K HD, 17 dirs x 8, remapping=2)
+const IMG_PLASMA_DRIP    = 420;      // thingy\PlasDrip.grp (4K HD, 17 dirs x 4)
+const FLINGY_PLASMA_HIT  = 164;      // stock flingy 164 -> sprite 354 -> image 505 (PDripHit.grp)
+
+var saved          = 0;
+var origSpr377Img  = 306;
+var origSpr378Img  = 421;
+var origWpn1Flingy = 142;
+
+function init() {
+    if (saved) return;
+    origSpr377Img  = wread(SPRITE_IMAGE_TBL  + SPR_BUNKER_MARINE  * 2);
+    origSpr378Img  = wread(SPRITE_IMAGE_TBL  + SPR_BUNKER_FIREBAT * 2);
+    origWpn1Flingy = dwread(WEAPON_FLINGY_TBL + WPN_PLASMA_MARINE * 4);
+    saved = 1;
+}
+
+function applyPlasmaSuite() {
+    if (!saved) init();
+    if (IMG_PLASMA_DRIP < 999) {
+        wwrite(SPRITE_IMAGE_TBL + SPR_BUNKER_MARINE * 2, IMG_PLASMA_DRIP);
+    }
+    if (IMG_PLASMA_FLAME < 999) {
+        wwrite(SPRITE_IMAGE_TBL + SPR_BUNKER_FIREBAT * 2, IMG_PLASMA_FLAME);
+    }
+    dwwrite(WEAPON_FLINGY_TBL + WPN_PLASMA_MARINE * 4, FLINGY_PLASMA_HIT);
+}
+
+function restoreStock() {
+    if (!saved) init();
+    if (origSpr377Img < 999) {
+        wwrite(SPRITE_IMAGE_TBL + SPR_BUNKER_MARINE * 2, origSpr377Img);
+    }
+    if (origSpr378Img < 999) {
+        wwrite(SPRITE_IMAGE_TBL + SPR_BUNKER_FIREBAT * 2, origSpr378Img);
+    }
+    dwwrite(WEAPON_FLINGY_TBL + WPN_PLASMA_MARINE * 4, origWpn1Flingy);
+}
+
+function getSpr378Img() {
+    return wread(SPRITE_IMAGE_TBL + SPR_BUNKER_FIREBAT * 2);
+}
+
+function getSpr377Img() {
+    return wread(SPRITE_IMAGE_TBL + SPR_BUNKER_MARINE * 2);
+}
+
+function getWpn1Flingy() {
+    return dwread(WEAPON_FLINGY_TBL + WPN_PLASMA_MARINE * 4);
+}
+
+function isPlasmaSuiteActive() {
+    if (getSpr378Img() != IMG_PLASMA_FLAME) return 0;
+    if (getSpr377Img() != IMG_PLASMA_DRIP)  return 0;
+    if (getWpn1Flingy() != FLINGY_PLASMA_HIT) return 0;
+    return 1;
+}
+
+function isStockRestored() {
+    if (!saved) return 0;
+    if (getSpr378Img() != origSpr378Img) return 0;
+    if (getSpr377Img() != origSpr377Img) return 0;
+    if (getWpn1Flingy() != origWpn1Flingy) return 0;
+    return 1;
+}

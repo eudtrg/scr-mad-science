@@ -1,0 +1,8 @@
+[main]
+input: fallen-worker-loot-economy-base.scx
+output: fallen-worker-loot-economy.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

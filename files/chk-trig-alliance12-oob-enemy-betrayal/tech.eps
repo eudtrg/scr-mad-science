@@ -1,0 +1,156 @@
+// Pure observation and reset helper for Stock CHK TRIG Action 57 OOB (target=12).
+//
+// IMPORTANT:
+//   This module NEVER performs the alliance betrayal write!
+//   The actual alliance mutation is executed exclusively by the raw CHK TRIG
+//   Action 57 triggers embedded in map/base.scx:
+//     - Trigger #0 (P1 [CP=0]): SetAllianceStatus(target=12 [0x0C OOB], Ally)
+//                               -> writes alliance[0][12] == alliance[1][0] (P2 -> P1)!
+//     - Trigger #1 (P3 [CP=2]): SetAllianceStatus(target=3  [P4 Normal], Ally)
+//                               -> writes alliance[2][3] (P3 -> P4).
+//     - P2 and P4 own ZERO triggers.
+
+const UID_DRAGOON       = 66;
+const UID_REVEALER      = 101;
+const UID_PYLON         = 156;
+
+const FIRST_UNIT        = 0x628430;
+const ALLIANCE_TABLE    = 0x58D634;   // 12x12 byte matrix: alliance[cp][target]
+
+function getEudPatchBytes() {
+    return 0;
+}
+
+// Read live alliance byte: 0 = Enemy, 1 = Ally, 2 = AlliedVictory
+function getAlliance(cp, target) {
+    return bread(ALLIANCE_TABLE + cp * 12 + target);
+}
+
+// Explicitly read the OOB slot that P1 Action 57 target=12 addresses:
+// ALLIANCE_TABLE + 0*12 + 12 == ALLIANCE_TABLE + 1*12 + 0 == alliance[1][0] (P2 -> P1).
+function getP1OobSlot12() {
+    return bread(ALLIANCE_TABLE + 12);
+}
+
+// Restore clean initial battle alliances on stage init / [L] reset only:
+//   - Left  lane: P3 <-> P4 Enemy
+//   - Right lane: P1 <-> P2 Enemy
+//   - Cross-lane (P1/P2 <-> P3/P4): Ally so Left and Right arenas never shoot across the divider.
+function resetBattleAlliances() {
+    const cp = getcurpl();
+
+    // First set cross-lane Ally (normalizes any 2 -> 1 self/ally entries cleanly)
+    setcurpl(P1); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(P2); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally);
+    setcurpl(P4); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally);
+
+    // Then set intra-lane mutual Enemy
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(P3); SetAllianceStatus(P4, Enemy);
+    setcurpl(P4); SetAllianceStatus(P3, Enemy);
+
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAliveOfType(u, uid) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function getHpWhole(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function getShieldFloor(u) {
+    if (!isAlive(u)) return 0;
+    return dwread(u + 0x60) / 256;
+}
+
+function getGroundCooldown(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x55);
+}
+
+// Count live units of (owner, uid) inside world rect [xMin..xMax, yMin..yMax].
+function countAliveInRect(owner, uid, xMin, xMax, yMin, yMax) {
+    var cnt = 0;
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == uid
+            && bread(u + 0x4C) == owner
+            && bread(u + 0x4D) != 0
+            && dwread(u + 0x08) != 0
+            && dwread(u + 0x0C) != 0) {
+            var ux = wread(u + 0x28);
+            var uy = wread(u + 0x2A);
+            if (ux >= xMin && ux <= xMax && uy >= yMin && uy <= yMax) {
+                cnt += 1;
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}
+
+// Sum (HP + Shield) across live units of (owner, uid) inside world rect.
+function sumHpShieldInRect(owner, uid, xMin, xMax, yMin, yMax) {
+    var total = 0;
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == uid
+            && bread(u + 0x4C) == owner
+            && bread(u + 0x4D) != 0
+            && dwread(u + 0x08) != 0
+            && dwread(u + 0x0C) != 0) {
+            var ux = wread(u + 0x28);
+            var uy = wread(u + 0x2A);
+            if (ux >= xMin && ux <= xMax && uy >= yMin && uy <= yMax) {
+                total += ((dwread(u + 0x08) + 255) / 256) + (dwread(u + 0x60) / 256);
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return total;
+}
+
+// Count how many live units of (owner, uid) inside rect just initiated a fresh shot
+// (ground weapon cooldown >= 28; Dragoon stock cooldown is 30).
+function countFreshShotsInRect(owner, uid, xMin, xMax, yMin, yMax) {
+    var shots = 0;
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == uid
+            && bread(u + 0x4C) == owner
+            && bread(u + 0x4D) != 0
+            && dwread(u + 0x08) != 0
+            && dwread(u + 0x0C) != 0) {
+            var ux = wread(u + 0x28);
+            var uy = wread(u + 0x2A);
+            if (ux >= xMin && ux <= xMax && uy >= yMin && uy <= yMax) {
+                if (bread(u + 0x55) >= 28) {
+                    shots += 1;
+                }
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return shots;
+}

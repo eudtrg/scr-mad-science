@@ -1,0 +1,94 @@
+// Closed-loop outbreak: four table cells written once, no running triggers.
+//
+// The loop closes on itself:
+//   1) A weapon with the Spawn Broodlings effect kills its victim and puts two Broodlings on the spot.
+//   2) That effect goes on the Broodling's own weapon, so what is born can do the same again.
+//   3) The stock Broodling bites without a projectile, and a bite never looks at the weapon effect.
+//      With the Hydralisk body the attack makes a real projectile, so the effect is used.
+//   4) The Broodling weapon has no projectile picture. It gets the needle spine, set to appear on the target.
+//   5) Newborns carry the usual Broodling life timer (1800 frames), so an outbreak without victims dies out.
+//
+// Health does not matter: anything the weapon can target dies in one hit. Keep bosses invincible.
+// The body cell is read when a unit is created. A Broodling created before the change keeps the stock body.
+
+const BODY         = 0x664520;   // graphics of the Broodling              (1 byte, its 4-byte group must stay below 209)
+const SHOT_PICTURE = 0x656D50;   // graphics of the Broodling weapon       (4 bytes)
+const SHOT_MOVE    = 0x65669A;   // projectile behavior of that weapon     (1 byte)
+const SHOT_EFFECT  = 0x656722;   // effect of that weapon                  (1 byte)
+const SHOT_RANGE   = 0x657518;   // maximum range of that weapon, tuning   (4 bytes)
+const SHOT_WAIT    = 0x656FE2;   // cooldown of that weapon, tuning        (1 byte)
+
+const BODY_HYDRALISK     = 8;
+const PICTURE_SPINE      = 171;
+const MOVE_ON_TARGET     = 2;
+const EFFECT_BROODLINGS  = 7;
+
+var saved = 0;
+var savedBody, savedPicture, savedMove, savedEffect, savedRange, savedWait;
+
+function backupOriginals() {
+    if (saved != 0) return;
+    savedBody    = bread(BODY);
+    savedPicture = dwread(SHOT_PICTURE);
+    savedMove    = bread(SHOT_MOVE);
+    savedEffect  = bread(SHOT_EFFECT);
+    savedRange   = dwread(SHOT_RANGE);
+    savedWait    = bread(SHOT_WAIT);
+    saved = 1;
+}
+
+function enableOutbreak(range, wait) {
+    backupOriginals();
+    bwrite(BODY, BODY_HYDRALISK);
+    dwwrite(SHOT_PICTURE, PICTURE_SPINE);
+    bwrite(SHOT_MOVE, MOVE_ON_TARGET);
+    bwrite(SHOT_EFFECT, EFFECT_BROODLINGS);
+    dwwrite(SHOT_RANGE, range);
+    bwrite(SHOT_WAIT, wait);
+}
+
+// Takes one link out for the next unit created: stock body, every other cell stays.
+function useStockBody() {
+    bwrite(BODY, savedBody);
+}
+
+function useOutbreakBody() {
+    bwrite(BODY, BODY_HYDRALISK);
+}
+
+function restoreAll() {
+    if (saved == 0) return;
+    bwrite(BODY, savedBody);
+    dwwrite(SHOT_PICTURE, savedPicture);
+    bwrite(SHOT_MOVE, savedMove);
+    bwrite(SHOT_EFFECT, savedEffect);
+    dwwrite(SHOT_RANGE, savedRange);
+    bwrite(SHOT_WAIT, savedWait);
+}
+
+function isLoopClosed() {
+    if (bread(BODY) != BODY_HYDRALISK) return 0;
+    if (dwread(SHOT_PICTURE) != PICTURE_SPINE) return 0;
+    if (bread(SHOT_MOVE) != MOVE_ON_TARGET) return 0;
+    if (bread(SHOT_EFFECT) != EFFECT_BROODLINGS) return 0;
+    return 1;
+}
+
+function isRestored() {
+    if (saved == 0) return 0;
+    if (bread(BODY) != savedBody) return 0;
+    if (dwread(SHOT_PICTURE) != savedPicture) return 0;
+    if (bread(SHOT_MOVE) != savedMove) return 0;
+    if (bread(SHOT_EFFECT) != savedEffect) return 0;
+    if (dwread(SHOT_RANGE) != savedRange) return 0;
+    if (bread(SHOT_WAIT) != savedWait) return 0;
+    return 1;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}

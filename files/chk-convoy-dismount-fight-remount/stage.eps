@@ -1,0 +1,258 @@
+// Stage for the convoy. RIGHT is the real thing: Player 2's Dropship and Marines are placed in the map and
+// only the map's own triggers move them. LEFT is the same ship with the same riders in an empty slot
+// (Player 3, no computer AI). This file boards it and sends it off together with the right one.
+// The rest is the camera, two HUD lines and counting.
+import tech as T;
+
+const LOC_CAMERA = $L("Camera");
+const LOC_ROAD   = $L("Left Road");
+const LOC_GOAL_L = $L("Left Destination");
+const LOC_SHIP_L = $L("Left Ship Start");
+const LOC_MEN_L  = $L("Left Marine 1");
+
+const NEXT_UNIT = 0x628438;
+const DIVIDER_X = 720 + 320;
+const MEN = 6;
+const FOES = 4;
+const UID_MARINE = 0;
+const UID_DROPSHIP = 11;
+const UID_HYDRALISK = 38;
+
+const ORDER_MOVE   = 6;
+const ORDER_UNLOAD = 111;
+const ORDER_PATROL = 152;
+
+const BOARD_TICK = 24;   // the right side boards when its clock reaches 24
+const RAID_DELAY = 20;   // frames after departure
+const END_HOLD   = 20;
+const SHIP_HP    = 600;
+
+const hud = StringBuffer(1024);
+
+var tick = 0;
+var phase = 0;   // 1 boarding, 2 flying, 3 hit, 4 riders fight, 5 enemies gone, 6 riders back in, 7 arrived, 8 all out
+var errors = 0;
+var done = 0;
+
+var shipL = 0;
+var shipR = 0;
+const menL = EUDArray(6);
+const menR = EUDArray(6);
+const foeL = EUDArray(4);
+const foeR = EUDArray(4);
+var nR = 0;
+var nFoeL = 0;
+var nFoeR = 0;
+
+var rideL = 0;
+var rideR = 0;
+var footL = 0;
+var footR = 0;
+var foesL = 0;
+var foesR = 0;
+var hpL = 0;
+var hpR = 0;
+var orderR = 0;
+
+var patrolBoard = 0;   // riders that were inside while the ship was still on patrol
+var departR = 0;
+var departL = 0;
+var raidTick = 0;
+var hitX = 0;
+var hitY = 0;
+var drift = 0;         // farthest the ship got from the spot of the first hit while its riders were out
+var nowOff = 0;
+var departRideL = 0;
+var hitR = 0;
+var hitL = 0;
+var unloadR = 0;       // first frame with the unload order
+var footTick = 0;
+var leftDead = 0;
+var leftFootAfter = 0; // most left riders seen on foot after departure
+var clearTick = 0;
+var reboardTick = 0;
+var reboardRide = 0;
+var departAgain = 0;
+var arriveTick = 0;
+var outTick = 0;
+var maxFoot = 0;
+
+function aimCamera() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAMERA);
+    setcurpl(cp);
+}
+
+function enter(uid, loc) {
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, P3);
+    if (u == 0 || dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function initStage() {
+    var u = dwread(T.FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 200) {
+        var t = wread(u + T.U_TYPE);
+        if (t == UID_DROPSHIP) shipR = u;
+        else if (t == UID_MARINE) {
+            if (nR < MEN) menR[nR] = u;
+            nR += 1;
+        } else if (t == UID_HYDRALISK) {
+            if (wread(u + T.U_X) < DIVIDER_X) {
+                if (nFoeL < FOES) foeL[nFoeL] = u;
+                nFoeL += 1;
+            } else {
+                if (nFoeR < FOES) foeR[nFoeR] = u;
+                nFoeR += 1;
+            }
+        }
+        u = dwread(u + T.U_NEXT);
+        guard += 1;
+    }
+    if (shipR == 0 || nR != MEN || nFoeL != FOES || nFoeR != FOES) errors += 100;
+
+    const cp = getcurpl();
+    setcurpl(P2);
+    SetAllianceStatus(P3, Ally);
+    setcurpl(P3);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(cp);
+
+    shipL = enter(UID_DROPSHIP, LOC_SHIP_L);
+    for (var i = 0; i < MEN; i++) menL[i] = enter(UID_MARINE, LOC_MEN_L + i);
+    aimCamera();
+}
+
+// The left ship gets the same boarding and the same move order, only without a computer behind it.
+function stepLeft() {
+    if (departL != 0) return;
+    if (tick >= BOARD_TICK && tick % 24 == 0 && footL != 0) {
+        const cp = getcurpl();
+        setcurpl(P3);
+        RunAIScriptAt("Enter Transport", LOC_ROAD);
+        setcurpl(cp);
+    }
+    if (departR != 0 && footL == 0) {
+        departL = tick;
+        departRideL = rideL;
+        Order("Terran Dropship", P3, LOC_ROAD, Move, LOC_GOAL_L);
+    }
+}
+
+// Both groups of raiders walk in on the same frame.
+function sendRaiders() {
+    raidTick = tick;
+    Order("Zerg Hydralisk", P1, $L("Left Raiders"), Attack, $L("Left Raid"));
+    Order("Zerg Hydralisk", P1, $L("Right Raiders"), Attack, $L("Right Raid"));
+}
+
+function stepStage() {
+    tick += 1;
+    if (tick <= 4) aimCamera();
+    stepLeft();
+    if (raidTick == 0 && departR != 0 && tick >= departR + RAID_DELAY) sendRaiders();
+    if (outTick != 0 && done == 0 && tick >= outTick + END_HOLD) done = 1;
+}
+
+function countAll() {
+    rideL = 0; rideR = 0; footL = 0; footR = 0; foesL = 0; foesR = 0;
+    for (var i = 0; i < MEN; i++) {
+        if (T.isAlive(menL[i]) == 1) {
+            if (T.isRiding(menL[i]) == 1) rideL += 1;
+            else footL += 1;
+        }
+        if (T.isAlive(menR[i]) == 1) {
+            if (T.isRiding(menR[i]) == 1) rideR += 1;
+            else footR += 1;
+        }
+    }
+    for (var i = 0; i < FOES; i++) {
+        if (T.isAlive(foeL[i]) == 1) foesL += 1;
+        if (T.isAlive(foeR[i]) == 1) foesR += 1;
+    }
+    hpL = T.hpOf(shipL);
+    hpR = T.hpOf(shipR);
+    orderR = 0;
+    if (hpR != 0) orderR = bread(shipR + T.U_ORDER);
+}
+
+function observeStage() {
+    countAll();
+    if (phase == 0 && orderR == ORDER_PATROL) phase = 1;
+    if (phase == 1 && orderR == ORDER_PATROL && rideR > patrolBoard) patrolBoard = rideR;
+    if (phase == 1 && orderR == ORDER_MOVE) { phase = 2; departR = tick; }
+    if (hitL == 0 && hpL < SHIP_HP) hitL = tick;
+    if (leftDead == 0 && hpL == 0) leftDead = tick;
+    if (departL != 0 && footL > leftFootAfter) leftFootAfter = footL;
+    if (hitR == 0 && hpR < SHIP_HP) { hitR = tick; phase = 3; hitX = wread(shipR + T.U_X); hitY = wread(shipR + T.U_Y); }
+    if (hitR != 0 && unloadR == 0 && orderR == ORDER_UNLOAD) unloadR = tick;
+    if (phase == 3 && footR != 0) { phase = 4; footTick = tick; }
+    if (phase == 4) {
+        if (footR > maxFoot) maxFoot = footR;
+        if (foesR == 0) { phase = 5; clearTick = tick; }
+    }
+    if (phase == 5) {
+        if (footR > maxFoot) maxFoot = footR;
+        if (footR == 0 && rideR != 0) { phase = 6; reboardTick = tick; reboardRide = rideR; }
+    }
+    if (phase >= 3 && phase <= 5) {
+        nowOff = T.distTo(shipR, hitX, hitY);
+        if (nowOff > drift) drift = nowOff;
+    }
+    if (phase == 6) {
+        if (departAgain == 0 && orderR == ORDER_MOVE) departAgain = tick;
+        if (footR != 0) { phase = 7; arriveTick = tick; }
+    }
+    if (phase == 7 && rideR == 0) { phase = 8; outTick = tick; }
+
+    SetDeaths(P8, SetTo, tick,          200);
+    SetDeaths(P8, SetTo, phase,         201);
+    SetDeaths(P8, SetTo, patrolBoard,   202);
+    SetDeaths(P8, SetTo, departR,       203);
+    SetDeaths(P8, SetTo, departL,       204);
+    SetDeaths(P8, SetTo, departRideL,   205);
+    SetDeaths(P8, SetTo, hitR,          206);
+    SetDeaths(P8, SetTo, unloadR,       207);
+    SetDeaths(P8, SetTo, footTick,      208);
+    SetDeaths(P8, SetTo, hitL,          209);
+    SetDeaths(P8, SetTo, leftDead,      210);
+    SetDeaths(P8, SetTo, leftFootAfter, 211);
+    SetDeaths(P8, SetTo, rideL + footL, 212);
+    SetDeaths(P8, SetTo, maxFoot,       213);
+    SetDeaths(P8, SetTo, clearTick,     214);
+    SetDeaths(P8, SetTo, reboardTick,   215);
+    SetDeaths(P8, SetTo, reboardRide,   216);
+    SetDeaths(P8, SetTo, departAgain,   217);
+    SetDeaths(P8, SetTo, arriveTick,    218);
+    SetDeaths(P8, SetTo, outTick,       219);
+    SetDeaths(P8, SetTo, hpR,           220);
+    SetDeaths(P8, SetTo, hpL,           221);
+    SetDeaths(P8, SetTo, rideR,         222);
+    SetDeaths(P8, SetTo, footR,         223);
+    SetDeaths(P8, SetTo, foesR,         224);
+    SetDeaths(P8, SetTo, foesL,         225);
+    SetDeaths(P8, SetTo, done,          226);
+    SetDeaths(P8, SetTo, errors,        227);
+    SetDeaths(P8, SetTo, orderR,        199);
+    SetDeaths(P8, SetTo, wread(shipR + T.U_X) - 720, 198);
+    SetDeaths(P8, SetTo, wread(shipR + T.U_Y) - 616, 197);
+    SetDeaths(P8, SetTo, footL,         196);
+    SetDeaths(P8, SetTo, raidTick,      195);
+    SetDeaths(P8, SetTo, drift,         194);
+    SetDeaths(P8, SetTo, nowOff,        193);
+}
+
+function drawHud() {
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03LEFT: \x04no computer AI   \x03RIGHT: \x07computer convoy, map triggers only");
+    hud.printfAt(10, "\x03LEFT: \x04HP {}, riders {}   \x03RIGHT: \x07HP {}, riders {}, on foot {}", hpL, rideL, hpR, rideR, footR);
+    setcurpl(cp);
+}

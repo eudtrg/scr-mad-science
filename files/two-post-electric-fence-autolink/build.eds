@@ -1,0 +1,8 @@
+[main]
+input: two-post-electric-fence-autolink-base.scx
+output: two-post-electric-fence-autolink.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

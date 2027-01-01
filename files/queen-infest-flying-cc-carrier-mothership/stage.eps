@@ -1,0 +1,499 @@
+// Space Platform 2-island canyon stage for Multi-Class Airborne CC Infestation (v2).
+// Switch morph target with hotkeys and infest the same burning airborne Command Center:
+//   [H] Protoss Carrier     (uid=72): 8 golden Interceptors launch across the Space Canyon
+//   [J] Protoss Dark Archon (uid=63): Purple Mind Control hijacks enemy Battlecruiser
+//   [K] Protoss Arbiter     (uid=71): Blue Recall vortex warps allied Tank+Zealot army across canyon
+//   [L] Stock Infest        (uid=130): Restored vanilla baseline (Infested Command Center)
+import tech as T;
+
+const WORK      = $L("Location 1");
+const LOC_ARENA = $L("Location 2");
+
+// Camera centered at (1024, 980):
+//   screen_x = world_x - 704  (640x480)
+//   screen_y = world_y - 788  (640x480; safe stage video_y 42..380 => world_y 816..1041)
+const CAM_X = 1024;
+const CAM_Y = 980;
+
+// Modes
+const MODE_CARRIER     = 1; // [H] uid=72
+const MODE_DARK_ARCHON = 2; // [J] uid=63
+const MODE_ARBITER     = 3; // [K] uid=71
+const MODE_STOCK       = 4; // [L] uid=130
+
+// Logical addresses
+const NEXT_UNIT  = 0x628438;
+const LOCAL_SEL0 = 0x6284B8;
+const ALLIES     = 0x58D634;
+const KEYS       = 0x596A18;
+
+const KEY_H = 0x48;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// Left Island: Queen right beside burning airborne CC for snappy ~0.7s mid-air infestation!
+//   CC (4x3, tx 26..29, ty 28..30): spawns at (896, 944), lifts -42px to (896, 902) = screen (192, 114).
+const QUEEN_X    = 832;  // screen (128, 114)
+const QUEEN_Y    = 902;
+const CC_X       = 896;  // screen (192, 156) -> lifts to (896, 902) = screen (192, 114)
+const CC_Y       = 944;
+
+// Burning Terran CC HP: 430 / 1500 (28.7% -> heavy red flames + < 50% infest threshold)
+const CC_BURN_HP = 430 * 256;
+
+// Mode 1 [H] Carrier: Right Island Terran outpost (7 targets, ALL within 245px < 256px Carrier range!)
+//   Bunker (3x2, tx 34..36, ty 28..29): x=[1088..1184], y=[896..960], center (1136, 928) -> screen (432, 140), dist=241px!
+//   All 6 Marines sit cleanly outside Bunker footprint (x=1072 or y=872/976).
+const M1_ENEMY_CNT = 7;
+const M1_UID = [0,    0,    0,    0,    0,    0,    125];
+const M1_X   = [1072, 1072, 1072, 1072, 1112, 1112, 1136];
+const M1_Y   = [872,  904,  936,  968,  872,  976,  928];
+const M1_HP  = [16,   16,   16,   16,   16,   16,   125];
+
+// Mode 2 [J] Dark Archon: Giant Red Enemy Battlecruiser hovering over canyon east rim (208px < 288px MC range)
+//   plus 4 Red Marines (x=1140..1168) + 1 Bunker (tx 37..39, ty 28..29: x=[1184..1280], center 1232,928).
+const M2_BC_X = 1104; // screen (400, 114)
+const M2_BC_Y = 902;
+const M2_ENEMY_CNT = 5;
+const M2_UID = [0,    0,    0,    0,    125];
+const M2_X   = [1140, 1140, 1168, 1168, 1232];
+const M2_Y   = [884,  948,  884,  948,  928];
+const M2_HP  = [22,   22,   22,   22,   80];
+
+// Mode 3 [K] Arbiter: Allied 6-unit strike force stranded across the Space Canyon on Right Island
+//   Clustered tightly around (1136, 928) = screen (432, 140), all inside Recall's 64px radius!
+const M3_ALLY_CNT = 6;
+const M3_UID = [5,    5,    65,   65,   65,   65];
+const M3_X   = [1116, 1156, 1108, 1126, 1146, 1164];
+const M3_Y   = [912,  912,  948,  948,  948,  948];
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(4); // 0:[H], 1:[J], 2:[K], 3:[L]
+const hud     = StringBuffer(1024);
+
+var queenPtr  = 0;
+var ccPtr     = 0;
+var bcPtr     = 0;
+const enemies = EUDArray(8);
+const allies  = EUDArray(6);
+
+// Stage state & P8 Deaths telemetry (200..227)
+var tick, mode, ready, roundNum, request, pendingSetup;
+var ccAlive, ccUid, ccOwner, ccAirborne, ccGrounded, ccOrder;
+var ccHp, ccShields, ccEnergy, inHangar, outHangar, interceptorsAlive, peakOutHangar;
+var bcOwner, bcHijacked, recalledCount, enemyAlive, enemyKills;
+var infestDatVal, constructDatVal, ccSelected, errors;
+var ccInfestedAge, postInfestDone, enemyTotal;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Synchronized 4-key bridge ([H]=1, [J]=2, [K]=3, [L]=4) via unused P7/P8/P9 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7 && p != 8) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    if ((n & 1) != 0) links |= (1 << 12);
+    if ((n & 2) != 0) links |= (1 << 14);
+    if ((n & 4) != 0) links |= (1 << 16);
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function pollKey(slot, vk, cmd) {
+    if (bread(KEYS + vk) != 0) {
+        if (!keyDown[slot]) sendRequest(cmd);
+        keyDown[slot] = 1;
+    } else {
+        keyDown[slot] = 0;
+    }
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        pollKey(0, KEY_H, MODE_CARRIER);
+        pollKey(1, KEY_J, MODE_DARK_ARCHON);
+        pollKey(2, KEY_K, MODE_ARBITER);
+        pollKey(3, KEY_L, MODE_STOCK);
+    }
+    var n = (bread(ALLIES + 6) & 1)
+          + ((bread(ALLIES + 7) & 1) * 2)
+          + ((bread(ALLIES + 8) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        bwrite(ALLIES + 8, 0);
+        request = n;
+    }
+}
+
+function targetUidForMode(m) {
+    if (m == MODE_CARRIER)     return T.UID_CARRIER;
+    if (m == MODE_DARK_ARCHON) return T.UID_DARK_ARCHON;
+    if (m == MODE_ARBITER)     return T.UID_ARBITER;
+    return T.UID_INFESTED_CC;
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 640, 736, 1440, 1120);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    queenPtr = 0;
+    ccPtr    = 0;
+    bcPtr    = 0;
+    for (var i = 0; i < 8; i++) enemies[i] = 0;
+    for (var j = 0; j < 6; j++) allies[j]  = 0;
+}
+
+function resetMetrics() {
+    ready             = 0;
+    ccAlive           = 0;
+    ccUid             = 0;
+    ccOwner           = 255;
+    ccAirborne        = 0;
+    ccGrounded        = 0;
+    ccOrder           = 0;
+    ccHp              = 0;
+    ccShields         = 0;
+    ccEnergy          = 0;
+    inHangar          = 0;
+    outHangar         = 0;
+    interceptorsAlive = 0;
+    peakOutHangar     = 0;
+    bcOwner           = 255;
+    bcHijacked        = 0;
+    recalledCount     = 0;
+    enemyAlive        = 0;
+    enemyKills        = 0;
+    ccSelected        = 0;
+    ccInfestedAge     = 0;
+    postInfestDone    = 0;
+    enemyTotal        = 0;
+}
+
+function beginRound(nextMode) {
+    mode = nextMode;
+    roundNum += 1;
+    clearArena();
+    resetMetrics();
+    var targetUid = targetUidForMode(mode);
+    T.setInfestMorph(targetUid);
+    SetResources(P1, SetTo, 500, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+    pendingSetup = 2;
+    aimCamera();
+}
+
+function finishSetup() {
+    // 1) Common Left Island actors: P1 Zerg Queen + burning P2 Terran CC (lifts off immediately!)
+    queenPtr = spawnChecked(T.UID_QUEEN, P1, QUEEN_X, QUEEN_Y);
+    ccPtr    = spawnChecked(T.UID_CC,    P2, CC_X,    CC_Y);
+    if (ccPtr != 0) {
+        dwwrite(ccPtr + 0x08, CC_BURN_HP);
+        bwrite(ccPtr + 0x4E, 0);
+        bwrite(ccPtr + 0x4D, T.ORD_LIFTOFF);
+    }
+
+    // 2) Mode-specific Right Island cast across the Space Canyon
+    if (mode == MODE_CARRIER || mode == MODE_STOCK) {
+        enemyTotal = M1_ENEMY_CNT;
+        for (var i = 0; i < M1_ENEMY_CNT; i++) {
+            var e = spawnChecked(M1_UID[i], P2, M1_X[i], M1_Y[i]);
+            enemies[i] = e;
+            if (e != 0 && M1_HP[i] != 0) dwwrite(e + 0x08, M1_HP[i] * 256);
+        }
+    } else if (mode == MODE_DARK_ARCHON) {
+        // Giant Red Enemy Battlecruiser hovering over the canyon east rim (Hold Position so it waits cleanly)
+        bcPtr = spawnChecked(T.UID_BC, P2, M2_BC_X, M2_BC_Y);
+        if (bcPtr != 0) {
+            bwrite(bcPtr + 0x4E, 0);
+            bwrite(bcPtr + 0x4D, T.ORD_HOLD);
+        }
+        enemyTotal = M2_ENEMY_CNT;
+        for (var i = 0; i < M2_ENEMY_CNT; i++) {
+            var e = spawnChecked(M2_UID[i], P2, M2_X[i], M2_Y[i]);
+            enemies[i] = e;
+            if (e != 0 && M2_HP[i] != 0) dwwrite(e + 0x08, M2_HP[i] * 256);
+        }
+    } else if (mode == MODE_ARBITER) {
+        // Allied 6-unit Tank + Zealot army stranded across the Space Canyon awaiting Recall warp!
+        enemyTotal = 0;
+        for (var j = 0; j < M3_ALLY_CNT; j++) {
+            var a = spawnChecked(M3_UID[j], P1, M3_X[j], M3_Y[j]);
+            allies[j] = a;
+            if (a != 0) {
+                bwrite(a + 0x4E, 0);
+                bwrite(a + 0x4D, T.ORD_HOLD);
+            }
+        }
+    }
+
+    aimCamera();
+}
+
+function refreshMetrics() {
+    var targetUid   = targetUidForMode(mode);
+    infestDatVal    = T.currentInfestResult();
+    constructDatVal = T.currentConstructGfx(targetUid);
+
+    if (T.isAlive(ccPtr)) {
+        ccAlive    = 1;
+        ccUid      = T.getUnitId(ccPtr);
+        ccOwner    = T.getOwner(ccPtr);
+        ccAirborne = T.isAirborne(ccPtr);
+        ccGrounded = T.isGrounded(ccPtr);
+        ccOrder    = T.getOrder(ccPtr);
+        ccHp       = T.getHp(ccPtr);
+        ccShields  = T.getShields(ccPtr);
+        ccEnergy   = T.getEnergy(ccPtr);
+
+        if (ready == 0 && ccAirborne != 0 && ccGrounded == 0 && ccOrder != T.ORD_LIFTOFF && ccOrder != T.ORD_LIFTING) {
+            ready = 1;
+        }
+
+        // One-time post-infestation setup on the exact frame the CC morphs into its Protoss class:
+        //   - Zero residual building union bytes (+0xC8..+0xC9) once to prevent hangar overflow / crash.
+        //   - For Carrier: load 8 Interceptors via standard trigger ModifyUnitHangarCount once after 8f.
+        //   - For Dark Archon / Arbiter: top up energy to 200 via standard trigger ModifyUnitEnergy once.
+        if (mode != MODE_STOCK && ccUid == targetUid && ccOwner == 0) {
+            if (ccInfestedAge == 0) {
+                T.clearInfestedHangarUnion(ccPtr);
+                if (mode == MODE_DARK_ARCHON) {
+                    setBox(WORK, T.getX(ccPtr), T.getY(ccPtr), 64);
+                    ModifyUnitEnergy(1, T.UID_DARK_ARCHON, P1, WORK, 100);
+                    postInfestDone = 1;
+                    ccEnergy = T.getEnergy(ccPtr);
+                } else if (mode == MODE_ARBITER) {
+                    setBox(WORK, T.getX(ccPtr), T.getY(ccPtr), 64);
+                    ModifyUnitEnergy(1, T.UID_ARBITER, P1, WORK, 100);
+                    postInfestDone = 1;
+                    ccEnergy = T.getEnergy(ccPtr);
+                }
+            }
+            ccInfestedAge += 1;
+            if (mode == MODE_CARRIER && postInfestDone == 0 && ccInfestedAge >= 12) {
+                setBox(WORK, T.getX(ccPtr), T.getY(ccPtr), 64);
+                ModifyUnitHangarCount(8, 1, T.UID_CARRIER, P1, WORK);
+                postInfestDone = 1;
+            }
+        }
+
+        if (ccUid == T.UID_CARRIER) {
+            inHangar          = T.getInHangar(ccPtr);
+            outHangar         = T.getOutHangar(ccPtr);
+            interceptorsAlive = inHangar + outHangar;
+            if (outHangar > peakOutHangar) peakOutHangar = outHangar;
+        } else {
+            inHangar          = 0;
+            outHangar         = 0;
+            interceptorsAlive = 0;
+        }
+    } else {
+        ccAlive           = 0;
+        ccUid             = 0;
+        ccOwner           = 255;
+        ccAirborne        = 0;
+        ccGrounded        = 0;
+        ccOrder           = 0;
+        ccHp              = 0;
+        ccShields         = 0;
+        ccEnergy          = 0;
+        inHangar          = 0;
+        outHangar         = 0;
+        interceptorsAlive = 0;
+    }
+
+    if (T.isAlive(bcPtr)) {
+        bcOwner = T.getOwner(bcPtr);
+        if (bcOwner == 0) bcHijacked = 1;
+    } else {
+        bcOwner = 255;
+    }
+
+    var rec = 0;
+    if (mode == MODE_ARBITER) {
+        for (var j = 0; j < M3_ALLY_CNT; j++) {
+            var a = allies[j];
+            if (T.isAlive(a) && T.getX(a) < 980) rec += 1;
+        }
+    }
+    recalledCount = rec;
+
+    var eAl = 0;
+    for (var i = 0; i < enemyTotal; i++) {
+        if (T.isAlive(enemies[i])) eAl += 1;
+    }
+    enemyAlive = eAl;
+    enemyKills = (enemyTotal > eAl) ? (enemyTotal - eAl) : 0;
+
+    ccSelected = (ccPtr != 0 && dwread(LOCAL_SEL0) == ccPtr) ? 1 : 0;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2 && roundNum == 0) {
+        beginRound(MODE_CARRIER);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        beginRound(r);
+        return;
+    }
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) finishSetup();
+        refreshMetrics();
+        return;
+    }
+
+    refreshMetrics();
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+    bwrite(ALLIES + 8, 0);
+
+    // Off-screen full daylight Map Revealers (outside LOC_ARENA y=[736..1120])
+    setBox(WORK,  768,  704, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024,  704, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280,  704, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+    setBox(WORK,  768, 1184, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 1184, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 1184, 16); CreateUnit(1, T.UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible anchors prevent premature victory/defeat on round switches
+    var a1 = spawnRaw(T.UID_DEPOT, P1, 160, 160);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | T.STATUS_INVINCIBLE);
+    var a2 = spawnRaw(T.UID_DEPOT, P2, 288, 160);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | T.STATUS_INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, mode,              201);
+    SetDeaths(P8, SetTo, ready,             202);
+    SetDeaths(P8, SetTo, roundNum,          203);
+    SetDeaths(P8, SetTo, ccAlive,           204);
+    SetDeaths(P8, SetTo, ccUid,             205);
+    SetDeaths(P8, SetTo, ccOwner,           206);
+    SetDeaths(P8, SetTo, ccAirborne,        207);
+    SetDeaths(P8, SetTo, ccGrounded,        208);
+    SetDeaths(P8, SetTo, ccOrder,           209);
+    SetDeaths(P8, SetTo, ccHp,              210);
+    SetDeaths(P8, SetTo, ccShields,         211);
+    SetDeaths(P8, SetTo, ccEnergy,          212);
+    SetDeaths(P8, SetTo, inHangar,          213);
+    SetDeaths(P8, SetTo, outHangar,         214);
+    SetDeaths(P8, SetTo, interceptorsAlive, 215);
+    SetDeaths(P8, SetTo, peakOutHangar,     216);
+    SetDeaths(P8, SetTo, bcOwner,           217);
+    SetDeaths(P8, SetTo, bcHijacked,        218);
+    SetDeaths(P8, SetTo, recalledCount,     219);
+    SetDeaths(P8, SetTo, enemyAlive,        220);
+    SetDeaths(P8, SetTo, enemyKills,        221);
+    SetDeaths(P8, SetTo, infestDatVal,      222);
+    SetDeaths(P8, SetTo, constructDatVal,   223);
+    SetDeaths(P8, SetTo, ccSelected,        224);
+    SetDeaths(P8, SetTo, postInfestDone,    225);
+    SetDeaths(P8, SetTo, ccInfestedAge,     226);
+    SetDeaths(P8, SetTo, errors,            227);
+}
+
+function drawHud() {
+    observe();
+    if (roundNum == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode == MODE_CARRIER) {
+        if (ccUid == T.UID_CARRIER && ccOwner == 0) {
+            hud.printfAt(9, "\x03CC Morph: \x07PROTOSS CARRIER\x04 | Shield: \x07{}/150\x04 | Interceptors: \x07{} Out\x04 / {} | Kills: \x07{}/7",
+                ccShields, outHangar, interceptorsAlive, enemyKills);
+        } else {
+            hud.printfAt(9, "\x03CC Morph: \x07CARRIER READY\x04 | Burning Airborne CC HP: \x07{}/1500\x04 | Infest Mid-Air!",
+                ccHp);
+        }
+        hud.printAt(10, "\x07[H] Carrier   \x04[J] Dark Archon   [K] Arbiter   [L] Stock Infest");
+    } else if (mode == MODE_DARK_ARCHON) {
+        if (bcHijacked != 0) {
+            hud.printfAt(9, "\x03CC Morph: \x07DARK ARCHON\x04 | \x07BATTLECRUISER MIND CONTROLLED!\x04 | Shield: {}/200 | Kills: \x07{}/5",
+                ccShields, enemyKills);
+        } else if (ccUid == T.UID_DARK_ARCHON && ccOwner == 0) {
+            hud.printfAt(9, "\x03CC Morph: \x07DARK ARCHON\x04 | Shield: \x07{}/200\x04 | Energy: \x07{}/200\x04 | Cast Mind Control!",
+                ccShields, ccEnergy);
+        } else {
+            hud.printfAt(9, "\x03CC Morph: \x07DARK ARCHON READY\x04 | Burning Airborne CC HP: \x07{}/1500",
+                ccHp);
+        }
+        hud.printAt(10, "\x04[H] Carrier   \x07[J] Dark Archon   \x04[K] Arbiter   [L] Stock Infest");
+    } else if (mode == MODE_ARBITER) {
+        if (recalledCount > 0) {
+            hud.printfAt(9, "\x03CC Morph: \x07PROTOSS ARBITER\x04 | \x07RECALL WARP COMPLETE!\x04 | Troops Warped: \x07{}/6",
+                recalledCount);
+        } else if (ccUid == T.UID_ARBITER && ccOwner == 0) {
+            hud.printfAt(9, "\x03CC Morph: \x07PROTOSS ARBITER\x04 | Shield: \x07{}/150\x04 | Energy: \x07{}/200\x04 | Cast Recall!",
+                ccShields, ccEnergy);
+        } else {
+            hud.printfAt(9, "\x03CC Morph: \x07ARBITER READY\x04 | Burning Airborne CC HP: \x07{}/1500",
+                ccHp);
+        }
+        hud.printAt(10, "\x04[H] Carrier   [J] Dark Archon   \x07[K] Arbiter   \x04[L] Stock Infest");
+    } else {
+        if (ccUid == T.UID_INFESTED_CC && ccOwner == 0) {
+            hud.printAt(9, "\x03Stock Infest: \x07INFESTED COMMAND CENTER\x04 | Shield: 0 | Abilities: None");
+        } else {
+            hud.printfAt(9, "\x03Stock Infest: \x07VANILLA TARGET\x04 | Burning Airborne CC HP: {}/1500",
+                ccHp);
+        }
+        hud.printAt(10, "\x04[H] Carrier   [J] Dark Archon   [K] Arbiter   \x07[L] Stock Infest");
+    }
+
+    setcurpl(cp);
+}

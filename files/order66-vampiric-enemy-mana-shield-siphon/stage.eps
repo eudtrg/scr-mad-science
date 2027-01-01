@@ -1,0 +1,740 @@
+// Left (siphon off) vs right (siphon on). Both start with 25 HP BCs and unshielded Archons.
+//   - Zero Shield Batteries on the entire map, zero units.dat modification.
+//   - Both Archons belong to P1 (Blue) so a single drag box displays both empty 0/350 shield bars
+//     simultaneously above their heads as the Right Archon's bar rockets 0 -> 350.
+//   - Left enemies belong to P2 (Red) and Right enemies belong to P3 (Red), mutually allied and
+//     separated by 320 px horizontally so the two chambers never interfere.
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+// Camera and safe stage geometry (world_y in [840, 1015] -> video_y in [78, 340]).
+const CAM_X = 976;
+const CAM_Y = 980;
+
+// Left chamber (siphon off, centered around x=812)
+const LEFT_HT_X = 756;
+const LEFT_HT_Y = 884;
+const LEFT_BC_X = 868;
+const LEFT_BC_Y = 884;
+const LEFT_AR_X = 812;
+const LEFT_AR_Y = 996;
+
+// Right chamber (Mana Siphon, +320 px mirror around x=1132)
+const RIGHT_HT_X      = 1076;
+const RIGHT_HT_Y      = 884;
+const RIGHT_BC_X      = 1188;
+const RIGHT_BC_Y      = 884;
+const RIGHT_AR_X      = 1132;
+const RIGHT_AR_Y      = 996;
+const RIGHT_BC_FLEE_X = 1252;
+const RIGHT_BC_FLEE_Y = 844;
+
+// Unit IDs
+const UID_BC             = 12;
+const UID_HT             = 67;
+const UID_ARCHON         = 68;
+const UID_REVEALER       = 101;
+const UID_ANCHOR         = 15;
+const UID_SHIELD_BATTERY = 172;
+
+// Orders & Tech IDs
+const ORD_MOVE        = 6;
+const ORD_ATTACK_UNIT = 10;
+const ORD_HOLD_POS    = 107;
+const ORD_YAMATO      = 113;
+const ORD_PSI_STORM   = 142;
+
+const TECH_YAMATO    = 8;
+const TECH_PSI_STORM = 19;
+
+// Initial symmetrical combat stats
+const BC_INIT_HP_RAW  = 6400;  // 25 HP (battle-worn symmetric cruisers)
+const HT_INIT_EN_RAW  = 24320; // 95 energy (Storm costs 75)
+const BC_INIT_EN_RAW  = 44800; // 175 energy (Yamato costs 150)
+
+// Logical addresses & flags
+const INVINCIBLE    = 0x04000000;
+const NEXT_UNIT     = 0x628438;
+const ALLIES        = 0x58D634;
+const KEYS          = 0x596A18;
+const PLAYER_TYPE   = 0x57EEE8;
+const TECH_SC_AVAIL = 0x58CE24;
+const TECH_SC_RES   = 0x58CF44;
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Showcase phases
+const PHASE_BOOT      = 0;
+const PHASE_SETUP     = 1;
+const PHASE_STANDBY   = 2;
+const PHASE_SIPHON_HT = 3;
+const PHASE_SIPHON_BC = 4;
+const PHASE_SPELL     = 5;
+const PHASE_COUNTER   = 6;
+const PHASE_DONE      = 7;
+
+const STANDBY_FRAMES   = 36;  // 1.5s symmetrical standoff (drag-select window)
+const INIT_CHECK_TICK  = 24;
+const POST_SIPHON_HOLD = 14;  // brief full-shield visual contrast beat
+const SPELL_CAP_FRAMES = 96;
+const COUNTER_CAP      = 180;
+const VICTORY_HOLD     = 30;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Arena unit handles
+var leftArchon  = 0;
+var leftHt      = 0;
+var leftBc      = 0;
+var rightArchon = 0;
+var rightHt     = 0;
+var rightBc     = 0;
+
+// State machine
+var tick          = 0;
+var phase         = 0;
+var phaseAge      = 0;
+var age           = 0;
+var autoRun       = 1;
+var ready         = 0;
+var request       = 0;
+var pendingSetup  = 0;
+var runCount      = 0;
+var resetCount    = 0;
+var bcDoneWait    = 0;
+var bcFleeIssued  = 0;
+var yamatoWait    = 0;
+var stormOrdered  = 0;
+var spellEndWait  = 0;
+var victoryWait   = 0;
+var counterTarget = 0;
+
+// Telemetry metrics
+var shieldBatteriesOnMap = 0;
+var initCheckDone        = 0;
+var initLeftShield       = 0;
+var initRightShield      = 0;
+var postSiphonCheckDone  = 0;
+var postLeftShield       = 0;
+var postRightShield      = 0;
+var postLeftHtMana       = 0;
+var postRightHtMana      = 0;
+var postLeftBcMana       = 0;
+var postRightBcMana      = 0;
+var siphonMaxDist        = 0;
+var donorGuardOk         = 0;
+var leftYamatoFired      = 0;
+var leftStormCast        = 0;
+var rightSpellLeaked     = 0;
+var leftArchonAlive      = 0;
+var rightArchonAlive     = 0;
+var rightArchonShield    = 0;
+var rightEnemiesKilled   = 0;
+var leftEnemiesAlive     = 0;
+var errors               = 0;
+
+// Live HUD display cache
+var liveLeftShield  = 0;
+var liveRightHtMana = 0;
+var liveRightBcMana = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function approxDist(x1, y1, x2, y2) {
+    var dx = absDiff(x1, x2);
+    var dy = absDiff(y1, y2);
+    if (dx >= dy) return dx + (dy * 3) / 8;
+    return dy + (dx * 3) / 8;
+}
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function issueOrder(u, ord, target, x, y) {
+    if (!T.isAliveUnit(u)) return;
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function holdAtSelf(u) {
+    if (!T.isAliveUnit(u)) return;
+    issueOrder(u, ORD_HOLD_POS, 0, wread(u + 0x28), wread(u + 0x2A));
+}
+
+function holdWeapon(u) {
+    if (!T.isAliveUnit(u)) return;
+    bwrite(u + 0x55, 30);
+    bwrite(u + 0x56, 30);
+}
+
+function releaseWeapon(u) {
+    if (!T.isAliveUnit(u)) return;
+    bwrite(u + 0x55, 0);
+    bwrite(u + 0x56, 0);
+}
+
+function checkShieldBatteries() {
+    if (Command(AllPlayers, AtLeast, 1, UID_SHIELD_BATTERY)) shieldBatteriesOnMap = 1;
+    else shieldBatteriesOnMap = 0;
+}
+
+// Sync key request via unused P7/P8 alliance bits in P1's alliance row.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    RemoveUnit(UID_ARCHON, P1);
+    RemoveUnit(UID_HT, P2);
+    RemoveUnit(UID_BC, P2);
+    RemoveUnit(UID_HT, P3);
+    RemoveUnit(UID_BC, P3);
+
+    leftArchon  = 0;
+    leftHt      = 0;
+    leftBc      = 0;
+    rightArchon = 0;
+    rightHt     = 0;
+    rightBc     = 0;
+}
+
+function resetMetrics() {
+    ready               = 0;
+    age                 = 0;
+    phaseAge            = 0;
+    bcDoneWait          = 0;
+    bcFleeIssued        = 0;
+    yamatoWait          = 0;
+    stormOrdered        = 0;
+    spellEndWait        = 0;
+    victoryWait         = 0;
+    counterTarget       = 0;
+    initCheckDone       = 0;
+    initLeftShield      = 0;
+    initRightShield     = 0;
+    postSiphonCheckDone = 0;
+    postLeftShield      = 0;
+    postRightShield     = 0;
+    postLeftHtMana      = 0;
+    postRightHtMana     = 0;
+    postLeftBcMana      = 0;
+    postRightBcMana     = 0;
+    siphonMaxDist       = 0;
+    donorGuardOk        = 0;
+    leftYamatoFired     = 0;
+    leftStormCast       = 0;
+    rightSpellLeaked    = 0;
+    leftArchonAlive     = 0;
+    rightArchonAlive    = 0;
+    rightArchonShield   = 0;
+    rightEnemiesKilled  = 0;
+    leftEnemiesAlive    = 0;
+    liveLeftShield      = 0;
+    liveRightHtMana     = 0;
+    liveRightBcMana     = 0;
+}
+
+function startScene(runAuto) {
+    autoRun = runAuto;
+    if (runAuto) runCount += 1;
+    else resetCount += 1;
+    clearArena();
+    resetMetrics();
+    phase = PHASE_SETUP;
+    pendingSetup = 3;
+    aimCamera();
+}
+
+function buildScene() {
+    pendingSetup = 0;
+
+    // Left chamber (siphon off)
+    leftHt     = spawn(UID_HT,     P2, LEFT_HT_X, LEFT_HT_Y);
+    leftBc     = spawn(UID_BC,     P2, LEFT_BC_X, LEFT_BC_Y);
+    leftArchon = spawn(UID_ARCHON, P1, LEFT_AR_X, LEFT_AR_Y);
+
+    // Right chamber (Vampiric Enemy-Mana Siphon, 100% symmetrical stats)
+    rightHt     = spawn(UID_HT,     P3, RIGHT_HT_X, RIGHT_HT_Y);
+    rightBc     = spawn(UID_BC,     P3, RIGHT_BC_X, RIGHT_BC_Y);
+    rightArchon = spawn(UID_ARCHON, P1, RIGHT_AR_X, RIGHT_AR_Y);
+
+    if (T.isAliveUnit(leftArchon)) {
+        dwwrite(leftArchon + 0x60, 0);
+        holdAtSelf(leftArchon);
+        holdWeapon(leftArchon);
+    }
+    if (T.isAliveUnit(rightArchon)) {
+        dwwrite(rightArchon + 0x60, 0);
+        holdAtSelf(rightArchon);
+        holdWeapon(rightArchon);
+    }
+
+    if (T.isAliveUnit(leftHt)) {
+        wwrite(leftHt + 0xA2, HT_INIT_EN_RAW);
+        holdAtSelf(leftHt);
+    }
+    if (T.isAliveUnit(rightHt)) {
+        wwrite(rightHt + 0xA2, HT_INIT_EN_RAW);
+        holdAtSelf(rightHt);
+    }
+
+    if (T.isAliveUnit(leftBc)) {
+        dwwrite(leftBc + 0x08, BC_INIT_HP_RAW);
+        wwrite(leftBc + 0xA2, BC_INIT_EN_RAW);
+        holdAtSelf(leftBc);
+        holdWeapon(leftBc);
+    }
+    if (T.isAliveUnit(rightBc)) {
+        dwwrite(rightBc + 0x08, BC_INIT_HP_RAW);
+        wwrite(rightBc + 0xA2, BC_INIT_EN_RAW);
+        holdAtSelf(rightBc);
+        holdWeapon(rightBc);
+    }
+
+    checkShieldBatteries();
+    ready = 1;
+    phase = PHASE_STANDBY;
+    phaseAge = 0;
+}
+
+function refreshLiveMetrics() {
+    checkShieldBatteries();
+
+    if (T.isAliveUnit(leftArchon)) {
+        leftArchonAlive = 1;
+        liveLeftShield = dwread(leftArchon + 0x60) / 256;
+    } else {
+        leftArchonAlive = 0;
+        liveLeftShield = 0;
+    }
+
+    if (T.isAliveUnit(rightArchon)) {
+        rightArchonAlive = 1;
+        rightArchonShield = dwread(rightArchon + 0x60) / 256;
+    } else {
+        rightArchonAlive = 0;
+        rightArchonShield = 0;
+    }
+
+    var rKilled = 0;
+    if (T.isAliveUnit(rightHt)) liveRightHtMana = wread(rightHt + 0xA2) / 256;
+    else {
+        liveRightHtMana = 0;
+        rKilled += 1;
+    }
+    if (T.isAliveUnit(rightBc)) liveRightBcMana = wread(rightBc + 0xA2) / 256;
+    else {
+        liveRightBcMana = 0;
+        rKilled += 1;
+    }
+    rightEnemiesKilled = rKilled;
+
+    var lAlive = 0;
+    if (T.isAliveUnit(leftHt)) lAlive += 1;
+    if (T.isAliveUnit(leftBc)) lAlive += 1;
+    leftEnemiesAlive = lAlive;
+}
+
+function recordInitSnapshot() {
+    initLeftShield  = T.isAliveUnit(leftArchon)  ? (dwread(leftArchon + 0x60) / 256) : 999;
+    initRightShield = T.isAliveUnit(rightArchon) ? (dwread(rightArchon + 0x60) / 256) : 999;
+    initCheckDone = 1;
+}
+
+function recordPostSiphonSnapshot() {
+    postLeftShield  = T.isAliveUnit(leftArchon)  ? (dwread(leftArchon + 0x60) / 256) : 0;
+    postRightShield = T.isAliveUnit(rightArchon) ? (dwread(rightArchon + 0x60) / 256) : 0;
+    postLeftHtMana  = T.isAliveUnit(leftHt)      ? (wread(leftHt + 0xA2) / 256)      : 0;
+    postRightHtMana = T.isAliveUnit(rightHt)     ? (wread(rightHt + 0xA2) / 256)     : 0;
+    postLeftBcMana  = T.isAliveUnit(leftBc)      ? (wread(leftBc + 0xA2) / 256)      : 0;
+    postRightBcMana = T.isAliveUnit(rightBc)     ? (wread(rightBc + 0xA2) / 256)     : 0;
+    if (T.isDonorGuarded(rightHt) && T.isDonorGuarded(rightBc)) donorGuardOk = 1;
+    postSiphonCheckDone = 1;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 6 && phase == PHASE_BOOT) {
+        startScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1);
+        else startScene(0);
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) buildScene();
+        return;
+    }
+
+    age += 1;
+    phaseAge += 1;
+
+    if (phase == PHASE_STANDBY) {
+        holdWeapon(leftArchon);
+        holdWeapon(rightArchon);
+        holdWeapon(leftBc);
+        holdWeapon(rightBc);
+        if (phaseAge == INIT_CHECK_TICK) recordInitSnapshot();
+        if (autoRun != 0 && phaseAge >= STANDBY_FRAMES) {
+            if (!T.startEnemyManaSiphon(rightArchon, rightHt)) errors += 1;
+            phase = PHASE_SIPHON_HT;
+            phaseAge = 0;
+        }
+    } else if (phase == PHASE_SIPHON_HT) {
+        holdWeapon(leftArchon);
+        holdWeapon(rightArchon);
+        holdWeapon(leftBc);
+        holdWeapon(rightBc);
+        // Start the BC moving before the second siphon. State 3 skips a range recheck.
+        // The recorded center distance is an estimate, not the engine's edge-to-edge distance.
+        if (bcFleeIssued == 0 && T.isAliveUnit(rightHt) && T.isAliveUnit(rightBc)) {
+            if (wread(rightHt + 0xA2) < 9600) {
+                issueOrder(rightBc, ORD_MOVE, 0, RIGHT_BC_FLEE_X, RIGHT_BC_FLEE_Y);
+                bcFleeIssued = 1;
+            }
+        }
+        if (phaseAge >= 12 && !T.isSiphonBusy(rightArchon)) {
+            if (!T.startEnemyManaSiphon(rightArchon, rightBc)) errors += 1;
+            if (bcFleeIssued == 0) {
+                issueOrder(rightBc, ORD_MOVE, 0, RIGHT_BC_FLEE_X, RIGHT_BC_FLEE_Y);
+                bcFleeIssued = 1;
+            }
+            bcDoneWait = 0;
+            phase = PHASE_SIPHON_BC;
+            phaseAge = 0;
+        }
+    } else if (phase == PHASE_SIPHON_BC) {
+        holdWeapon(leftArchon);
+        holdWeapon(rightArchon);
+        holdWeapon(leftBc);
+        holdWeapon(rightBc);
+
+        if (T.isSiphonDraining(rightArchon) && T.isAliveUnit(rightBc)) {
+            var d = approxDist(
+                wread(rightArchon + 0x28), wread(rightArchon + 0x2A),
+                wread(rightBc + 0x28),     wread(rightBc + 0x2A)
+            );
+            if (d > siphonMaxDist) siphonMaxDist = d;
+        }
+
+        if (phaseAge >= 12 && !T.isSiphonBusy(rightArchon)) {
+            if (bcDoneWait == 0) {
+                holdAtSelf(rightArchon);
+                recordPostSiphonSnapshot();
+            }
+            bcDoneWait += 1;
+            if (bcDoneWait >= POST_SIPHON_HOLD) {
+                // Launch Yamato Gun simultaneously on both chambers.
+                if (T.isAliveUnit(leftBc) && T.isAliveUnit(leftArchon)) {
+                    issueOrder(leftBc, ORD_YAMATO, leftArchon, wread(leftArchon + 0x28), wread(leftArchon + 0x2A));
+                }
+                if (T.isAliveUnit(rightBc) && T.isAliveUnit(rightArchon)) {
+                    issueOrder(rightBc, ORD_YAMATO, rightArchon, wread(rightArchon + 0x28), wread(rightArchon + 0x2A));
+                }
+                yamatoWait = 0;
+                stormOrdered = 0;
+                spellEndWait = 0;
+                phase = PHASE_SPELL;
+                phaseAge = 0;
+            }
+        }
+    } else if (phase == PHASE_SPELL) {
+        holdWeapon(leftArchon);
+        holdWeapon(rightArchon);
+        holdWeapon(leftBc);
+        holdWeapon(rightBc);
+
+        // Detect Left BC Yamato launch (150 energy consumed) and Right BC leak (must stay 0).
+        if (leftYamatoFired == 0 && T.isAliveUnit(leftBc)) {
+            var lbcEn = wread(leftBc + 0xA2) / 256;
+            if (lbcEn + 100 <= postLeftBcMana) leftYamatoFired = 1;
+        }
+        if (T.isAliveUnit(rightBc)) {
+            var rbcEn = wread(rightBc + 0xA2) / 256;
+            if (rbcEn + 20 <= postRightBcMana) rightSpellLeaked = 1;
+        }
+
+        // Wait for Yamato's ~34-frame charge orb so the fireball launches alongside Psionic Storm.
+        if (leftYamatoFired == 1) yamatoWait += 1;
+        if (stormOrdered == 0 && (yamatoWait >= 34 || phaseAge >= 52)) {
+            var lx = T.isAliveUnit(leftArchon) ? wread(leftArchon + 0x28) : LEFT_AR_X;
+            var ly = T.isAliveUnit(leftArchon) ? wread(leftArchon + 0x2A) : LEFT_AR_Y;
+            var rx = T.isAliveUnit(rightArchon) ? wread(rightArchon + 0x28) : RIGHT_AR_X;
+            var ry = T.isAliveUnit(rightArchon) ? wread(rightArchon + 0x2A) : RIGHT_AR_Y;
+            issueOrder(leftHt,  ORD_PSI_STORM, 0, lx, ly);
+            issueOrder(rightHt, ORD_PSI_STORM, 0, rx, ry);
+            stormOrdered = 1;
+        }
+
+        if (stormOrdered == 1) {
+            if (leftStormCast == 0 && T.isAliveUnit(leftHt)) {
+                var lhtEn = wread(leftHt + 0xA2) / 256;
+                if (lhtEn + 60 <= postLeftHtMana) leftStormCast = 1;
+            }
+            if (T.isAliveUnit(rightHt)) {
+                var rhtEn = wread(rightHt + 0xA2) / 256;
+                if (rhtEn + 20 <= postRightHtMana) rightSpellLeaked = 1;
+            }
+        }
+
+        if (!T.isAliveUnit(leftArchon)) {
+            if (T.isAliveUnit(leftBc) && bread(leftBc + 0x4D) != ORD_HOLD_POS) holdAtSelf(leftBc);
+            if (leftStormCast == 1) spellEndWait += 1;
+        }
+        if (spellEndWait >= 24 || phaseAge >= SPELL_CAP_FRAMES) {
+            releaseWeapon(rightArchon);
+            holdAtSelf(leftBc);
+            holdAtSelf(leftHt);
+            // Keep drained Right HT standing its ground inside the Right chamber instead of fleeing west.
+            if (T.isAliveUnit(rightHt)) {
+                dwwrite(rightHt + 0xDC, dwread(rightHt + 0xDC) & 0xFFFDFFFF);
+                holdAtSelf(rightHt);
+            }
+            counterTarget = 0;
+            victoryWait = 0;
+            phase = PHASE_COUNTER;
+            phaseAge = 0;
+        }
+    } else if (phase == PHASE_COUNTER) {
+        // Keep Left chamber winners parked in the Left chamber (zero cross-chamber wandering).
+        holdWeapon(leftBc);
+        if (T.isAliveUnit(leftBc) && bread(leftBc + 0x4D) != ORD_HOLD_POS) holdAtSelf(leftBc);
+
+        if (T.isAliveUnit(rightArchon)) {
+            var tgt = 0;
+            var tid = 0;
+            if (T.isAliveUnit(rightBc)) {
+                tgt = rightBc;
+                tid = 1;
+            } else if (T.isAliveUnit(rightHt)) {
+                tgt = rightHt;
+                tid = 2;
+            }
+            if (tgt != 0) {
+                var curOrd = bread(rightArchon + 0x4D);
+                if (counterTarget != tid || curOrd == 2 || curOrd == 3 || curOrd == 107) {
+                    setBox(LOC_SRC, wread(rightArchon + 0x28), wread(rightArchon + 0x2A), 32);
+                    setBox(LOC_DST, wread(tgt + 0x28), wread(tgt + 0x2A), 16);
+                    Order(UID_ARCHON, P1, LOC_SRC, Attack, LOC_DST);
+                    counterTarget = tid;
+                }
+            }
+        }
+
+        if (!T.isAliveUnit(rightHt) && !T.isAliveUnit(rightBc)) {
+            if (victoryWait == 0) holdAtSelf(rightArchon);
+            victoryWait += 1;
+            if (victoryWait >= VICTORY_HOLD) {
+                phase = PHASE_DONE;
+                phaseAge = 0;
+            }
+        } else if (phaseAge >= COUNTER_CAP) {
+            phase = PHASE_DONE;
+            phaseAge = 0;
+        }
+    }
+
+    refreshLiveMetrics();
+}
+
+function setMutualAlly(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Ally);
+    setcurpl(b); SetAllianceStatus(a, Ally);
+    setcurpl(cp);
+}
+
+function setMutualEnemy(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Enemy);
+    setcurpl(b); SetAllianceStatus(a, Enemy);
+    setcurpl(cp);
+}
+
+function unlockSpellTech(player, techId) {
+    bwrite(TECH_SC_AVAIL + player * 24 + techId, 1);
+    bwrite(TECH_SC_RES   + player * 24 + techId, 1);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    // Switch P2 and P3 to Human player type so stock computer AI never casts spells autonomously.
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+    bwrite(PLAYER_TYPE + 2 * 36, 2);
+
+    // Alliances: P1(Blue Archons) Enemy to P2(Left Red) & P3(Right Red); P2 <-> P3 Allied.
+    setMutualEnemy(P1, P2);
+    setMutualEnemy(P1, P3);
+    setMutualAlly(P2, P3);
+
+    // Unlock Psionic Storm and Yamato Gun for both Left (P2) and Right (P3) enemy players.
+    unlockSpellTech(1, TECH_YAMATO);
+    unlockSpellTech(1, TECH_PSI_STORM);
+    unlockSpellTech(2, TECH_YAMATO);
+    unlockSpellTech(2, TECH_PSI_STORM);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Arena vision revealers for P1, P2, P3.
+    for (var p = 0; p < 3; p++) {
+        setBox(LOC_SRC, 688,  928, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 976,  928, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 1264, 928, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+    }
+
+    // Off-screen invincible anchors keep P1..P3 alive across arena resets and kills.
+    for (var k = 0; k < 3; k++) {
+        var anchor = make(UID_ANCHOR, k, 160 + k * 128, 160);
+        if (anchor != 0) {
+            dwwrite(anchor + 0xDC, dwread(anchor + 0xDC) | INVINCIBLE);
+            holdAtSelf(anchor);
+        } else errors += 1;
+    }
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, phase,                201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, runCount,             203);
+    SetDeaths(P8, SetTo, resetCount,           204);
+    SetDeaths(P8, SetTo, shieldBatteriesOnMap, 205);
+    SetDeaths(P8, SetTo, initCheckDone,        206);
+    SetDeaths(P8, SetTo, initLeftShield,       207);
+    SetDeaths(P8, SetTo, initRightShield,      208);
+    SetDeaths(P8, SetTo, postSiphonCheckDone,  209);
+    SetDeaths(P8, SetTo, postLeftShield,       210);
+    SetDeaths(P8, SetTo, postRightShield,      211);
+    SetDeaths(P8, SetTo, postLeftHtMana,       212);
+    SetDeaths(P8, SetTo, postRightHtMana,      213);
+    SetDeaths(P8, SetTo, postLeftBcMana,       214);
+    SetDeaths(P8, SetTo, postRightBcMana,      215);
+    SetDeaths(P8, SetTo, siphonMaxDist,        216);
+    SetDeaths(P8, SetTo, donorGuardOk,         217);
+    SetDeaths(P8, SetTo, leftYamatoFired,      218);
+    SetDeaths(P8, SetTo, leftStormCast,        219);
+    SetDeaths(P8, SetTo, rightSpellLeaked,     220);
+    SetDeaths(P8, SetTo, leftArchonAlive,      221);
+    SetDeaths(P8, SetTo, rightArchonAlive,     222);
+    SetDeaths(P8, SetTo, rightArchonShield,    223);
+    SetDeaths(P8, SetTo, rightEnemiesKilled,   224);
+    SetDeaths(P8, SetTo, leftEnemiesAlive,     225);
+    SetDeaths(P8, SetTo, errors,               226);
+    SetDeaths(P8, SetTo, age,                  227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_SETUP || phase == PHASE_STANDBY) {
+        hud.printfAt(9, "\x03Standby: \x04Siphon L OFF/R ON | Both: BC 25 HP, Archon 0 Sh | Batt: \x07{}",
+            shieldBatteriesOnMap);
+    } else if (phase == PHASE_SIPHON_HT || phase == PHASE_SIPHON_BC) {
+        hud.printfAt(9, "\x03Siphon: \x04Shields L/R \x07{}/{} \x04| R Mana HT/BC \x07{}/{}",
+            liveLeftShield, rightArchonShield, liveRightHtMana, liveRightBcMana);
+    } else if (phase == PHASE_SPELL) {
+        if (liveRightHtMana < 75 && liveRightBcMana < 150) {
+            hud.printfAt(9, "\x03Spells: \x04Left Storm+Yamato vs Right \x07Low Mana\x04 | Right Sh \x07{}/350",
+                rightArchonShield);
+        } else {
+            hud.printfAt(9, "\x03Spells: \x04Right Mana HT/BC \x07{}/{}\x04 | Right Sh \x07{}/350",
+                liveRightHtMana, liveRightBcMana, rightArchonShield);
+        }
+    } else if (phase == PHASE_COUNTER) {
+        hud.printfAt(9, "\x03Counterattack: \x04Right Shield \x07{}\x04 | Right Enemies Defeated \x07{}/2",
+            rightArchonShield, rightEnemiesKilled);
+    } else if (leftArchonAlive == 0) {
+        hud.printfAt(9, "\x03Result: \x04Left Archon \x07Down\x04 vs Right Archon \x07{} Sh\x04 | Kills {}/2",
+            rightArchonShield, rightEnemiesKilled);
+    } else {
+        hud.printfAt(9, "\x03Result: \x04Left Archon \x07Alive\x04 vs Right Archon \x07{} Sh\x04 | Kills {}/2",
+            rightArchonShield, rightEnemiesKilled);
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Run   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Run   \x07[L] Reset");
+    setcurpl(cp);
+}

@@ -1,0 +1,245 @@
+// Two-panel stage: the same two bases on open sand, one blue SCV each.
+//   Left : the SCV is told to gather from the red Assimilator. It is refused at the door every time.
+//   Right: the SCV enters its own Refinery and steps out at the red Assimilator with a gas orb.
+//   [L] Restart
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_PANEL = $L("Location 3");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_L     = 0x4C;
+const GAS       = 0x57F120;
+
+const UID_SCV         = 7;
+const UID_REVEALER    = 101;
+const UID_COMMAND     = 106;
+const UID_REFINERY    = 110;
+const UID_ASSIMILATOR = 157;
+
+const ORD_IDLE   = 3;
+const ORD_TO_GAS = 81;
+const ORD_INSIDE = 83;
+
+const CAM_X = 1040;
+const CAM_Y = 992;
+const PANEL_SHIFT = 352;        // left panel = right panel moved 11 tiles to the west
+
+// Own Refinery top left, own Command Center bottom left, enemy Assimilator top right.
+// All buildings sit on the tile grid with 16 px to the outer screen edges and 32 px to the divider.
+const COMMAND_X  = 1152;
+const COMMAND_Y  = 1008;
+const REFINERY_X = 1152;
+const REFINERY_Y = 864;
+const ENEMY_X    = 1280;
+const ENEMY_Y    = 864;
+const HOME_X     = 1288;        // where an SCV starts, on the open sand at the bottom right
+const HOME_Y     = 984;
+
+const ENEMY_GAS  = 240;
+const START_AT   = 16;
+const STAND_TIME = 22;          // the refused SCV stands at the door for a moment
+const REST_TIME  = 10;
+
+const hud = StringBuffer(1024);
+
+var tick, sTick, runs, errors, camLeft, prevL;
+var ccL, refL, gasL, ccR, refR, gasR, scvL, scvR;
+var phase, phaseAt, refused, leftCarried;
+var delivered, prevCarry, prevOrder, exits, exitX, exitY, exitFar, ownStart, firstExitAt, firstHomeAt, thirdHomeAt, swapBase;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function orderOf(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function carriesGas(u) {
+    if (T.isAlive(u) == 0) return 0;
+    if (bread(u + 0xCF) == 0) return 0;      // amount in its hands
+    return 1;
+}
+
+function gasIn(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return wread(u + 0xD0);
+}
+
+// The regular gather order for a gas building.
+function orderGather(scv, target) {
+    if (T.isAlive(scv) == 0) return;
+    dwwrite(scv + 0x58, dwread(target + 0x28));
+    dwwrite(scv + 0x5C, target);
+    bwrite(scv + 0x4E, 0);
+    bwrite(scv + 0x4D, ORD_TO_GAS);
+}
+
+// Both SCVs walk at the same calm pace, so that the load in their hands can be seen on the short way home.
+function tunePace(scv) {
+    if (scv == 0) return;
+    dwwrite(scv + 0x34, 640);
+    wwrite(scv + 0x48, 300);
+}
+
+function gap(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+function beginRun() {
+    T.dismissAll();
+    RemoveUnit(UID_SCV, P1);
+    runs += 1;
+    sTick = 0; camLeft = 4;
+    phase = 0; phaseAt = 0; refused = 0; leftCarried = 0;
+    delivered = 0; prevCarry = 0; prevOrder = 0; exits = 0; exitX = 0; exitY = 0; exitFar = 0;
+    firstExitAt = 0; firstHomeAt = 0; thirdHomeAt = 0;
+    swapBase = 0; swapBase += T.swaps;
+    dwwrite(GAS, 0);
+    if (gasL != 0) wwrite(gasL + 0xD0, ENEMY_GAS);
+    if (gasR != 0) wwrite(gasR + 0xD0, ENEMY_GAS);
+    ownStart = gasIn(refR);
+    scvR = spawnU(UID_SCV, P1, HOME_X, HOME_Y);
+    scvL = spawnU(UID_SCV, P1, HOME_X - PANEL_SHIFT, HOME_Y);
+    tunePace(scvR);
+    tunePace(scvL);
+    T.sendThief(scvR, refR, gasR);
+    aimCamera();
+}
+
+function initStage() {
+    for (var k = 0; k < 2; k++) {
+        var x = 880 + 320 * k;
+        boxLoc(LOC_WORK, x,  720, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 1120, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    ccR  = spawnU(UID_COMMAND,     P1, COMMAND_X,  COMMAND_Y);
+    refR = spawnU(UID_REFINERY,    P1, REFINERY_X, REFINERY_Y);
+    gasR = spawnU(UID_ASSIMILATOR, P2, ENEMY_X,    ENEMY_Y);
+    ccL  = spawnU(UID_COMMAND,     P1, COMMAND_X  - PANEL_SHIFT, COMMAND_Y);
+    refL = spawnU(UID_REFINERY,    P1, REFINERY_X - PANEL_SHIFT, REFINERY_Y);
+    gasL = spawnU(UID_ASSIMILATOR, P2, ENEMY_X    - PANEL_SHIFT, ENEMY_Y);
+    if (refL != 0) wwrite(refL + 0xD0, 5000);
+    if (refR != 0) wwrite(refR + 0xD0, 5000);
+    beginRun();
+}
+
+// Left SCV: try, get refused, go home empty, try again.
+function runLeft() {
+    if (T.isAlive(scvL) == 0) return;
+    leftCarried += carriesGas(scvL);
+    if (phase == 0) {
+        if (sTick < phaseAt + REST_TIME) return;
+        orderGather(scvL, gasL);
+        phase = 1;
+    } else if (phase == 1) {
+        if (orderOf(scvL) == ORD_TO_GAS) return;
+        refused += 1;
+        phase = 2; phaseAt = sTick;
+    } else if (phase == 2) {
+        if (sTick < phaseAt + STAND_TIME) return;
+        setloc(LOC_PANEL, 704, 768, 1024, 1088);
+        boxLoc(LOC_DST, HOME_X - PANEL_SHIFT, HOME_Y, 4);
+        Order(UID_SCV, P1, LOC_PANEL, Move, LOC_DST);
+        phase = 3; phaseAt = sTick;
+    } else {
+        if (sTick < phaseAt + 6) return;
+        if (orderOf(scvL) != ORD_IDLE) return;
+        phase = 0; phaseAt = sTick;
+    }
+}
+
+// Right SCV: only watched. After its first order everything runs by itself.
+function watchRight() {
+    var o = orderOf(scvR);
+    var c = carriesGas(scvR);
+    if (prevOrder == ORD_INSIDE && o != ORD_INSIDE) {
+        exits += 1;
+        exitX = wread(scvR + 0x28);
+        exitY = wread(scvR + 0x2A);
+        if (gap(exitX, ENEMY_X) > 96 || gap(exitY, ENEMY_Y) > 80) exitFar += 1;
+        if (firstExitAt == 0) firstExitAt = sTick;
+    }
+    if (prevCarry == 1 && c == 0) {
+        delivered += 1;
+        if (delivered == 1) firstHomeAt = sTick;
+        if (delivered == 3) thirdHomeAt = sTick;
+    }
+    prevOrder = o;
+    prevCarry = c;
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) beginRun();
+    prevL = l;
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick < START_AT) return;
+    if (sTick == START_AT) orderGather(scvR, refR);
+    runLeft();
+    watchRight();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, runs,                 201);
+    SetDeaths(P8, SetTo, sTick,                202);
+    SetDeaths(P8, SetTo, T.swaps - swapBase,   203);
+    SetDeaths(P8, SetTo, delivered,            204);
+    SetDeaths(P8, SetTo, dwread(GAS),          205);
+    SetDeaths(P8, SetTo, gasIn(gasR),          206);
+    SetDeaths(P8, SetTo, refused,              207);
+    SetDeaths(P8, SetTo, gasIn(gasL),          208);
+    SetDeaths(P8, SetTo, leftCarried,          209);
+    SetDeaths(P8, SetTo, ownStart - gasIn(refR), 210);
+    SetDeaths(P8, SetTo, exits,                211);
+    SetDeaths(P8, SetTo, exitX,                212);
+    SetDeaths(P8, SetTo, exitY,                213);
+    SetDeaths(P8, SetTo, exitFar,              214);
+    SetDeaths(P8, SetTo, orderOf(scvR),        215);
+    SetDeaths(P8, SetTo, orderOf(scvL),        216);
+    SetDeaths(P8, SetTo, firstExitAt,          217);
+    SetDeaths(P8, SetTo, firstHomeAt,          218);
+    SetDeaths(P8, SetTo, thirdHomeAt,          219);
+    SetDeaths(P8, SetTo, errors,               220);
+    SetDeaths(P8, SetTo, carriesGas(scvR),     221);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03Normal gather order                                   \x03Gas heist        \x04[L] Restart");
+    hud.printfAt(10, "\x04Refused {}  Enemy gas {}  My gas {}               \x07Stolen {}  Enemy gas {}  My gas {}", refused, gasIn(gasL), dwread(GAS) - delivered * 8, delivered, gasIn(gasR), delivered * 8);
+    setcurpl(cp);
+}

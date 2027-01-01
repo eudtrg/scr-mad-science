@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-133","table":"orders","index":133,"name":"Script (Right-Click Action)","does":"대상 좌표(CUnit+0x58)로 이동하고, 그 자리가 보이면 그 자리의 우클릭 처리를 다시 부름","ends":"스스로 오더를 바꾸지 않음","runs":"9프레임마다"}

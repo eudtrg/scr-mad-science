@@ -1,0 +1,599 @@
+// Single-slot bullet showcase on flat Jungle grass.
+//   Lower arena : 5 Red Photon Cannons (P1, left) vs 5 Blue Photon Cannons (P2, right),
+//                 each backed by a symmetric Pylon behind the line. Buildings never break
+//                 formation, leaving a wide 6..8 tile open grass lane where only 1 bright
+//                 blue photon orb crosses at a time. HP and shields refill on every hit
+//                 (no Invincible bit) so impact explosions stay visible.
+//   Upper track : 1 Orange Battlecruiser (P3, left x=744) vs 1 White Battlecruiser
+//                 (P4, right x=1256) at world y=836. P3 and P4 are allied to P1/P2 and
+//                 enemies only to each other; separated by 512 px (outside 192 px laser
+//                 range) so Act 1 has zero stray shots. Only Yamato Gun (weapon #30 /
+//                 flingy #158) range and top speed are tuned for the 512 px 4.0s crossing.
+//
+// Controls (synced through P1's alliance bits for unused slots P7/P8):
+//   [J] Act 1 -- 5v5 Photon Cannon ping-pong (1 blue orb across the wide center lane)
+//   [K] Act 2 -> Act 3 -- Upper Battlecruiser charges and fires 1 huge red Yamato blast
+//       that glides 512 px west-to-east for ~4.0s (leaving all 10 cannons firing pure
+//       blanks across an empty lane), then detonates on the right Battlecruiser and
+//       immediately releases the blue photon orbs below.
+//   [L] Reset back to Act 1 (never rewrites the bullet free-list head/tail).
+import tech as T;
+
+const WORK = $L("Location 1");
+
+// Viewport center. Safe stage band (video y 42..380) maps to world y 824..1045.
+const CAM_X = 1000;
+const CAM_Y = 984;
+
+// Upper horizontal Yamato lane (world y = 836 -> video y = 66, cleanly above cannons).
+const UP_Y     = 836;
+const UP_BC_LX = 744;          // video x =  96 (left Battlecruiser)
+const UP_BC_RX = 1256;         // video x = 864 (right target Battlecruiser, 512 px east)
+
+// Upper showcase Yamato Gun (#30 / flingy #158) tuning (does not affect Photon Cannon #80/#160).
+const WEAPON_MAX_RANGE_BASE = 0x657470;
+const WEAPON_YAMATO         = 30;
+const YAMATO_RANGE          = 560;     // edge-to-edge 438 px <= 560 px -> fires in place
+const FLINGY_TOP_SPEED_BASE = 0x6C9EF8;
+const FLINGY_YAMATO         = 158;
+const YAMATO_SLOW_SPEED     = 1365;    // 5.33 px/f -> 512 px / 5.33 = 96 frames (~4.00s)
+
+// Tech tables (SC 0..23, 24 bytes per player; tech #8 = Yamato Gun)
+const TECH_AVAIL      = 0x58CE24;
+const TECH_RESEARCHED = 0x58CF44;
+const TECH_YAMATO     = 8;
+
+// Unit IDs
+const BATTLECRUISER = 12;
+const REVEALER      = 101;
+const DEPOT         = 109;
+const PYLON         = 156;
+const CANNON        = 162;
+
+// Order IDs
+const ORDER_HOLD   = 107;
+const ORDER_YAMATO = 113;
+
+// Status flags
+const INVINCIBLE     = 0x04000000;
+const UNPOWERED_MASK = 0x00000C00;     // DoodadStatesThing | Disabled
+
+// Unit full stats (fixed-point x256)
+const CANNON_HP = 25600;       // 100 HP
+const CANNON_SH = 25600;       // 100 Shield
+const BC_HP     = 128000;      // 500 HP
+const BC_ENERGY = 51200;       // 200 Energy (Yamato costs 150 = 38400)
+
+// Synchronous input channel
+const ALLIES = 0x58D634;       // Player Alliances, P1 row
+const KEYS   = 0x596A18;       // Virtual Key Array (local)
+const INPUT  = Db(8);
+const keyDown = EUDArray(3);
+const hud = StringBuffer(1024);
+
+// 10 Photon Cannons on 32 px building grid: 0..4 = P1 Red (left), 5..9 = P2 Blue (right).
+// Arrowhead 2-front + 3-back symmetry: front-to-front 192 px (6 tiles), back-to-front
+// 256 px (8 tiles, edge-to-edge 216 px <= 224 px stock range) -> all 10 cannons fire!
+// Bottom row center y=1024 (bottom edge y=1044 -> video y=378 <= 380).
+const CAN_X = [
+    896, 896, 832, 832, 832,
+    1088, 1088, 1152, 1152, 1152
+];
+const CAN_Y = [
+    928, 992, 896, 960, 1024,
+    928, 992, 896, 960, 1024
+];
+
+// Symmetric Pylons behind each battery (outside enemy 224 px range, well inside psi matrix).
+const PYL_LX = 736;
+const PYL_RX = 1248;
+const PYL_Y  = 960;
+
+const cannons = EUDArray(10);
+var cannonCount;
+var bcLeft, bcRight;
+
+var tick, act, ready, errors, request;
+var pendingPylons, pendingUnits, pendingArm;
+var upperState, chargeAge, sawFreeSlot;
+var curBullets, prevBullets, peakBullets, bulletTransitions;
+var yamatoLocked;
+var arenaHits, act1Hits, act2LockFrames, act2LockPeak, act2LowerHits, upperHits, act3LowerHits;
+var act2Retries, act1UpperHits;
+var cannonsAlive, cannonsUnpowered, upperAlive, yamatoTopSpeed, yamatoMaxRange;
+
+function aimCamera() {
+    setloc(WORK, CAM_X - 16, CAM_Y - 16, CAM_X + 16, CAM_Y + 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function make(uid, owner, x, y) {
+    setloc(WORK, x - 8, y - 8, x + 8, y + 8);
+    var u = dwread(0x628438);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(0x628438) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function setHold(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_HOLD);
+}
+
+function orderYamato(caster, target) {
+    if (!alive(caster) || !alive(target)) return;
+    wwrite(caster + 0xA2, BC_ENERGY);
+    bwrite(caster + 0x57, 0);
+    dwwrite(caster + 0x58, dwread(target + 0x28));
+    dwwrite(caster + 0x5C, target);
+    bwrite(caster + 0x4E, 0);
+    bwrite(caster + 0x4D, ORDER_YAMATO);
+}
+
+// Synchronous [J]/[K]/[L] key transport using unused alliance slots P7 and P8.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var key = 0; key < 3; key++) {
+            if (bread(KEYS + 0x4A + key) != 0) {
+                if (!keyDown[key]) sendRequest(key + 1);
+                keyDown[key] = 1;
+            } else {
+                keyDown[key] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    RemoveUnit(CANNON, P1);
+    RemoveUnit(CANNON, P2);
+    RemoveUnit(PYLON, P1);
+    RemoveUnit(PYLON, P2);
+    RemoveUnit(BATTLECRUISER, P3);
+    RemoveUnit(BATTLECRUISER, P4);
+    for (var i = 0; i < 10; i++) cannons[i] = 0;
+    cannonCount = 0;
+    bcLeft = 0;
+    bcRight = 0;
+}
+
+function resetMetrics() {
+    arenaHits = 0;
+    act1Hits = 0;
+    act2LockFrames = 0;
+    act2LockPeak = 0;
+    act2LowerHits = 0;
+    upperHits = 0;
+    act3LowerHits = 0;
+    act2Retries = 0;
+    act1UpperHits = 0;
+    yamatoLocked = 0;
+    upperState = 0;
+    chargeAge = 0;
+    sawFreeSlot = 0;
+    bulletTransitions = 0;
+    cannonsUnpowered = 0;
+    prevBullets = T.activeBullets();
+    curBullets = prevBullets;
+    ready = 0;
+}
+
+function startAct1() {
+    act = 1;
+    clearArena();
+    resetMetrics();
+    pendingPylons = 1;
+    aimCamera();
+}
+
+// Spawn Pylons 1 frame ahead of Photon Cannons so psi power is active immediately.
+function buildPylons() {
+    pendingPylons = 0;
+    spawn(PYLON, P1, PYL_LX, PYL_Y);
+    spawn(PYLON, P2, PYL_RX, PYL_Y);
+    pendingUnits = 1;
+}
+
+function buildUnits() {
+    pendingUnits = 0;
+    for (var i = 0; i < 10; i++) {
+        var owner = P1;
+        if (i >= 5) owner = P2;
+        var u = spawn(CANNON, owner, CAN_X[i], CAN_Y[i]);
+        if (u != 0) {
+            cannons[cannonCount] = u;
+            cannonCount += 1;
+        }
+    }
+    bcLeft  = spawn(BATTLECRUISER, P3, UP_BC_LX, UP_Y);
+    bcRight = spawn(BATTLECRUISER, P4, UP_BC_RX, UP_Y);
+    // Hold both Battlecruisers immediately on spawn frame so Act 1 never fires a stray shot.
+    setHold(bcLeft);
+    setHold(bcRight);
+    if (alive(bcLeft)) {
+        wwrite(bcLeft + 0xA2, BC_ENERGY);
+        bwrite(bcLeft + 0x55, 30);
+        bwrite(bcLeft + 0x56, 30);
+    }
+    if (alive(bcRight)) {
+        bwrite(bcRight + 0x55, 30);
+        bwrite(bcRight + 0x56, 30);
+    }
+    pendingArm = 1;
+}
+
+function armArena() {
+    pendingArm = 0;
+    setHold(bcLeft);
+    setHold(bcRight);
+    yamatoTopSpeed = dwread(FLINGY_TOP_SPEED_BASE + FLINGY_YAMATO * 4);
+    yamatoMaxRange = dwread(WEAPON_MAX_RANGE_BASE + WEAPON_YAMATO * 4);
+    if (cannonCount == 10 && alive(bcLeft) && alive(bcRight) && errors == 0) ready = 1;
+}
+
+function triggerAct2() {
+    if (ready == 0) return;
+    act = 2;
+    upperState = 1;
+    chargeAge = 0;
+    sawFreeSlot = 0;
+    yamatoLocked = 0;
+    act2LockFrames = 0;
+    act2LockPeak = 0;
+    act2LowerHits = 0;
+    upperHits = 0;
+    act3LowerHits = 0;
+    act2Retries = 0;
+    setHold(bcRight);
+    orderYamato(bcLeft, bcRight);
+}
+
+function tickBullets() {
+    curBullets = T.activeBullets();
+    if (curBullets > peakBullets) peakBullets = curBullets;
+    if (curBullets > 1) errors += 1;
+    if (curBullets > prevBullets) bulletTransitions += curBullets - prevBullets;
+    prevBullets = curBullets;
+}
+
+function tickCannons() {
+    var living = 0;
+    var unpow = 0;
+    var hitThisTick = 0;
+    for (var i = 0; i < cannonCount; i++) {
+        var u = cannons[i];
+        if (u == 0) continue;
+        if (!alive(u)) {
+            errors += 1;
+            cannons[i] = 0;
+            continue;
+        }
+        living += 1;
+        if ((dwread(u + 0xDC) & UNPOWERED_MASK) != 0) unpow += 1;
+        var sh = dwread(u + 0x60);
+        var hp = dwread(u + 0x08);
+        if (sh < CANNON_SH || hp < CANNON_HP) {
+            hitThisTick += 1;
+            dwwrite(u + 0x60, CANNON_SH);
+            dwwrite(u + 0x08, CANNON_HP);
+        }
+    }
+    cannonsAlive = living;
+    cannonsUnpowered = unpow;
+    if (hitThisTick > 0) {
+        arenaHits += hitThisTick;
+        if (act == 1) act1Hits += hitThisTick;
+        else if (act == 2 && yamatoLocked != 0) act2LowerHits += hitThisTick;
+        else if (act == 3) act3LowerHits += hitThisTick;
+    }
+}
+
+function nudgeCannonsCooldown() {
+    for (var i = 0; i < cannonCount; i++) {
+        var u = cannons[i];
+        if (alive(u) && bread(u + 0x55) < 4) bwrite(u + 0x55, 4);
+    }
+}
+
+function tickUpper() {
+    var ua = 0;
+    if (alive(bcLeft)) {
+        ua += 1;
+        // Suppress Battlecruiser laser batteries permanently; only Yamato fires in Act 2.
+        bwrite(bcLeft + 0x55, 30);
+        bwrite(bcLeft + 0x56, 30);
+    }
+    if (alive(bcRight)) {
+        ua += 1;
+        bwrite(bcRight + 0x55, 30);
+        bwrite(bcRight + 0x56, 30);
+    }
+    upperAlive = ua;
+    if (ua < 2) {
+        if (ready != 0) errors += 1;
+        return;
+    }
+
+    // Detect real Yamato Gun detonation on the right Battlecruiser and refill HP for replays.
+    var rhp = dwread(bcRight + 0x08);
+    if (rhp < BC_HP) {
+        if (act == 1) {
+            act1UpperHits += 1;
+        } else if (upperState == 3 || upperState == 4) {
+            upperHits += 1;
+        }
+        dwwrite(bcRight + 0x08, BC_HP);
+    }
+
+    if (upperState == 0) return;
+
+    // State 1: Wait for left Battlecruiser to finish turning east and begin Yamato charge
+    // (orderState 2 spawns the 160x160 red charging orb overlay for 44 frames).
+    if (upperState == 1) {
+        if (bread(bcLeft + 0x4D) != ORDER_YAMATO) {
+            orderYamato(bcLeft, bcRight);
+            return;
+        }
+        if (bread(bcLeft + 0x4E) == 2) {
+            upperState = 2;
+            chargeAge = 0;
+            sawFreeSlot = 0;
+        }
+        return;
+    }
+
+    // State 2: Charging Yamato orb (44 frames until castspell).
+    // From chargeAge >= 18, hold lower cannon cooldowns so any in-progress cannon attack
+    // animation (<=7f) and orb flight (<=12f) finish completely before chargeAge == 38.
+    // From chargeAge >= 38, the single slot is guaranteed empty (sawFreeSlot = 1), so
+    // the next bullet creation at chargeAge ~= 44 is 100% the Yamato blast.
+    if (upperState == 2) {
+        chargeAge += 1;
+        if (chargeAge >= 18) {
+            nudgeCannonsCooldown();
+        }
+        if (chargeAge >= 38) {
+            if (curBullets == 0) {
+                sawFreeSlot = 1;
+            } else if (sawFreeSlot != 0) {
+                // Yamato blast claimed the single bullet slot!
+                // Immediately release lower cannons so all 10 fire blanks during the 4.0s crossing.
+                upperState = 3;
+                yamatoLocked = 1;
+                act2LockFrames = 0;
+                act2LowerHits = 0;
+                return;
+            }
+        }
+        if (chargeAge >= 60) {
+            // Defensive retry if Yamato somehow failed to claim the slot.
+            act2Retries += 1;
+            upperState = 1;
+            setHold(bcLeft);
+            orderYamato(bcLeft, bcRight);
+        }
+        return;
+    }
+
+    // State 3: Huge red Yamato blast glides 512 px west-to-east (~96 frames = 4.00s)
+    // locking the single bullet slot while all 10 Photon Cannons below fire 0 orbs.
+    if (upperState == 3) {
+        if (bread(bcLeft + 0x4D) != ORDER_YAMATO && bread(bcLeft + 0x4D) != ORDER_HOLD) {
+            setHold(bcLeft);
+        }
+        if (curBullets >= 1) {
+            act2LockFrames += 1;
+            if (act2LockFrames > act2LockPeak) act2LockPeak = act2LockFrames;
+            return;
+        }
+        // Slot freed right after Yamato detonation -> transition cleanly to Act 3!
+        if (act2LockFrames >= 60) {
+            yamatoLocked = 0;
+            act = 3;
+            upperState = 4;
+            setHold(bcLeft);
+            setHold(bcRight);
+            return;
+        }
+        act2Retries += 1;
+        yamatoLocked = 0;
+        upperState = 1;
+        setHold(bcLeft);
+        orderYamato(bcLeft, bcRight);
+        return;
+    }
+
+    // State 4: Keep upper Battlecruisers parked in Act 3.
+    if (bread(bcLeft + 0x4D) != ORDER_HOLD) setHold(bcLeft);
+    if (bread(bcRight + 0x4D) != ORDER_HOLD) setHold(bcRight);
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 6) {
+        startAct1();
+        return;
+    }
+    if (act == 0) return;
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1 || r == 3) {
+            startAct1();
+            return;
+        } else if (r == 2) {
+            triggerAct2();
+        }
+    }
+
+    if (pendingPylons != 0) {
+        buildPylons();
+        return;
+    }
+    if (pendingUnits != 0) {
+        buildUnits();
+        return;
+    }
+    if (pendingArm != 0) {
+        armArena();
+    }
+
+    tickBullets();
+    tickCannons();
+    tickUpper();
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+
+    // Tune only Yamato Gun (#30 / flingy #158) for the 512 px 4.0s upper-lane crossing.
+    dwwrite(WEAPON_MAX_RANGE_BASE + WEAPON_YAMATO * 4, YAMATO_RANGE);
+    dwwrite(FLINGY_TOP_SPEED_BASE + FLINGY_YAMATO * 4, YAMATO_SLOW_SPEED);
+
+    // Enable Yamato Gun tech (#8) for P3 (index 2).
+    bwrite(TECH_AVAIL + 2 * 24 + TECH_YAMATO, 1);
+    bwrite(TECH_RESEARCHED + 2 * 24 + TECH_YAMATO, 1);
+
+    // P1 <-> P2 are enemies (lower Photon Cannon duel).
+    // P3 <-> P4 are enemies (upper Battlecruiser Yamato lane).
+    // Upper and lower pairs are allied so there is zero cross-fire.
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P3, Ally);
+    SetAllianceStatus(P4, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P3, Ally);
+    SetAllianceStatus(P4, Ally);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P4, Enemy);
+    setcurpl(P4);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Map revealers: full viewport visibility for P1 + target visibility at x=1256 for P3
+    // (512 px exceeds Battlecruiser's 352 px sight range).
+    setloc(WORK, 672, 928, 704, 960);
+    CreateUnit(1, REVEALER, WORK, P1);
+    setloc(WORK, 1296, 928, 1328, 960);
+    CreateUnit(1, REVEALER, WORK, P1);
+    setloc(WORK, 984, 688, 1016, 720);
+    CreateUnit(1, REVEALER, WORK, P1);
+    setloc(WORK, UP_BC_RX - 16, UP_Y - 16, UP_BC_RX + 16, UP_Y + 16);
+    CreateUnit(1, REVEALER, WORK, P3);
+
+    // Off-screen invincible Depot anchors keep all 4 players alive across resets
+    // (using Depot for all 4 so RemoveUnit(PYLON, P1/P2) never removes an anchor).
+    const a1 = make(DEPOT, P1, 160, 160);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | INVINCIBLE);
+    const a2 = make(DEPOT, P2, 288, 160);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | INVINCIBLE);
+    const a3 = make(DEPOT, P3, 416, 160);
+    if (a3 != 0) dwwrite(a3 + 0xDC, dwread(a3 + 0xDC) | INVINCIBLE);
+    const a4 = make(DEPOT, P4, 544, 160);
+    if (a4 != 0) dwwrite(a4 + 0xDC, dwread(a4 + 0xDC) | INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, act,               201);
+    SetDeaths(P8, SetTo, ready,             202);
+    SetDeaths(P8, SetTo, T.isCommitted(),   203);
+    SetDeaths(P8, SetTo, curBullets,        204);
+    SetDeaths(P8, SetTo, peakBullets,       205);
+    SetDeaths(P8, SetTo, arenaHits,         206);
+    SetDeaths(P8, SetTo, act1Hits,          207);
+    SetDeaths(P8, SetTo, yamatoLocked,      208);
+    SetDeaths(P8, SetTo, act2LockFrames,    209);
+    SetDeaths(P8, SetTo, act2LowerHits,     210);
+    SetDeaths(P8, SetTo, upperHits,         211);
+    SetDeaths(P8, SetTo, act3LowerHits,     212);
+    SetDeaths(P8, SetTo, errors,            213);
+    SetDeaths(P8, SetTo, cannonsAlive,      214);
+    SetDeaths(P8, SetTo, upperState,        215);
+    SetDeaths(P8, SetTo, upperAlive,        216);
+    SetDeaths(P8, SetTo, bulletTransitions, 217);
+    SetDeaths(P8, SetTo, yamatoTopSpeed,    218);
+    SetDeaths(P8, SetTo, yamatoMaxRange,    219);
+    SetDeaths(P8, SetTo, chargeAge,         220);
+    SetDeaths(P8, SetTo, act2LockPeak,      221);
+    SetDeaths(P8, SetTo, act2Retries,       222);
+    SetDeaths(P8, SetTo, act1UpperHits,     223);
+    SetDeaths(P8, SetTo, cannonsUnpowered,  224);
+}
+
+function drawHud() {
+    observe();
+    if (act == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        hud.printfAt(9, "\x03Mode: \x071-Slot Ping-Pong\x04 | Active Bullets: {}/1 | Arena Hits: {}",
+            curBullets, act1Hits);
+        hud.printAt(10, "\x07[J] 5v5 Photon Ping-Pong   \x04[K] Upper Yamato Lock   \x04[L] Reset");
+    } else if (act == 2) {
+        if (yamatoLocked != 0) {
+            hud.printfAt(9, "\x03Mode: \x07Upper Yamato Lock\x04 | Active Bullets: {}/1 | Arena Hits: +{}",
+                curBullets, act2LowerHits);
+        } else {
+            hud.printfAt(9, "\x03Mode: \x07Charging Yamato\x04 | Active Bullets: {}/1 | Arena Hits: {}",
+                curBullets, arenaHits);
+        }
+        hud.printAt(10, "\x04[J] 5v5 Photon Ping-Pong   \x07[K] Upper Yamato Lock   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Mode: \x07Slot Released!\x04 | Active Bullets: {}/1 | Resumed Hits: +{}",
+            curBullets, act3LowerHits);
+        hud.printAt(10, "\x04[J] 5v5 Photon Ping-Pong   \x04[K] Upper Yamato Lock   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

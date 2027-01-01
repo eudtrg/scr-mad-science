@@ -1,0 +1,882 @@
+// Reverse-Launch & Tomahawk Cruise Nuclear Missile Showcase (Bright Golden Desert):
+//   [H] Scene 1 (Downward Silo Reverse Launch + Horizontal Tomahawk Cruise):
+//       On-screen Silo launches a Nuclear Missile straight downward into the ground
+//       (dim14.top = siloY + 180 = 1044 at slow launch speed 1400 for ~1.5s visibility),
+//       then emerges from the right edge (dim14.left = 1336, dim14.top = 928, restored on
+//       state 5) and cruises 544px dead horizontal straight into the left enemy fortress!
+//   [J] Scene 2 (Anti-Gravity Upward Launch):
+//       Nuclear Missile emerges from the bottom edge (dim14.top = 1076, left = 7, restored
+//       on state 5) and rockets straight UP (dy = -240px) against gravity into the top base!
+//   [K] Scene 3 (4-Missile Fan-Spread Tomahawk Salvo — Multi-Angle Cruise Showcase):
+//       4 Nuclear Missiles burst simultaneously from the right flank (1328, 928) fanning out
+//       across 4 distinct headings (10:30 NW, 9:45 WNW, 9:00 W, 8:15 WSW) in a cascading
+//       4-outpost nuclear carpet-bombing finale!
+//   [L] Reset: Restores stock dim14 & cleanly restarts Scene 1.
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_ARENA = $L("Location 2");
+
+// Camera centered at (1024, 976): screen_x = world_x - 704, screen_y = world_y - 785
+// Safe stage world_y: [836 .. 1011]
+const CAM_X = 1024;
+const CAM_Y =  976;
+
+// Arena cleanup box (strictly excludes off-screen north silos y<=128 and south depots y>=1760)
+const ARENA_L =  640;
+const ARENA_T =  680;
+const ARENA_R = 1440;
+const ARENA_B = 1240;
+
+// Flight profiles:
+//   - LAUNCH_SPEED 1400 (~5.5 px/f) makes Scene 1a downward silo plunge clearly visible for ~1.5s
+//   - CRUISE_SPEED 3000 (~11.7 px/f) + CRUISE_ACCEL 80 keeps horizontal/vertical/4x fan cruise crisp (~15s total)
+const LAUNCH_SPEED = 1400;
+const CRUISE_SPEED = 3000;
+const CRUISE_ACCEL =   80;
+
+// Off-screen North Silos (4 pairs, y = 48/64 -> ultra-fast 4-frame ascent)
+const OFF_CC_X   = [160, 416, 672, 928];
+const OFF_CC_Y   = 48;
+const OFF_SILO_X = [256, 512, 768, 1024];
+const OFF_SILO_Y = 64;
+
+// Scene 1 coordinates (on-screen right-top CC+Silo, left enemy fortress, center-right Ghost)
+const S1_CC_X        = 1152; const S1_CC_Y        = 848; // 4x3 exact tile-align (26*32+16) -> Silo docks at (1248, 864)
+const S1_SILO_X      = 1248; const S1_SILO_Y      = 864; // screen (544, 79)
+const S1_LAUNCH_TOP  = 1044; // +180px SOUTH of Silo -> ~1.5s downward plunge into Desert floor!
+const S1_TARGET_X    =  792; const S1_TARGET_Y    = 928; // screen ( 88, 143)
+const S1_SPAWN_X     = 1336; const S1_SPAWN_Y     = 928; // right edge horizontal cruise -> dx = -544px!
+const S1_GHOST_X     = 1064; const S1_GHOST_Y     = 960; // dist = 274px (< 352px range, > 256px splash)
+
+const S1_ENEMY_CNT = 9;
+const S1_ENEMY_UID = [125,  30,  30,  30, 124,   0,   0,   0,   0];
+const S1_ENEMY_X   = [792, 744, 840, 792, 752, 772, 812, 772, 812];
+const S1_ENEMY_Y   = [928, 904, 904, 968, 864, 892, 892, 956, 956];
+
+// Scene 2 coordinates (top-center enemy base, bottom anti-gravity vertical upward launch!)
+const S2_TARGET_X  = 1024; const S2_TARGET_Y  =  836; // screen (320,  51)
+const S2_SPAWN_Y   = 1076; // bottom launch -> dy = -240px straight UP (12 o'clock heading!)
+const S2_GHOST_X   =  800; const S2_GHOST_Y   =  960; // dist = 256px
+
+const S2_ENEMY_CNT = 9;
+const S2_ENEMY_UID = [ 106, 125,  125,  30,   30,   0,    0,    0,    0];
+const S2_ENEMY_X   = [1024, 912, 1136, 960, 1088, 992, 1056, 1012, 1036];
+const S2_ENEMY_Y   = [ 848, 864,  864, 916,  916, 916,  916,  916,  916];
+
+// Scene 3 coordinates (4-missile synchronized fan spread from right flank (1328, 928)!)
+const S3_SPAWN_X   = 1328; const S3_SPAWN_Y   = 928;
+const S3_TGT_X     = [1200,  976,  784,  944]; // 10:30 NW, 9:45 WNW, 9:00 W, 8:15 WSW!
+const S3_TGT_Y     = [ 832,  832,  928,  992];
+const S3_GHOST_X   = [1216, 1024,  864, 1072];
+const S3_GHOST_Y   = [1024, 1044, 1024, 1044];
+
+const S3_ENEMY_CNT = 20; // 4 outposts x 5 units (1 Bunker + 2 Sieged Tanks + 2 Marines each)
+const S3_ENEMY_UID = [
+    125, 30, 30, 0, 0,
+    125, 30, 30, 0, 0,
+    125, 30, 30, 0, 0,
+    125, 30, 30, 0, 0
+];
+const S3_ENEMY_X   = [
+    1200, 1168, 1232, 1184, 1216,
+     976,  944, 1008,  960,  992,
+     784,  752,  816,  768,  800,
+     944,  912,  976,  928,  960
+];
+const S3_ENEMY_Y   = [
+     832,  880,  880,  880,  880,
+     832,  880,  880,  880,  880,
+     928,  976,  976,  976,  976,
+     992,  944,  944,  944,  944
+];
+
+// Unit & Order IDs
+const UID_MARINE      =   0;
+const UID_GHOST       =   1;
+const UID_NUKE        =  14;
+const UID_SIEGED_TANK =  30;
+const UID_REVEALER    = 101;
+const UID_CC          = 106;
+const UID_SILO        = 108;
+const UID_DEPOT       = 109;
+const UID_TURRET      = 124;
+const UID_BUNKER      = 125;
+
+const ORD_NOTHING     =  23;
+const ORD_TRAIN       =  38;
+const ORD_HOLD        = 107;
+const ORD_NUKE_WAIT   = 124;
+const ORD_NUKE_LAUNCH = 125;
+const ORD_NUKE_GROUND = 128;
+const ORD_NUKE_TRACK  = 129;
+
+const UPG_OCULAR      = 20;
+const STATUS_INV      = 0x04000000;
+
+// Logical addresses
+const FIRST_EMPTY     = 0x628438;
+const FIRST_PUNIT     = 0x6283F8;
+const SCREEN_X        = 0x62848C;
+const SCREEN_Y        = 0x6284A8;
+const ALLIES          = 0x58D634;
+const KEYS            = 0x596A18;
+const UPG_SC_LEVEL    = 0x58D2B0;
+
+const SCENE_1 = 1;
+const SCENE_2 = 2;
+const SCENE_3 = 3;
+
+const VK_KEYS = [0x48, 0x4A, 0x4B, 0x4C]; // [H], [J], [K], [L]
+const INPUT   = Db(8);
+const keyDown = EUDArray(4);
+const hud     = StringBuffer(1024);
+
+// Persistent off-screen silos (used by Scenes 2 & 3)
+const offCC   = EUDArray(4);
+const offSilo = EUDArray(4);
+
+// Scene handles
+var cc1      = 0;
+var silo1    = 0;
+var ghost1   = 0;
+var nuke1    = 0;
+const enemies = EUDArray(20);
+var enemyCount = 0;
+
+var ghost2   = 0;
+var nuke2    = 0;
+
+const ghost3 = EUDArray(4);
+const nuke3  = EUDArray(4);
+const s3Head = EUDArray(4);
+const s3Det  = EUDArray(4);
+
+// State machine
+var tick            = 0;
+var scene           = SCENE_1;
+var sceneAge        = 0;
+var ready           = 0;
+var request         = 0;
+var resetCount      = 0;
+var errors          = 0;
+
+// Scene 1 internal flags & telemetry
+var s1Armed         = 0;
+var s1OrderSent     = 0;
+var s1RevArmed      = 0;
+var s1Phase         = 0; // 0=pre, 1=reversing, 2=orbit, 3=cruising, 4=done
+var s1OrbitTicks    = 0;
+var s1DimRestored   = 0;
+var s1LaunchStartY  = 0;
+var s1LaunchMaxY    = 0;
+var s1LaunchFrames  = 0;
+var s1CruiseStartX  = 0;
+var s1CruiseMinX    = 9999;
+var s1CruiseMaxDy   = 0;
+var s1CruiseHeading = 0;
+var s1Detonated     = 0;
+var s1EnemiesAlive  = 0;
+
+// Scene 2 internal flags & telemetry
+var s2Armed         = 0;
+var s2OrderSent     = 0;
+var s2Phase         = 0;
+var s2OrbitTicks    = 0;
+var s2ClimbStartY   = 0;
+var s2ClimbMinY     = 9999;
+var s2ClimbHeading  = 255;
+var s2Detonated     = 0;
+var s2EnemiesAlive  = 0;
+
+// Scene 3 internal flags & telemetry
+var s3Armed         = 0;
+var s3OrderSent     = 0;
+var s3VolleyFired   = 0;
+var s3Restored      = 0;
+var s3OrbitTicks    = 0;
+var s3Launched      = 0;
+var s3Detonated     = 0;
+var s3DistinctHead  = 0;
+var s3EnemiesAlive  = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function aimCamera() {
+    setBox(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    setBox(LOC_WORK, x, y, 8);
+    var u = dwread(FIRST_EMPTY);
+    if (u == 0) {
+        errors = uid;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(FIRST_EMPTY) == u) {
+        errors = uid;
+        return 0;
+    }
+    var curUid = wread(u + 0x64);
+    if (uid == UID_SIEGED_TANK && curUid == 31) u = dwread(u + 0x70);
+    if (u == 0 || wread(u + 0x64) != uid) {
+        errors = uid;
+        return 0;
+    }
+    return u;
+}
+
+function spawnInv(uid, owner, x, y) {
+    var u = spawnUnit(uid, owner, x, y);
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INV);
+    return u;
+}
+
+function pacifyUnit(u) {
+    if (T.isAlive(u) == 0) return;
+    bwrite(u + 0x55, 60);
+    bwrite(u + 0x56, 60);
+    dwwrite(u + 0x5C, 0);
+    var sub = dwread(u + 0x70);
+    if (sub != 0 && T.isAlive(sub) == 1) {
+        bwrite(sub + 0x55, 60);
+        bwrite(sub + 0x56, 60);
+        dwwrite(sub + 0x5C, 0);
+    }
+}
+
+function orderGround(u, ord, tx, ty) {
+    if (T.isAlive(u) == 0) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+// Fast vanilla silo arming via Order 124 (NukeWait) + secOrder 38 (Train Nuclear Missile)
+function tickSiloArm(silo) {
+    if (T.isAlive(silo) == 0 || wread(silo + 0x64) != UID_SILO) return 0;
+    if (dwread(silo + 0xD4) != 0) return 1;
+    if (bread(silo + 0x4D) != ORD_NUKE_WAIT) {
+        bwrite(silo + 0x4D, ORD_NUKE_WAIT);
+        bwrite(silo + 0x4E, 0);
+    }
+    var bNuke = dwread(silo + 0xEC);
+    if (bNuke != 0 && dwread(bNuke + 0x0C) != 0 && wread(bNuke + 0x64) == UID_NUKE) {
+        if (bread(silo + 0x4E) == 1 && wread(bNuke + 0xAC) > 1) {
+            wwrite(bNuke + 0xAC, 1);
+        }
+        return 0;
+    }
+    if (bread(silo + 0x4E) == 0 && bread(silo + 0xA6) != ORD_TRAIN) {
+        var slot = bread(silo + 0xA4);
+        wwrite(silo + 0x98 + slot * 2, UID_NUKE);
+        bwrite(silo + 0xA6, ORD_TRAIN);
+    }
+    return 0;
+}
+
+function disarmSilo(silo) {
+    if (T.isAlive(silo) == 0) return;
+    var nk = dwread(silo + 0xD0);
+    if (nk != 0 && T.isAlive(nk) == 1 && wread(nk + 0x64) == UID_NUKE) {
+        dwwrite(silo + 0xD0, 0);
+        bwrite(silo + 0xD4, 0);
+        setBox(LOC_WORK, wread(nk + 0x28), wread(nk + 0x2A), 32);
+        RemoveUnitAt(All, UID_NUKE, LOC_WORK, P1);
+    }
+    bwrite(silo + 0xA6, ORD_NOTHING);
+}
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 10;
+    links |= ((n >> 1) & 1) << 12;
+    links |= ((n >> 2) & 1) << 14;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 4; k++) {
+            if (bread(KEYS + VK_KEYS[k]) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 5) & 1)
+          + ((bread(ALLIES + 6) & 1) * 2)
+          + ((bread(ALLIES + 7) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 5, 0);
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        request = n;
+    }
+}
+
+function countAliveEnemies() {
+    var cnt = 0;
+    for (var i = 0; i < enemyCount; i++) {
+        if (T.isAlive(enemies[i]) == 1) cnt += 1;
+    }
+    return cnt;
+}
+
+function cancelAndClearNukes() {
+    T.restoreDim14();
+    var cur = dwread(FIRST_PUNIT);
+    var lim = 0;
+    while (cur != 0 && lim < 512) {
+        var nxt = dwread(cur + 0x6C);
+        if (T.isAlive(cur) == 1 && wread(cur + 0x64) == UID_NUKE) {
+            dwwrite(cur + 0x80, 0);
+            setBox(LOC_WORK, wread(cur + 0x28), wread(cur + 0x2A), 48);
+            RemoveUnitAt(All, UID_NUKE, LOC_WORK, P1);
+        }
+        cur = nxt;
+        lim += 1;
+    }
+    for (var i = 0; i < 4; i++) {
+        if (T.isAlive(offSilo[i]) == 1) {
+            dwwrite(offSilo[i] + 0xD0, 0);
+            bwrite(offSilo[i] + 0xD4, 0);
+            bwrite(offSilo[i] + 0xA6, ORD_NOTHING);
+        }
+    }
+}
+
+function clearArena() {
+    cancelAndClearNukes();
+    setloc(LOC_ARENA, ARENA_L, ARENA_T, ARENA_R, ARENA_B);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P12);
+
+    cc1 = 0; silo1 = 0; ghost1 = 0; nuke1 = 0;
+    ghost2 = 0; nuke2 = 0;
+    for (var i = 0; i < 4; i++) {
+        ghost3[i] = 0;
+        nuke3[i]  = 0;
+        s3Head[i] = 255;
+        s3Det[i]  = 0;
+    }
+    for (var j = 0; j < 20; j++) enemies[j] = 0;
+    enemyCount = 0;
+}
+
+function spawnEnemyOne(idx, uid, x, y) {
+    var u = spawnUnit(uid, P2, x, y);
+    enemies[idx] = u;
+    if (u != 0) {
+        if (uid == UID_CC) dwwrite(u + 0x08, 350 * 256);
+        pacifyUnit(u);
+    }
+}
+
+function setupScene1() {
+    clearArena();
+    T.restoreDim14();
+    T.setFlightProfile(LAUNCH_SPEED, CRUISE_ACCEL);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+
+    ready = 0;
+    s1Armed = 0; s1OrderSent = 0; s1RevArmed = 0; s1Phase = 0; s1OrbitTicks = 0;
+    s1DimRestored = 0; s1LaunchStartY = 0; s1LaunchMaxY = 0; s1LaunchFrames = 0;
+    s1CruiseStartX = 0; s1CruiseMinX = 9999; s1CruiseMaxDy = 0;
+    s1CruiseHeading = 0; s1Detonated = 0;
+
+    // On-screen Nuclear Silo first, then Command Center at (-96, -16) for automatic engine docking!
+    silo1  = spawnInv(UID_SILO,  P1, S1_SILO_X,  S1_SILO_Y);
+    cc1    = spawnInv(UID_CC,    P1, S1_CC_X,    S1_CC_Y);
+    tickSiloArm(silo1);
+    ghost1 = spawnInv(UID_GHOST, P1, S1_GHOST_X, S1_GHOST_Y);
+    pacifyUnit(ghost1);
+
+    enemyCount = S1_ENEMY_CNT;
+    for (var i = 0; i < S1_ENEMY_CNT; i++) {
+        spawnEnemyOne(i, S1_ENEMY_UID[i], S1_ENEMY_X[i], S1_ENEMY_Y[i]);
+    }
+    s1EnemiesAlive = countAliveEnemies();
+
+    scene = SCENE_1;
+    sceneAge = 0;
+    aimCamera();
+}
+
+function setupScene2() {
+    clearArena();
+    T.restoreDim14();
+    T.setFlightProfile(CRUISE_SPEED, CRUISE_ACCEL);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+
+    ready = 0;
+    s2Armed = 0; s2OrderSent = 0; s2Phase = 0; s2OrbitTicks = 0;
+    s2ClimbStartY = 0; s2ClimbMinY = 9999; s2ClimbHeading = 255; s2Detonated = 0;
+
+    ghost2 = spawnInv(UID_GHOST, P1, S2_GHOST_X, S2_GHOST_Y);
+    pacifyUnit(ghost2);
+
+    enemyCount = S2_ENEMY_CNT;
+    for (var i = 0; i < S2_ENEMY_CNT; i++) {
+        spawnEnemyOne(i, S2_ENEMY_UID[i], S2_ENEMY_X[i], S2_ENEMY_Y[i]);
+    }
+    s2EnemiesAlive = countAliveEnemies();
+
+    scene = SCENE_2;
+    sceneAge = 0;
+    aimCamera();
+}
+
+function setupScene3() {
+    clearArena();
+    T.restoreDim14();
+    T.setFlightProfile(CRUISE_SPEED, CRUISE_ACCEL);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+
+    ready = 0;
+    s3Armed = 0; s3OrderSent = 0; s3VolleyFired = 0; s3Restored = 0; s3OrbitTicks = 0;
+    s3Launched = 0; s3Detonated = 0; s3DistinctHead = 0;
+
+    for (var i = 0; i < 4; i++) {
+        ghost3[i] = spawnInv(UID_GHOST, P1, S3_GHOST_X[i], S3_GHOST_Y[i]);
+        pacifyUnit(ghost3[i]);
+    }
+
+    enemyCount = S3_ENEMY_CNT;
+    for (var j = 0; j < S3_ENEMY_CNT; j++) {
+        spawnEnemyOne(j, S3_ENEMY_UID[j], S3_ENEMY_X[j], S3_ENEMY_Y[j]);
+    }
+    s3EnemiesAlive = countAliveEnemies();
+
+    scene = SCENE_3;
+    sceneAge = 0;
+    aimCamera();
+}
+
+function stepScene1() {
+    for (var i = 0; i < enemyCount; i++) pacifyUnit(enemies[i]);
+    pacifyUnit(ghost1);
+
+    if (s1Armed == 0) {
+        if (tickSiloArm(silo1) == 1) {
+            s1Armed = 1;
+            ready   = 1;
+            aimCamera();
+        }
+        return;
+    }
+
+    // Launch with stock dim14 so nuke starts at exact silo Y=864; arm reverse plunge on state 0!
+    if (s1OrderSent == 0) {
+        if (sceneAge < 14) return;
+        T.restoreDim14();
+        orderGround(ghost1, ORD_NUKE_GROUND, S1_TARGET_X, S1_TARGET_Y);
+        s1OrderSent = 1;
+        return;
+    }
+
+    // Grab active Nuclear Missile pointer from Ghost+0x80 once NukeTrack begins
+    if (nuke1 == 0 && T.isAlive(ghost1) == 1) {
+        var gOrd = T.getOrder(ghost1);
+        if (gOrd == ORD_NUKE_TRACK) {
+            var np = dwread(ghost1 + 0x80);
+            if (T.isAlive(np) == 1 && wread(np + 0x64) == UID_NUKE) {
+                nuke1 = np;
+                s1LaunchStartY = T.getY(np);
+                s1LaunchMaxY   = s1LaunchStartY;
+            }
+        } else if (gOrd == ORD_NUKE_GROUND) {
+            bwrite(ghost1 + 0x85, 0);
+        }
+    }
+
+    if (nuke1 != 0) {
+        if (T.isAlive(nuke1) == 1 && T.getOrder(nuke1) == ORD_NUKE_LAUNCH) {
+            var st = T.getOrderState(nuke1);
+            var nx = T.getX(nuke1);
+            var ny = T.getY(nuke1);
+
+            if (st == 0) {
+                // Hold movement for this single state-0 tick so case 0 writes moveTargetY = 1044
+                // without boundary clamping teleporting the warhead away from silo Y = 864!
+                if (s1RevArmed == 0) {
+                    T.armReverseLaunch(nuke1, S1_LAUNCH_TOP);
+                    s1RevArmed = 1;
+                }
+            } else if (st == 1 || st == 2) {
+                // Immediately restore stock dim14 & resume movement on state 1 -> ~1.5s smooth plunge!
+                if (s1Phase == 0) {
+                    T.releaseReverseLaunch(nuke1);
+                    s1Phase = 1;
+                }
+                if (ny > s1LaunchMaxY) s1LaunchMaxY = ny;
+                if (ny < S1_LAUNCH_TOP - 4) s1LaunchFrames += 1;
+            } else if (st == 4) {
+                // Switch to cruise speed 3000 & set horizontal East-edge spawn (1336, 928)
+                s1OrbitTicks += 1;
+                if (s1OrbitTicks == 4) {
+                    T.setFlightProfile(CRUISE_SPEED, CRUISE_ACCEL);
+                    T.setDim14(S1_SPAWN_X, S1_SPAWN_Y);
+                    bwrite(nuke1 + 0x4F, bread(nuke1 + 0x4F) | 2);
+                    s1Phase = 2;
+                }
+            } else if (st == 5) {
+                // Immediately restore stock dim14 & release clamped moveTarget BEFORE movement runs!
+                if (s1Phase != 3) {
+                    T.releaseCruiseTarget(nuke1);
+                    s1DimRestored  = 1;
+                    s1CruiseStartX = nx;
+                    s1CruiseMinX   = nx;
+                    s1Phase        = 3;
+                }
+                if (nx < s1CruiseMinX) s1CruiseMinX = nx;
+                var dy = absDiff(ny, S1_TARGET_Y);
+                if (dy > s1CruiseMaxDy) s1CruiseMaxDy = dy;
+                // Sample heading mid-flight after initial 1-tick turn from 0x80 -> 0xC0 (9 o'clock!)
+                if (nx <= S1_SPAWN_X - 48 && nx >= S1_TARGET_X + 48) {
+                    s1CruiseHeading = T.getHeading(nuke1);
+                }
+            } else if (st == 6) {
+                s1Detonated = 1;
+                s1Phase = 4;
+            }
+        } else if (s1Phase == 3) {
+            s1Detonated = 1;
+            s1Phase = 4;
+        }
+    }
+
+    s1EnemiesAlive = countAliveEnemies();
+}
+
+function stepScene2() {
+    for (var i = 0; i < enemyCount; i++) pacifyUnit(enemies[i]);
+    pacifyUnit(ghost2);
+
+    if (s2Armed == 0) {
+        if (tickSiloArm(offSilo[0]) == 1) {
+            s2Armed = 1;
+            ready   = 1;
+            aimCamera();
+        }
+        return;
+    }
+
+    if (s2OrderSent == 0) {
+        T.restoreDim14();
+        orderGround(ghost2, ORD_NUKE_GROUND, S2_TARGET_X, S2_TARGET_Y);
+        s2OrderSent = 1;
+        return;
+    }
+
+    if (nuke2 == 0 && T.isAlive(ghost2) == 1) {
+        var gOrd = T.getOrder(ghost2);
+        if (gOrd == ORD_NUKE_TRACK) {
+            var np = dwread(ghost2 + 0x80);
+            if (T.isAlive(np) == 1 && wread(np + 0x64) == UID_NUKE) {
+                nuke2 = np;
+            }
+        } else if (gOrd == ORD_NUKE_GROUND) {
+            bwrite(ghost2 + 0x85, 0);
+        }
+    }
+
+    if (nuke2 != 0) {
+        if (T.isAlive(nuke2) == 1 && T.getOrder(nuke2) == ORD_NUKE_LAUNCH) {
+            var st = T.getOrderState(nuke2);
+            var ny = T.getY(nuke2);
+
+            if (st == 1 && bread(nuke2 + 0x54) > 45) {
+                bwrite(nuke2 + 0x54, 45);
+            } else if (st == 2 && bread(nuke2 + 0x54) > 0) {
+                bwrite(nuke2 + 0x54, 0);
+            } else if (st == 4) {
+                s2OrbitTicks += 1;
+                if (s2OrbitTicks == 4) {
+                    // Bottom anti-gravity spawn: left=7 (vanilla X=targetX), top=1076 (below targetY=836!)
+                    T.setDim14(T.STOCK_LEFT, S2_SPAWN_Y);
+                    bwrite(nuke2 + 0x4F, bread(nuke2 + 0x4F) | 2);
+                    s2Phase = 2;
+                }
+            } else if (st == 5) {
+                if (s2Phase != 3) {
+                    T.releaseCruiseTarget(nuke2);
+                    s2ClimbStartY = ny;
+                    s2ClimbMinY   = ny;
+                    s2Phase       = 3;
+                }
+                if (ny < s2ClimbMinY) s2ClimbMinY = ny;
+                if (ny <= S2_SPAWN_Y - 40 && ny >= S2_TARGET_Y + 40) {
+                    var h2 = T.getHeading(nuke2);
+                    s2ClimbHeading = (h2 <= 128) ? h2 : (256 - h2);
+                }
+            } else if (st == 6) {
+                s2Detonated = 1;
+                s2Phase = 4;
+            }
+        } else if (s2Phase == 3) {
+            s2Detonated = 1;
+            s2Phase = 4;
+        }
+    }
+
+    s2EnemiesAlive = countAliveEnemies();
+}
+
+function countDistinctHeadings() {
+    var cnt = 0;
+    for (var i = 0; i < 4; i++) {
+        var h = s3Head[i];
+        if (h == 255) continue;
+        var dup = 0;
+        for (var j = 0; j < i; j++) {
+            if (s3Head[j] != 255 && absDiff(s3Head[j], h) < 6) dup = 1;
+        }
+        if (dup == 0) cnt += 1;
+    }
+    return cnt;
+}
+
+function stepScene3() {
+    for (var e = 0; e < enemyCount; e++) pacifyUnit(enemies[e]);
+    for (var g = 0; g < 4; g++) pacifyUnit(ghost3[g]);
+
+    if (s3Armed == 0) {
+        var allReady = 1;
+        for (var s = 0; s < 4; s++) {
+            if (tickSiloArm(offSilo[s]) == 0) allReady = 0;
+        }
+        if (allReady == 1) {
+            s3Armed = 1;
+            ready   = 1;
+            aimCamera();
+        }
+        return;
+    }
+
+    if (s3OrderSent == 0) {
+        T.restoreDim14();
+        for (var k = 0; k < 4; k++) {
+            orderGround(ghost3[k], ORD_NUKE_GROUND, S3_TGT_X[k], S3_TGT_Y[k]);
+        }
+        s3OrderSent = 1;
+        return;
+    }
+
+    var allAtState4 = 1;
+    var launchedNow = 0;
+    var detNow      = 0;
+
+    for (var i = 0; i < 4; i++) {
+        if (nuke3[i] == 0 && T.isAlive(ghost3[i]) == 1) {
+            var gOrd = T.getOrder(ghost3[i]);
+            if (gOrd == ORD_NUKE_TRACK) {
+                var np = dwread(ghost3[i] + 0x80);
+                if (T.isAlive(np) == 1 && wread(np + 0x64) == UID_NUKE) {
+                    nuke3[i] = np;
+                }
+            } else if (gOrd == ORD_NUKE_GROUND) {
+                bwrite(ghost3[i] + 0x85, 0);
+            }
+        }
+
+        var nk = nuke3[i];
+        if (nk == 0) {
+            allAtState4 = 0;
+            continue;
+        }
+        if (T.isAlive(nk) == 1 && T.getOrder(nk) == ORD_NUKE_LAUNCH) {
+            var st = T.getOrderState(nk);
+            if (st == 1 && bread(nk + 0x54) > 45) bwrite(nk + 0x54, 45);
+            else if (st == 2 && bread(nk + 0x54) > 0) bwrite(nk + 0x54, 0);
+
+            if (st < 4) allAtState4 = 0;
+            if (st >= 5) {
+                launchedNow += 1;
+                if (st == 5) {
+                    var nx = T.getX(nk);
+                    if (nx <= S3_SPAWN_X - 36 && nx >= S3_TGT_X[i] + 24) {
+                        s3Head[i] = T.getHeading(nk);
+                    }
+                } else if (st == 6) {
+                    s3Det[i] = 1;
+                }
+            }
+        } else if (s3VolleyFired == 1) {
+            s3Det[i] = 1;
+            launchedNow += 1;
+        }
+        if (s3Det[i] == 1) detNow += 1;
+    }
+
+    // Wait until all 4 warheads reach state 4, then release all 4 on the EXACT same tick from (1328, 928)!
+    if (s3VolleyFired == 0 && allAtState4 == 1) {
+        s3OrbitTicks += 1;
+        if (s3OrbitTicks >= 4) {
+            T.setDim14(S3_SPAWN_X, S3_SPAWN_Y);
+            for (var m = 0; m < 4; m++) {
+                bwrite(nuke3[m] + 0x4F, bread(nuke3[m] + 0x4F) | 2);
+            }
+            s3VolleyFired = 1;
+        }
+    } else if (s3VolleyFired == 1 && s3Restored == 0 && launchedNow == 4) {
+        // Restore stock dim14 & release all 4 clamped moveTargets BEFORE movement runs!
+        for (var r = 0; r < 4; r++) {
+            T.releaseCruiseTarget(nuke3[r]);
+        }
+        s3Restored = 1;
+    }
+
+    if (launchedNow > s3Launched) s3Launched = launchedNow;
+    s3Detonated    = detNow;
+    s3DistinctHead = countDistinctHeadings();
+    s3EnemiesAlive = countAliveEnemies();
+}
+
+function initStage() {
+    T.saveStock();
+    T.restoreDim14();
+    T.setFlightProfile(LAUNCH_SPEED, CRUISE_ACCEL);
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    bwrite(ALLIES + 5, 0);
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+
+    // Grant Ocular Implants to P1 Ghosts (11-tile / 352px sight & range)
+    bwrite(UPG_SC_LEVEL + 0 * 46 + UPG_OCULAR, 1);
+
+    // Off-stage Map Revealers covering entire Desert runway (strictly outside arena clear box!)
+    setBox(LOC_WORK,  768,  656, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    setBox(LOC_WORK, 1024,  656, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    setBox(LOC_WORK, 1280,  656, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    setBox(LOC_WORK, 1456,  928, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    setBox(LOC_WORK,  768, 1264, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    setBox(LOC_WORK, 1024, 1264, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    setBox(LOC_WORK, 1280, 1264, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+
+    // Off-screen P1 supply (6 Depots = 48 + CCs -> plenty for 4x8 = 32 nuke supply) & P2 anchor
+    for (var d = 0; d < 6; d++) {
+        spawnInv(UID_DEPOT, P1, 144 + d * 112, 1808);
+    }
+    spawnInv(UID_DEPOT, P2, 144, 1936);
+
+    // 4 persistent off-screen north Silo + CC pairs (spawn Silo first for auto-dock) for Scenes 2 & 3
+    for (var i = 0; i < 4; i++) {
+        offSilo[i] = spawnInv(UID_SILO, P1, OFF_SILO_X[i], OFF_SILO_Y);
+        offCC[i]   = spawnInv(UID_CC,   P1, OFF_CC_X[i],   OFF_CC_Y);
+    }
+
+    setupScene1();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) setupScene1();
+        else if (r == 2) setupScene2();
+        else if (r == 3) setupScene3();
+        else if (r == 4) {
+            resetCount += 1;
+            setupScene1();
+        }
+        return;
+    }
+
+    sceneAge += 1;
+    if (scene == SCENE_1) stepScene1();
+    else if (scene == SCENE_2) stepScene2();
+    else stepScene3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, s1LaunchFrames,     199);
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, scene,              201);
+    SetDeaths(P8, SetTo, ready,              202);
+    SetDeaths(P8, SetTo, s1DimRestored,      203);
+    SetDeaths(P8, SetTo, s1LaunchStartY,     204);
+    SetDeaths(P8, SetTo, s1LaunchMaxY,       205);
+    SetDeaths(P8, SetTo, s1CruiseStartX,     206);
+    SetDeaths(P8, SetTo, s1CruiseMinX,       207);
+    SetDeaths(P8, SetTo, s1CruiseMaxDy,      208);
+    SetDeaths(P8, SetTo, s1CruiseHeading,    209);
+    SetDeaths(P8, SetTo, s1Detonated,        210);
+    SetDeaths(P8, SetTo, s1EnemiesAlive,     211);
+    SetDeaths(P8, SetTo, s2ClimbStartY,      212);
+    SetDeaths(P8, SetTo, s2ClimbMinY,        213);
+    SetDeaths(P8, SetTo, s2ClimbHeading,     214);
+    SetDeaths(P8, SetTo, s2Detonated,        215);
+    SetDeaths(P8, SetTo, s2EnemiesAlive,     216);
+    SetDeaths(P8, SetTo, s3Launched,         217);
+    SetDeaths(P8, SetTo, s3Detonated,        218);
+    SetDeaths(P8, SetTo, s3DistinctHead,     219);
+    SetDeaths(P8, SetTo, s3EnemiesAlive,     220);
+    SetDeaths(P8, SetTo, T.getDim14Left(),   221);
+    SetDeaths(P8, SetTo, T.getDim14Top(),    222);
+    SetDeaths(P8, SetTo, resetCount,         223);
+    SetDeaths(P8, SetTo, dwread(SCREEN_X),   224);
+    SetDeaths(P8, SetTo, dwread(SCREEN_Y),   225);
+    SetDeaths(P8, SetTo, errors,             226);
+    SetDeaths(P8, SetTo, sceneAge,           227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == SCENE_1) {
+        if (s1Phase >= 3) {
+            hud.printAt(9, "\x03Tomahawk Nuke Cruise: \x07Horizontal Low-Altitude Flight -> Direct Impact!");
+        } else {
+            hud.printAt(9, "\x03Reverse Silo Launch: \x07Downward Plunge Into Ground -> East Flank Cruise!");
+        }
+        hud.printAt(10, "\x07[H] Reverse + Horizontal   \x04[J] Anti-Gravity Climb   \x04[K] 4x Fan Salvo   \x04[L] Reset");
+    } else if (scene == SCENE_2) {
+        hud.printAt(9, "\x03Anti-Gravity Nuke Launch: \x07Vertical Upward Climb From Bottom Edge!");
+        hud.printAt(10, "\x04[H] Reverse + Horizontal   \x07[J] Anti-Gravity Climb   \x04[K] 4x Fan Salvo   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x034x Tomahawk Fan Salvo (Multi-Angle Cruise): \x07Blasts {}/4 \x04| Enemies Left: {}", s3Detonated, s3EnemiesAlive);
+        hud.printAt(10, "\x04[H] Reverse + Horizontal   \x04[J] Anti-Gravity Climb   \x07[K] 4x Fan Salvo   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

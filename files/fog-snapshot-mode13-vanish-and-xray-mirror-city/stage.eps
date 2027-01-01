@@ -1,0 +1,1078 @@
+// Fog-Snapshot Mode-13 Vanish & X-Ray Mirror City Stage (Desert ERA=5, pre-explored gray fog)
+//   [H] Scene 1 (0.0-6.5s)  : Mirror Inversion Sweep — Left Neon Base (100% Bare-Sand Vanish)
+//                             vs Right Red Base (Flips into Neon Green Ghost City in Fog)
+//   [J] Scene 2 (6.5-12.2s) : 3-Zone Showcase — Left 100% Vanish | Center Shadow-Only Ghost City
+//                             | Right Red Base -> Electric Blue Hologram City in Fog
+//   [K] Scene 3 (12.2-18.2s): Bare-Ground Fog Ambush Finale — Vanished Neon Fortress
+//                             (4 Photon Cannons + 2 Loaded Bunkers + Pylon) Ambushes P1 Squad!
+//   [L] Reset               : Clean reset with full stock Drawing Function restoration.
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+// Unit IDs (all buildings verified zero-waitrand Init for 100% multiplayer sync)
+const UID_MARINE   = 0;
+const UID_ZEALOT   = 65;
+const UID_OBSERVER = 84;
+const UID_DEPOT    = 109; // Off-screen invincible anchors only
+const UID_BUNKER   = 125;
+const UID_NEXUS    = 154;
+const UID_PYLON    = 156;
+const UID_GATEWAY  = 160;
+const UID_CANNON   = 162;
+const UID_MINERAL1 = 176;
+
+const FLINGY_OBS   = 50;
+
+// Orders
+const ORD_GUARD           = 2;
+const ORD_TOWER           = 19; // Native target visibility probe on off-screen Oracle Marines
+const ORD_NOTHING         = 23;
+const ORD_ENTER_TRANSPORT = 92; // Load Red Marines into Red Bunkers
+
+// Engine logical addresses
+const NEXT_UNIT    = 0x628438;
+const FOG_TIMER    = 0x51CE98;
+const SHARED_VIS   = 0x57F1EC;
+const ALLIES       = 0x58D634;
+const KEYS         = 0x596A18;
+const PLAYER_TYPE  = 0x57EEE8;
+const SIGHT_TABLE  = 0x663238; // units.dat Sight Range (1B x 228)
+const FLINGY_SPD   = 0x6C9EF8; // flingy.dat Top Speed (4B x 209)
+const FLINGY_ACC   = 0x6C9C78; // flingy.dat Acceleration (2B x 209)
+const FLINGY_HALT  = 0x6C9930; // flingy.dat Halt Distance (4B x 209)
+const FLINGY_TURN  = 0x6C9E20; // flingy.dat Turn Radius (1B x 209)
+
+const INVINCIBLE   = 0x04000000;
+const IN_BUILDING  = 0x00000020;
+
+const KEY_H = 0x48;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// Camera: centered on 64x64 map (1024, 1024)
+// Visible x: 704..1344, safe y: 884..1059 (all building centers 928..1024)
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Scene 1: Perfect Left/Right Mirror Cities (6 buildings each; first 4 are non-invincible oracle targets)
+const S1_HALF_N = 6;
+const S1_L_UID  = [154, 160, 162, 156, 176, 176];
+const S1_L_X    = [800, 928, 896, 960, 768, 832];
+const S1_L_Y    = [944, 944, 1024, 1024, 1008, 1008];
+
+const S1_R_UID  = [160, 154, 156, 162, 176, 176];
+const S1_R_X    = [1120, 1248, 1088, 1152, 1216, 1280];
+const S1_R_Y    = [944, 944, 1024, 1024, 1008, 1008];
+
+// Scene 2: 3 Identical Columns (Left = 100% Vanish | Center = Shadow-Only | Right = Cyan Hologram)
+const S2_N   = 9;
+const S2_UID = [
+    154, 162, 156, // Left column   (0..2)
+    154, 162, 156, // Center column (3..5)
+    154, 162, 156  // Right column  (6..8)
+];
+const S2_X = [
+     800,  768,  832,
+    1024,  992, 1056,
+    1248, 1216, 1280
+];
+const S2_Y = [
+     944, 1024, 1024,
+     944, 1024, 1024,
+     944, 1024, 1024
+];
+
+// Scene 3: Left Vanish Fortress (1 Pylon + 4 Cannons + 2 Loaded Bunkers = 7 buildings)
+const S3_BLD_N   = 7;
+const S3_BLD_UID = [156, 162, 162, 162, 162, 125, 125];
+const S3_BLD_X   = [800, 864, 800, 864, 736, 944, 944];
+const S3_BLD_Y   = [928, 928, 1024, 1024, 960, 928, 1024];
+
+// 8 Red P2 Marines spawned beside Bunkers 1 & 2 to load immediately (24px spacing, zero bumping)
+const S3_BKM_N = 8;
+const S3_BKM_X = [908, 932, 956, 980, 908, 932, 956, 980];
+const S3_BKM_Y = [964, 964, 964, 964, 988, 988, 988, 988];
+
+// Blue P1 Assault Squad: 8 Marines + 6 Zealots spawning on Right edge (outside sight of vanished fortress)
+const S3_P1_N   = 14;
+const S3_P1_UID = [
+    65, 65, 65, 65, 65, 65,
+     0,  0,  0,  0,  0,  0,  0,  0
+];
+const S3_P1_X = [
+    1264, 1264, 1264, 1264, 1264, 1264,
+    1292, 1292, 1292, 1292, 1316, 1316, 1316, 1316
+];
+const S3_P1_Y = [
+     916,  940,  964,  988, 1012, 1036,
+     924,  956,  988, 1020,  924,  956,  988, 1020
+];
+
+// 9 off-screen P1 Visibility Oracle Marines at top-left (64..128, 64..128 -> sight ends at 352, far off-stage)
+const ORACLE_N = 9;
+const ORACLE_X = [64, 64, 64, 96, 96, 96, 128, 128, 128];
+const ORACLE_Y = [64, 96, 128, 64, 96, 128, 64, 96, 128];
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(4);
+const hud     = StringBuffer(1024);
+
+// Saved Observer DAT defaults for clean Reset restoration
+var savedObsSight = 9;
+var savedObsSpd   = 853;
+var savedObsAcc   = 40;
+var savedObsHalt  = 1600;
+var savedObsTurn  = 27;
+
+// Permanent off-screen handles
+var p1Anchor = 0;
+var p2Anchor = 0;
+const oracles      = EUDArray(ORACLE_N);
+const oracleTarget = EUDArray(ORACLE_N);
+const probeVis     = EUDArray(ORACLE_N);
+
+// Active stage handles
+const s1Left    = EUDArray(S1_HALF_N);
+const s1Right   = EUDArray(S1_HALF_N);
+const s2Blds    = EUDArray(S2_N);
+const s3Blds    = EUDArray(S3_BLD_N);
+const s3BldHp   = EUDArray(S3_BLD_N);
+const s3BldCd   = EUDArray(S3_BLD_N);
+const s3Bkm     = EUDArray(S3_BKM_N);
+const s3BkmCd   = EUDArray(S3_BKM_N);
+const s3P1      = EUDArray(S3_P1_N);
+const s3P1Hp    = EUDArray(S3_P1_N);
+const s3P1Cd    = EUDArray(S3_P1_N);
+
+var obsL        = 0;
+var obsR        = 0;
+var obsSweep    = 0;
+
+// State & choreography
+var tick           = 0;
+var scene          = 0; // 0 = Reset/Idle, 1 = [H], 2 = [J], 3 = [K]
+var subPhase       = 0;
+var phaseAge       = 0;
+var ready          = 0;
+var sceneCount     = 0;
+var resetCount     = 0;
+var request        = 0;
+var pendingScene   = 0;
+var sweepDir       = 0; // 0 = moving East, 1 = moving West
+var sweepPause     = 0;
+var s1PrevLeftVis  = 0;
+var s1PrevRightVis = 0;
+var s1LeftState    = 0;
+var s1RightState   = 0;
+var s3SquadSpawned = 0;
+var s3SquadOrdered = 0;
+var fogFastMode    = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var s1LeftSpawned         = 0;
+var s1RightSpawned        = 0;
+var s1LeftLitPeak         = 0;
+var s1LeftFogZero         = 0;
+var s1RightFogZero        = 0;
+var s1SweepCycleCount     = 0;
+var s1LeftReappearPeak    = 0;
+var s2AllLitPeak          = 0;
+var s2AllFogZero          = 0;
+var s2SweepColMask        = 0;
+var s2Spawned             = 0;
+var s2ColPeaks            = 0;
+var s2CLPeak              = 0;
+var s2CMPeak              = 0;
+var s2CRPeak              = 0;
+var s3FortressSpawned     = 0;
+var s3BunkerMarinesLoaded = 0;
+var s3FortressFogZero     = 0;
+var s3AmbushRevealPeak    = 0;
+var s3EnemyShots          = 0;
+var s3P1Shots             = 0;
+var s3CombatHits          = 0;
+var curVisCount           = 0;
+var errors                = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnUnit(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function removeExactUnit(u, uid, owner) {
+    if (!alive(u)) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    setBox(LOC_SRC, ux, uy, 24);
+    RemoveUnitAt(1, uid, LOC_SRC, owner);
+}
+
+function orderMoveUnit(u, uid, owner, dstX, dstY) {
+    if (!alive(u)) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    setBox(LOC_SRC, ux, uy, 16);
+    setBox(LOC_DST, dstX, dstY, 8);
+    Order(uid, owner, LOC_SRC, Move, LOC_DST);
+}
+
+function configureObserverStats(sightRange, topSpeed) {
+    bwrite(SIGHT_TABLE + UID_OBSERVER, sightRange);
+    dwwrite(FLINGY_SPD + FLINGY_OBS * 4, topSpeed);
+    wwrite(FLINGY_ACC + FLINGY_OBS * 2, 320);
+    dwwrite(FLINGY_HALT + FLINGY_OBS * 4, 64);
+    bwrite(FLINGY_TURN + FLINGY_OBS, 127);
+}
+
+function restoreObserverStats() {
+    bwrite(SIGHT_TABLE + UID_OBSERVER, savedObsSight);
+    dwwrite(FLINGY_SPD + FLINGY_OBS * 4, savedObsSpd);
+    wwrite(FLINGY_ACC + FLINGY_OBS * 2, savedObsAcc);
+    dwwrite(FLINGY_HALT + FLINGY_OBS * 4, savedObsHalt);
+    bwrite(FLINGY_TURN + FLINGY_OBS, savedObsTurn);
+}
+
+function spawnObserver(x, y) {
+    var o = spawnUnit(UID_OBSERVER, P1, x, y);
+    if (alive(o)) {
+        dwwrite(o + 0xDC, dwread(o + 0xDC) | INVINCIBLE);
+    }
+    return o;
+}
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 10;
+    links |= ((n >> 1) & 1) << 12;
+    links |= ((n >> 2) & 1) << 14;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_H) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+
+        if (bread(KEYS + KEY_K) != 0) {
+            if (!keyDown[2]) sendRequest(3);
+            keyDown[2] = 1;
+        } else keyDown[2] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[3]) sendRequest(4);
+            keyDown[3] = 1;
+        } else keyDown[3] = 0;
+    }
+    var n = (bread(ALLIES + 5) & 1) + ((bread(ALLIES + 6) & 1) * 2) + ((bread(ALLIES + 7) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 5, 0);
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        request = n;
+    }
+}
+
+// Off-screen Visibility Oracles: 9 P1 Marines probe up to 9 stage buildings every single frame
+function resetOracles() {
+    for (var o = 0; o < ORACLE_N; o++) {
+        oracleTarget[o] = 0;
+        probeVis[o] = 0;
+        var om = oracles[o];
+        if (alive(om)) {
+            bwrite(om + 0x55, 15);
+            bwrite(om + 0x56, 15);
+            dwwrite(om + 0x5C, 0);
+            bwrite(om + 0x4D, ORD_NOTHING);
+        }
+    }
+    curVisCount = 0;
+}
+
+function collectOracles() {
+    var cnt = 0;
+    for (var o = 0; o < ORACLE_N; o++) {
+        var om = oracles[o];
+        var tgt = oracleTarget[o];
+        if (tgt != 0 && alive(om) && alive(tgt)) {
+            if (bread(om + 0x4D) == ORD_TOWER && wread(om + 0x58) != 0) {
+                probeVis[o] = 1;
+                cnt += 1;
+            } else {
+                probeVis[o] = 0;
+            }
+        } else {
+            probeVis[o] = 0;
+        }
+    }
+    curVisCount = cnt;
+    return cnt;
+}
+
+function dispatchOracleSlot(slot, targetUnit) {
+    var om = oracles[slot];
+    if (alive(om) && alive(targetUnit)) {
+        oracleTarget[slot] = targetUnit;
+        bwrite(om + 0x55, 15);
+        bwrite(om + 0x56, 15);
+        wwrite(om + 0x58, 0);
+        wwrite(om + 0x5A, 0);
+        dwwrite(om + 0x5C, targetUnit);
+        bwrite(om + 0x4E, 0);
+        bwrite(om + 0x54, 0);
+        bwrite(om + 0x85, 0);
+        bwrite(om + 0x4D, ORD_TOWER);
+    } else {
+        oracleTarget[slot] = 0;
+        if (alive(om)) {
+            dwwrite(om + 0x5C, 0);
+            bwrite(om + 0x4D, ORD_NOTHING);
+        }
+    }
+}
+
+function clearStageUnits() {
+    RemoveUnit(UID_OBSERVER, P1);
+    RemoveUnit(UID_ZEALOT, P1);
+    obsL = 0;
+    obsR = 0;
+    obsSweep = 0;
+
+    // Remove only stage P1 Marines (never touch off-screen Oracle Marines!)
+    for (var i = 0; i < S3_P1_N; i++) {
+        if (alive(s3P1[i])) {
+            removeExactUnit(s3P1[i], S3_P1_UID[i], P1);
+        }
+        s3P1[i] = 0;
+        s3P1Hp[i] = 0;
+        s3P1Cd[i] = 0;
+    }
+
+    // Remove all P2 stage units & buildings (p2Anchor is Depot at 64,1920 -> untouched!)
+    RemoveUnit(UID_MARINE, P2);
+    RemoveUnit(UID_NEXUS, P2);
+    RemoveUnit(UID_GATEWAY, P2);
+    RemoveUnit(UID_CANNON, P2);
+    RemoveUnit(UID_PYLON, P2);
+    RemoveUnit(UID_BUNKER, P2);
+    RemoveUnit(UID_MINERAL1, P2);
+    RemoveUnit(UID_MINERAL1, P12);
+
+    for (var a = 0; a < S1_HALF_N; a++) {
+        s1Left[a] = 0;
+        s1Right[a] = 0;
+    }
+    for (var b = 0; b < S2_N; b++) {
+        s2Blds[b] = 0;
+    }
+    for (var c = 0; c < S3_BLD_N; c++) {
+        s3Blds[c] = 0;
+        s3BldHp[c] = 0;
+        s3BldCd[c] = 0;
+    }
+    for (var m = 0; m < S3_BKM_N; m++) {
+        s3Bkm[m] = 0;
+        s3BkmCd[m] = 0;
+    }
+}
+
+function requestScene(s) {
+    scene = 0;
+    subPhase = 0;
+    phaseAge = 0;
+    ready = 0;
+    fogFastMode = 0;
+    T.restoreAll();
+    resetOracles();
+    clearStageUnits();
+    pendingScene = s;
+    aimCamera();
+}
+
+function startScene1() {
+    scene = 1;
+    subPhase = 1;
+    phaseAge = 0;
+    ready = 0;
+    sceneCount += 1;
+    sweepDir = 0;
+    sweepPause = 0;
+    s1PrevLeftVis = 0;
+    s1PrevRightVis = 0;
+    s1LeftState = 0;
+    s1RightState = 0;
+    fogFastMode = 0;
+
+    s1LeftSpawned = 0;
+    s1RightSpawned = 0;
+    s1LeftLitPeak = 0;
+    s1LeftFogZero = 0;
+    s1RightFogZero = 0;
+    s1SweepCycleCount = 0;
+    s1LeftReappearPeak = 0;
+
+    aimCamera();
+
+    // 1) Spawn Left Mirror City with main+overlay+shadow = 13 (100% Bare-Sand Vanish in fog!)
+    T.setVanishSpawnMode();
+    for (var i = 0; i < S1_HALF_N; i++) {
+        var lu = spawnUnit(S1_L_UID[i], P2, S1_L_X[i], S1_L_Y[i]);
+        s1Left[i] = lu;
+        if (alive(lu)) s1LeftSpawned += 1;
+    }
+
+    // 2) Restore stock (0/9/10) and spawn identical Right Mirror City (Vivid Red in light!)
+    T.restoreAll();
+    for (var j = 0; j < S1_HALF_N; j++) {
+        var ru = spawnUnit(S1_R_UID[j], P2, S1_R_X[j], S1_R_Y[j]);
+        s1Right[j] = ru;
+        if (alive(ru)) s1RightSpawned += 1;
+    }
+
+    // 3) Set live Drawing Function = 13 for main+overlay (Right Red flips Neon Green in fog!)
+    T.setFogMorphMode(T.DRAW_VANISH);
+
+    // 4) Reveal both Mirror Cities simultaneously with 2 fast Blue Observers
+    configureObserverStats(5, 3200);
+    obsL = spawnObserver(848, 976);
+    obsR = spawnObserver(1200, 976);
+    dwwrite(FOG_TIMER, 1);
+    ready = 1;
+}
+
+function startScene2() {
+    scene = 2;
+    subPhase = 1;
+    phaseAge = 0;
+    ready = 0;
+    sceneCount += 1;
+    sweepDir = 1;
+    sweepPause = 0;
+    fogFastMode = 0;
+
+    s2AllLitPeak = 0;
+    s2AllFogZero = 0;
+    s2SweepColMask = 0;
+    s2Spawned = 0;
+    s2ColPeaks = 0;
+    s2CLPeak = 0;
+    s2CMPeak = 0;
+    s2CRPeak = 0;
+
+    aimCamera();
+
+    // 1) Left Column (0..2): main+overlay+shadow = 13 -> 100% Bare Sand in fog
+    T.setVanishSpawnMode();
+    for (var i = 0; i < 3; i++) {
+        var b0 = spawnUnit(S2_UID[i], P2, S2_X[i], S2_Y[i]);
+        s2Blds[i] = b0;
+        if (alive(b0)) s2Spawned += 1;
+    }
+
+    // 2) Center Column (3..5): main+overlay = 13, shadow = 10 -> Body Vanishes, Black Shadows Stay!
+    T.setShadowOnlySpawnMode();
+    for (var j = 3; j < 6; j++) {
+        var b1 = spawnUnit(S2_UID[j], P2, S2_X[j], S2_Y[j]);
+        s2Blds[j] = b1;
+        if (alive(b1)) s2Spawned += 1;
+    }
+
+    // 3) Right Column (6..8): stock normal Red (0/9/10) -> turns Blue Hologram in fog!
+    T.restoreAll();
+    for (var k = 6; k < 9; k++) {
+        var b2 = spawnUnit(S2_UID[k], P2, S2_X[k], S2_Y[k]);
+        s2Blds[k] = b2;
+        if (alive(b2)) s2Spawned += 1;
+    }
+
+    // 4) Switch live Drawing Function to 16 (Hallucination Blue Hologram) for main+overlay
+    T.setFogMorphMode(T.DRAW_HOLOGRAM);
+
+    // 5) Full-stage initial reveal (clears any prior fog snapshots and reveals all 3 columns)
+    configureObserverStats(6, 2600);
+    obsL = spawnObserver(848, 976);
+    obsR = spawnObserver(1200, 976);
+    dwwrite(FOG_TIMER, 1);
+    ready = 1;
+}
+
+function startScene3() {
+    scene = 3;
+    subPhase = 1;
+    phaseAge = 0;
+    ready = 0;
+    sceneCount += 1;
+    s3SquadSpawned = 0;
+    s3SquadOrdered = 0;
+    fogFastMode = 0;
+
+    s3FortressSpawned = 0;
+    s3BunkerMarinesLoaded = 0;
+    s3FortressFogZero = 0;
+    s3AmbushRevealPeak = 0;
+    s3EnemyShots = 0;
+    s3P1Shots = 0;
+    s3CombatHits = 0;
+
+    aimCamera();
+
+    // 1) Spawn Left Ambush Fortress with main+overlay+shadow = 13 (100% Bare-Sand Vanish!)
+    T.setVanishSpawnMode();
+    for (var i = 0; i < S3_BLD_N; i++) {
+        var b = spawnUnit(S3_BLD_UID[i], P2, S3_BLD_X[i], S3_BLD_Y[i]);
+        s3Blds[i] = b;
+        if (alive(b)) {
+            s3FortressSpawned += 1;
+            s3BldHp[i] = dwread(b + 0x08);
+            s3BldCd[i] = bread(b + 0x55);
+        }
+    }
+
+    // 2) Restore stock Drawing Function immediately (proving creation-time mode 13 persists!)
+    T.restoreAll();
+
+    // 3) Spawn 8 Red P2 Marines beside Bunkers 1 (idx 5) & 2 (idx 6) and board them immediately
+    var bnk1 = s3Blds[5];
+    var bnk2 = s3Blds[6];
+    for (var m = 0; m < S3_BKM_N; m++) {
+        var rm = spawnUnit(UID_MARINE, P2, S3_BKM_X[m], S3_BKM_Y[m]);
+        s3Bkm[m] = rm;
+        if (alive(rm)) {
+            s3BkmCd[m] = bread(rm + 0x55);
+            var targetBnk = (m < 4) ? bnk1 : bnk2;
+            if (alive(targetBnk)) {
+                dwwrite(rm + 0x5C, targetBnk);
+                bwrite(rm + 0x4E, 0);
+                bwrite(rm + 0x54, 0);
+                bwrite(rm + 0x4D, ORD_ENTER_TRANSPORT);
+            }
+        }
+    }
+
+    // 4) Brief full-stage flash clears any Scene 2 fog snapshots and previews the Neon Fortress
+    configureObserverStats(6, 2800);
+    obsL = spawnObserver(848, 976);
+    obsR = spawnObserver(1200, 976);
+    dwwrite(FOG_TIMER, 1);
+    ready = 1;
+}
+
+function resetAllToStock() {
+    scene = 0;
+    subPhase = 0;
+    phaseAge = 0;
+    ready = 0;
+    resetCount += 1;
+    sceneCount += 1;
+    fogFastMode = 0;
+
+    T.restoreAll();
+    restoreObserverStats();
+    resetOracles();
+    clearStageUnits();
+    dwwrite(FOG_TIMER, 1);
+    aimCamera();
+    ready = 1;
+}
+
+function stepScene1() {
+    phaseAge += 1;
+    collectOracles();
+
+    var lVis = probeVis[0] + probeVis[1] + probeVis[2] + probeVis[3];
+    var rVis = probeVis[4] + probeVis[5] + probeVis[6] + probeVis[7];
+
+    if (lVis > s1LeftLitPeak) s1LeftLitPeak = lVis;
+
+    // Dispatch oracle slots 0..3 = Left non-invincible buildings, 4..7 = Right non-invincible buildings
+    for (var i = 0; i < 4; i++) {
+        dispatchOracleSlot(i, s1Left[i]);
+        dispatchOracleSlot(i + 4, s1Right[i]);
+    }
+    dispatchOracleSlot(8, 0);
+
+    // Phase 1 (f 1..20): Both Mirror Cities brightly lit
+    if (subPhase == 1) {
+        if (phaseAge == 20) {
+            subPhase = 2;
+            fogFastMode = 1;
+            configureObserverStats(4, 3200);
+            orderMoveUnit(obsL, UID_OBSERVER, P1, 520, 976);
+        }
+    }
+    // Phase 2 (f 21..41): Left Observer exits West -> Left Neon Base evaporates into bare sand!
+    else if (subPhase == 2) {
+        if (alive(obsL) && wread(obsL + 0x28) <= 576) {
+            removeExactUnit(obsL, UID_OBSERVER, P1);
+            obsL = 0;
+            dwwrite(FOG_TIMER, 1);
+        }
+        if (lVis == 0 && phaseAge >= 28) s1LeftFogZero = 1;
+
+        if (phaseAge == 42) {
+            if (alive(obsL)) {
+                removeExactUnit(obsL, UID_OBSERVER, P1);
+                obsL = 0;
+            }
+            subPhase = 3;
+            orderMoveUnit(obsR, UID_OBSERVER, P1, 1528, 976);
+        }
+    }
+    // Phase 3 (f 42..70): Right Observer exits East -> Right Red Base flips Neon Green in fog!
+    else if (subPhase == 3) {
+        if (alive(obsR) && wread(obsR + 0x28) >= 1472) {
+            removeExactUnit(obsR, UID_OBSERVER, P1);
+            obsR = 0;
+            dwwrite(FOG_TIMER, 1);
+        }
+        if (lVis == 0) s1LeftFogZero = 1;
+        if (rVis == 0 && phaseAge >= 52) s1RightFogZero = 1;
+
+        if (phaseAge == 70) {
+            if (alive(obsR)) {
+                removeExactUnit(obsR, UID_OBSERVER, P1);
+                obsR = 0;
+            }
+            subPhase = 4;
+            configureObserverStats(4, 3200);
+            obsSweep = spawnObserver(688, 976);
+            sweepDir = 0;
+            sweepPause = 0;
+            orderMoveUnit(obsSweep, UID_OBSERVER, P1, 1232, 976);
+        }
+    }
+    // Phase 4 (f 71+): Continuous Flashlight Ping-Pong Sweep across both Mirror Cities!
+    else if (subPhase == 4) {
+        if (lVis > s1LeftReappearPeak) s1LeftReappearPeak = lVis;
+        if (s1LeftState == 0 && lVis == 4) {
+            s1LeftState = 1;
+            s1SweepCycleCount += 1;
+        } else if (s1LeftState == 1 && lVis == 0) {
+            s1LeftState = 0;
+            s1SweepCycleCount += 1;
+        }
+        if (s1RightState == 0 && rVis == 4) {
+            s1RightState = 1;
+            s1SweepCycleCount += 1;
+        } else if (s1RightState == 1 && rVis == 0) {
+            s1RightState = 0;
+            s1SweepCycleCount += 1;
+        }
+
+        if (alive(obsSweep)) {
+            var ox = wread(obsSweep + 0x28);
+            if (sweepPause > 0) {
+                sweepPause -= 1;
+                if (sweepPause == 0) {
+                    if (sweepDir == 0) orderMoveUnit(obsSweep, UID_OBSERVER, P1, 1232, 976);
+                    else               orderMoveUnit(obsSweep, UID_OBSERVER, P1, 816, 976);
+                }
+            } else {
+                if (sweepDir == 0 && ox >= 1208) {
+                    sweepDir = 1;
+                    sweepPause = 6;
+                } else if (sweepDir == 1 && ox <= 840) {
+                    sweepDir = 0;
+                    sweepPause = 6;
+                }
+            }
+        }
+    }
+
+    s1PrevLeftVis = lVis;
+    s1PrevRightVis = rVis;
+}
+
+function stepScene2() {
+    phaseAge += 1;
+    var totVis = collectOracles();
+
+    var cL = probeVis[0] + probeVis[1] + probeVis[2];
+    var cM = probeVis[3] + probeVis[4] + probeVis[5];
+    var cR = probeVis[6] + probeVis[7] + probeVis[8];
+
+    if (cL > s2CLPeak) s2CLPeak = cL;
+    if (cM > s2CMPeak) s2CMPeak = cM;
+    if (cR > s2CRPeak) s2CRPeak = cR;
+    s2ColPeaks = s2Spawned * 1000 + s2CLPeak * 100 + s2CMPeak * 10 + s2CRPeak;
+
+    if (totVis > s2AllLitPeak) s2AllLitPeak = totVis;
+
+    for (var i = 0; i < S2_N; i++) {
+        dispatchOracleSlot(i, s2Blds[i]);
+    }
+
+    // Phase 1 (f 1..21): All 3 Columns illuminated ([Neon] | [Neon+Shadow] | [Red])
+    if (subPhase == 1) {
+        if (phaseAge == 22) {
+            RemoveUnit(UID_OBSERVER, P1);
+            obsL = 0;
+            obsR = 0;
+            dwwrite(FOG_TIMER, 1);
+            subPhase = 2;
+        }
+    }
+    // Phase 2 (f 22..53): Full Triple Fog Contrast Hold ([Bare Sand] | [Black Shadows] | [Blue Hologram])
+    else if (subPhase == 2) {
+        if (totVis == 0 && phaseAge >= 25) s2AllFogZero = 1;
+
+        if (phaseAge == 54) {
+            subPhase = 3;
+            fogFastMode = 1;
+            configureObserverStats(3, 2600);
+            obsSweep = spawnObserver(1328, 976);
+            sweepDir = 1;
+            sweepPause = 0;
+            orderMoveUnit(obsSweep, UID_OBSERVER, P1, 784, 976);
+        }
+    }
+    // Phase 3 (f 54+): Narrow-Beam Flashlight Sweep across Right -> Center -> Left -> Right
+    else if (subPhase == 3) {
+        if (cL >= 2) s2SweepColMask |= 1;
+        if (cM >= 2) s2SweepColMask |= 2;
+        if (cR >= 2) s2SweepColMask |= 4;
+
+        if (alive(obsSweep)) {
+            var ox = wread(obsSweep + 0x28);
+            if (sweepPause > 0) {
+                sweepPause -= 1;
+                if (sweepPause == 0) {
+                    if (sweepDir == 0) orderMoveUnit(obsSweep, UID_OBSERVER, P1, 1264, 976);
+                    else               orderMoveUnit(obsSweep, UID_OBSERVER, P1, 784, 976);
+                }
+            } else {
+                if (sweepDir == 1 && ox <= 808) {
+                    sweepDir = 0;
+                    sweepPause = 6;
+                } else if (sweepDir == 0 && ox >= 1240) {
+                    sweepDir = 1;
+                    sweepPause = 6;
+                }
+            }
+        }
+    }
+}
+
+function stepScene3() {
+    phaseAge += 1;
+    var fVis = collectOracles();
+
+    for (var i = 0; i < S3_BLD_N; i++) {
+        dispatchOracleSlot(i, s3Blds[i]);
+    }
+    dispatchOracleSlot(7, 0);
+    dispatchOracleSlot(8, 0);
+
+    // Count loaded Bunker Marines + track enemy Bunker Marine shots
+    var loadedNow = 0;
+    for (var m = 0; m < S3_BKM_N; m++) {
+        var rm = s3Bkm[m];
+        if (alive(rm)) {
+            if ((dwread(rm + 0xDC) & IN_BUILDING) != 0) {
+                loadedNow += 1;
+            }
+            var mcd = bread(rm + 0x55);
+            if (mcd > s3BkmCd[m]) s3EnemyShots += 1;
+            s3BkmCd[m] = mcd;
+        }
+    }
+    if (loadedNow > s3BunkerMarinesLoaded) s3BunkerMarinesLoaded = loadedNow;
+
+    // Phase 1 (f 1..18): Brief flash of Neon Fortress while Red Marines board Bunkers
+    if (subPhase == 1) {
+        if (phaseAge == 18) {
+            RemoveUnit(UID_OBSERVER, P1);
+            obsL = 0;
+            obsR = 0;
+            dwwrite(FOG_TIMER, 1);
+            subPhase = 2;
+        }
+    }
+    // Phase 2 (f 19..35): Fortress 100% vanished in Explored Fog; P1 Assault Squad arrives on Right
+    else if (subPhase == 2) {
+        if (fVis == 0 && phaseAge >= 21) s3FortressFogZero = 1;
+
+        if (phaseAge == 22 && s3SquadSpawned == 0) {
+            s3SquadSpawned = 1;
+            for (var k = 0; k < S3_P1_N; k++) {
+                var u = spawnUnit(S3_P1_UID[k], P1, S3_P1_X[k], S3_P1_Y[k]);
+                s3P1[k] = u;
+                if (alive(u)) {
+                    s3P1Hp[k] = dwread(u + 0x08);
+                    s3P1Cd[k] = bread(u + 0x55);
+                    bwrite(u + 0x4D, ORD_GUARD);
+                }
+            }
+            dwwrite(FOG_TIMER, 1);
+        }
+
+        if (phaseAge == 36 && s3SquadOrdered == 0) {
+            s3SquadOrdered = 1;
+            subPhase = 3;
+            setloc(LOC_SRC, 1216, 880, 1344, 1088);
+            setBox(LOC_DST, 864, 976, 24);
+            Order(UID_ZEALOT, P1, LOC_SRC, Attack, LOC_DST);
+            Order(UID_MARINE, P1, LOC_SRC, Attack, LOC_DST);
+        }
+    }
+    // Phase 3 (f 36+): P1 Squad walks into bare sand -> Neon Fortress bursts out of thin air & ambushes!
+    else if (subPhase == 3) {
+        if (fVis > s3AmbushRevealPeak) s3AmbushRevealPeak = fVis;
+
+        // Track Cannon weapon shots & Fortress damage
+        for (var b = 0; b < S3_BLD_N; b++) {
+            var bu = s3Blds[b];
+            if (alive(bu)) {
+                var bcd = bread(bu + 0x55);
+                if (bcd > s3BldCd[b]) s3EnemyShots += 1;
+                s3BldCd[b] = bcd;
+
+                var bhp = dwread(bu + 0x08);
+                if (s3BldHp[b] > bhp) s3CombatHits += 1;
+                s3BldHp[b] = bhp;
+            } else if (s3BldHp[b] > 0) {
+                s3CombatHits += 1;
+                s3BldHp[b] = 0;
+            }
+        }
+
+        // Track P1 Squad shots & casualties
+        for (var p = 0; p < S3_P1_N; p++) {
+            var pu = s3P1[p];
+            if (alive(pu)) {
+                var pcd = bread(pu + 0x55);
+                if (pcd > s3P1Cd[p]) s3P1Shots += 1;
+                s3P1Cd[p] = pcd;
+
+                var php = dwread(pu + 0x08);
+                if (s3P1Hp[p] > php) s3CombatHits += 1;
+                s3P1Hp[p] = php;
+            } else if (s3P1Hp[p] > 0) {
+                s3CombatHits += 1;
+                s3P1Hp[p] = 0;
+            }
+        }
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    T.saveStock();
+    savedObsSight = bread(SIGHT_TABLE + UID_OBSERVER);
+    savedObsSpd   = dwread(FLINGY_SPD + FLINGY_OBS * 4);
+    savedObsAcc   = wread(FLINGY_ACC + FLINGY_OBS * 2);
+    savedObsHalt  = dwread(FLINGY_HALT + FLINGY_OBS * 4);
+    savedObsTurn  = bread(FLINGY_TURN + FLINGY_OBS);
+
+    // Switch P2..P6 to Human (2) so computer guard AI never overrides staged buildings or Bunker Marines
+    for (var pt = 1; pt < 6; pt++) {
+        bwrite(PLAYER_TYPE + pt * 36, 2);
+    }
+
+    // Strict vision isolation: P1 sees only P1; P1 and P2 are mutual enemies
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    RunAIScript("Turn OFF Shared Vision for Player 2");
+    RunAIScript("Turn OFF Shared Vision for Player 3");
+    RunAIScript("Turn OFF Shared Vision for Player 4");
+    RunAIScript("Turn OFF Shared Vision for Player 5");
+    RunAIScript("Turn OFF Shared Vision for Player 6");
+
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    RunAIScript("Turn OFF Shared Vision for Player 1");
+    setcurpl(cp);
+
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    bwrite(ALLIES + 5, 0);
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible Depot anchors prevent early victory/defeat (never removed by stage clears)
+    p1Anchor = spawnUnit(UID_DEPOT, P1, 64, 224);
+    if (alive(p1Anchor)) dwwrite(p1Anchor + 0xDC, dwread(p1Anchor + 0xDC) | INVINCIBLE);
+
+    p2Anchor = spawnUnit(UID_DEPOT, P2, 64, 1920);
+    if (alive(p2Anchor)) dwwrite(p2Anchor + 0xDC, dwread(p2Anchor + 0xDC) | INVINCIBLE);
+
+    // 9 off-screen P1 Visibility Oracle Marines at top-left
+    for (var o = 0; o < ORACLE_N; o++) {
+        var om = spawnUnit(UID_MARINE, P1, ORACLE_X[o], ORACLE_Y[o]);
+        oracles[o] = om;
+        oracleTarget[o] = 0;
+        probeVis[o] = 0;
+        if (alive(om)) {
+            dwwrite(om + 0xDC, dwread(om + 0xDC) | INVINCIBLE);
+            bwrite(om + 0x55, 15);
+            bwrite(om + 0x56, 15);
+            bwrite(om + 0x4D, ORD_NOTHING);
+        }
+    }
+
+    aimCamera();
+    requestScene(1);
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1 || r == 2 || r == 3) requestScene(r);
+        else {
+            pendingScene = 0;
+            resetAllToStock();
+        }
+        return;
+    }
+
+    // Spawn newly requested scene 1 frame after clearStageUnits() so RemoveUnit finishes freeing all tiles
+    if (pendingScene != 0) {
+        var ps = pendingScene;
+        pendingScene = 0;
+        if (ps == 1)      startScene1();
+        else if (ps == 2) startScene2();
+        else if (ps == 3) startScene3();
+        return;
+    }
+
+    // During active flashlight sweeps, refresh fog tightly every 2 frames for a crisp moving spotlight beam
+    if (fogFastMode != 0) {
+        if (dwread(FOG_TIMER) > 2) {
+            dwwrite(FOG_TIMER, 2);
+        }
+    }
+
+    if (scene == 1)      stepScene1();
+    else if (scene == 2) stepScene2();
+    else if (scene == 3) stepScene3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                       200);
+    SetDeaths(P8, SetTo, scene,                      201);
+    SetDeaths(P8, SetTo, ready,                      202);
+    SetDeaths(P8, SetTo, subPhase,                   203);
+    SetDeaths(P8, SetTo, sceneCount,                 204);
+    SetDeaths(P8, SetTo, resetCount,                 205);
+    SetDeaths(P8, SetTo, T.getDrawMode(179),         206);
+    SetDeaths(P8, SetTo, T.getDrawMode(182),         207);
+    SetDeaths(P8, SetTo, T.isStockActive(),          208);
+    SetDeaths(P8, SetTo, s1LeftSpawned,              209);
+    SetDeaths(P8, SetTo, s1RightSpawned,             210);
+    SetDeaths(P8, SetTo, s1LeftLitPeak,              211);
+    SetDeaths(P8, SetTo, s1LeftFogZero,              212);
+    SetDeaths(P8, SetTo, s1RightFogZero,             213);
+    SetDeaths(P8, SetTo, s1SweepCycleCount,          214);
+    SetDeaths(P8, SetTo, s2AllLitPeak,               215);
+    SetDeaths(P8, SetTo, s2AllFogZero,               216);
+    SetDeaths(P8, SetTo, s2SweepColMask,             217);
+    SetDeaths(P8, SetTo, s3FortressSpawned,          218);
+    SetDeaths(P8, SetTo, s3BunkerMarinesLoaded,      219);
+    SetDeaths(P8, SetTo, s3FortressFogZero,          220);
+    SetDeaths(P8, SetTo, s3AmbushRevealPeak,         221);
+    SetDeaths(P8, SetTo, s3EnemyShots,               222);
+    SetDeaths(P8, SetTo, s3P1Shots,                  223);
+    SetDeaths(P8, SetTo, s3CombatHits,               224);
+    SetDeaths(P8, SetTo, s1LeftReappearPeak,         225);
+    SetDeaths(P8, SetTo, errors,                     226);
+    SetDeaths(P8, SetTo, s2ColPeaks,                 227);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == 1) {
+        if (subPhase == 1) {
+            hud.printAt(9, "\x03Mirror City: \x07Left Neon (Vanish) \x04vs \x07Right Red (Fog Morph)\x04 — Both Illuminated");
+        } else if (subPhase == 2) {
+            hud.printAt(9, "\x03Fog Sweep: \x07Left Neon Base Evaporates to Bare Sand \x04| Right Still Lit");
+        } else if (subPhase == 3) {
+            hud.printAt(9, "\x03Mirror Flip: \x07Left 0% Bare Sand \x04| \x07Right Red Morphed to Neon Ghost in Fog");
+        } else {
+            hud.printAt(9, "\x03Flashlight Sweep: \x07Left Vanishes/Reappears \x04| \x07Right Flips Red <-> Neon");
+        }
+        hud.printAt(10, "\x07[H] Mirror Sweep   \x04[J] Holo & Shadows   \x04[K] Fog Ambush   \x04[L] Reset");
+    } else if (scene == 2) {
+        if (subPhase == 1) {
+            hud.printAt(9, "\x033-Zone City: \x07Vanish \x04| \x07Shadow-Only \x04| \x07Red -> Blue Hologram\x04 (Lit)");
+        } else if (subPhase == 2) {
+            hud.printAt(9, "\x03In Fog: \x07Left Bare Sand \x04| \x07Center Black Shadows Only \x04| \x07Right Blue Hologram");
+        } else {
+            hud.printAt(9, "\x03Flashlight Scan: \x07Hologram <-> Red \x04| \x07Shadows <-> Neon \x04| \x07Bare <-> Neon");
+        }
+        hud.printAt(10, "\x04[H] Mirror Sweep   \x07[J] Holo & Shadows   \x04[K] Fog Ambush   \x04[L] Reset");
+    } else if (scene == 3) {
+        if (subPhase == 1) {
+            hud.printAt(9, "\x03Ambush Setup: \x07Neon Fortress (4 Cannons + 2 Loaded Bunkers) \x04Before Fog");
+        } else if (subPhase == 2) {
+            hud.printAt(9, "\x03Bare-Sand Trap: \x07Entire Fortress Vanished in Fog\x04 — Squad Approaching Empty Sand");
+        } else {
+            hud.printfAt(9, "\x03Fog Ambush! \x07Fortress Burst Out of Thin Air!\x04 | Volley Shots: {}", s3EnemyShots);
+        }
+        hud.printAt(10, "\x04[H] Mirror Sweep   \x04[J] Holo & Shadows   \x07[K] Fog Ambush   \x04[L] Reset");
+    } else {
+        hud.printAt(9, "\x03Reset Complete: \x07All Draw Modes Restored to Stock\x04 — Pick a Scene Below");
+        hud.printAt(10, "\x04[H] Mirror Sweep   \x04[J] Holo & Shadows   \x04[K] Fog Ambush   \x07[L] Reset");
+    }
+
+    setcurpl(cp);
+}

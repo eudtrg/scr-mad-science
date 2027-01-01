@@ -1,0 +1,8 @@
+[main]
+input: selcircle-snapshot-quadcolor-black-ring-base.scx
+output: selcircle-snapshot-quadcolor-black-ring.scx
+
+[main.eps]
+
+[freeze]
+freeze : 0

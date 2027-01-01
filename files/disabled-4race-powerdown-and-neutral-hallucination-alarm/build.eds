@@ -1,0 +1,8 @@
+[main]
+input: disabled-4race-powerdown-and-neutral-hallucination-alarm-base.scx
+output: disabled-4race-powerdown-and-neutral-hallucination-alarm.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

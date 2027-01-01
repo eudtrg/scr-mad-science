@@ -1,0 +1,8 @@
+[main]
+input: bullet-impact-orbital-drop-portal-gun-base.scx
+output: bullet-impact-orbital-drop-portal-gun.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: chk-vx4-identical-flat-rampless-elevation-curtain-base.scx
+output: chk-vx4-identical-flat-rampless-elevation-curtain.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

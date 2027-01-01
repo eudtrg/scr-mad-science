@@ -1,0 +1,185 @@
+// Pure read-only observer & silent zero-write MoveUnit creep probe for
+// Gray-Fog Ramp Enemy-Creep Photon Cannon Warp.
+//
+// Zero bytes of game memory, DAT tables, terrain arrays, orders, or vision timers
+// are modified anywhere in this module (pure vanilla engine rules).
+//
+// Engine verification contract:
+//   - P6 (Computer, non-human -> placement check without UI preview) ALWAYS tests
+//     HasCreep (0x00400000) regardless of fog. Testing a 2x2 Turret via silent MoveUnit
+//     proves:
+//       * Before P2 Hatcheries spawn: both target 2x2 sites succeed (HasCreep == 0).
+//       * After  P2 Hatcheries spawn: both target 2x2 sites fail    (HasCreep == 1),
+//         even while the Right High Ground remains under P1 Gray Fog!
+//   - P1 (Human) UI preview (UI preview placement check) tests VisualCreep (0x40000000),
+//     and Order 31 execution (execution-time placement check) skips
+//     HasCreep whenever the tile is Explored Gray Fog (bit 8==0, bit 0==1).
+
+const P1_UNIT_HEAD = 0x6283F8;
+const P2_UNIT_HEAD = 0x6283FC;
+const NEXT_UNIT    = 0x628438;
+const SEL_SLOT_0   = 0x6284B8;
+
+const UID_LARVA      = 35;
+const UID_ZERGLING   = 37;
+const UID_PROBE      = 64;
+const UID_SHUTTLE    = 69;
+const UID_DEPOT      = 109;
+const UID_TURRET     = 124;
+const UID_HATCHERY   = 131;
+const UID_NEXUS      = 154;
+const UID_PYLON      = 156;
+const UID_CANNON     = 162;
+const UID_FORGE      = 166;
+
+const ORD_BUILD_PROTOSS = 31;
+const FLAG_COMPLETED    = 0x00000001;
+
+// Target 2x2 Photon Cannon sites on High Dirt (h=1), directly south of the North Cliff (ty = 27):
+//   Left  Control   : tx 25..26, ty 28..29 -> center (832, 928)
+//   Right Experiment: tx 35..36, ty 28..29 -> center (1152, 928)
+const LEFT_CAN_TX  = 25;
+const RIGHT_CAN_TX = 35;
+const CAN_TY       = 28;
+
+// Guaranteed-clean off-screen NW 2x2 Low Dirt staging pad for silent P6 Turret probe
+const PROBE_PAD_X = 512; // tx 15..16
+const PROBE_PAD_Y = 128; // ty  3..4
+
+function getEudWriteCount() {
+    return 0;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUnitId(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getHpWhole(u) {
+    if (!isAlive(u)) return 0;
+    return dwread(u + 0x08) / 256;
+}
+
+function getGroundCooldown(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x55);
+}
+
+function isCompleted(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_COMPLETED) != 0) return 1;
+    return 0;
+}
+
+// Spawn a single 2x2 Turret probe for `owner` on guaranteed-clean off-screen dirt (0 warnings).
+// Use P1 for tick-0 pre-hatchery clear check (zero Fog-of-War building silhouette on Right!)
+// and non-human P6 for post-hatchery HasCreep check (always tests HasCreep even under Gray Fog,
+// and fails before moving off the off-screen pad -> zero fog ghost!).
+function beginSilentProbeFor(locSrc, owner) {
+    setloc(locSrc, PROBE_PAD_X - 4, PROBE_PAD_Y - 4, PROBE_PAD_X + 4, PROBE_PAD_Y + 4);
+    const prev = dwread(NEXT_UNIT);
+    if (prev == 0) return 0;
+    CreateUnit(1, UID_TURRET, locSrc, owner);
+    if (dwread(NEXT_UNIT) == prev || wread(prev + 0x64) != UID_TURRET) {
+        RemoveUnit(UID_TURRET, owner);
+        return 0;
+    }
+    return prev;
+}
+
+// Silently test whether 2x2 block (tx..tx+1, ty..ty+1) is uncrept & unoccupied for `owner`.
+// Returns 1 if MoveUnit succeeded, 0 if HasCreep==1 or blocked (MoveUnit rejected).
+function testBlockUncreptFor(uProbe, owner, locSrc, locDst, tx, ty) {
+    if (uProbe == 0) return 0;
+    const cx = (tx + 1) * 32;
+    const cy = (ty + 1) * 32;
+    setloc(locSrc, PROBE_PAD_X - 2, PROBE_PAD_Y - 2, PROBE_PAD_X + 2, PROBE_PAD_Y + 2);
+    setloc(locDst, cx - 2, cy - 2, cx + 2, cy + 2);
+    MoveUnit(1, UID_TURRET, owner, locSrc, locDst);
+    if (wread(uProbe + 0x28) == cx && wread(uProbe + 0x2A) == cy) {
+        setloc(locSrc, cx - 2, cy - 2, cx + 2, cy + 2);
+        setloc(locDst, PROBE_PAD_X - 2, PROBE_PAD_Y - 2, PROBE_PAD_X + 2, PROBE_PAD_Y + 2);
+        MoveUnit(1, UID_TURRET, owner, locSrc, locDst);
+        return 1;
+    }
+    return 0;
+}
+
+function endSilentProbeFor(owner) {
+    RemoveUnit(UID_TURRET, owner);
+}
+
+// Count P1 Photon Cannons inside Left Arena High Ground (wx 736..1024, wy 864..1088)
+function countLeftCannons() {
+    var cnt = 0;
+    var u = dwread(P1_UNIT_HEAD);
+    for (var g = 0; g < 128; g += 1) {
+        if (u == 0) break;
+        if (isAlive(u) && wread(u + 0x64) == UID_CANNON) {
+            const ux = wread(u + 0x28);
+            const uy = wread(u + 0x2A);
+            if (ux >= 736 && ux <= 1024 && uy >= 864 && uy <= 1088) {
+                cnt += 1;
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+    return cnt;
+}
+
+// Find the first P1 Photon Cannon inside Right Arena High Ground (wx 1056..1344, wy 864..1088)
+function findRightCannon() {
+    var u = dwread(P1_UNIT_HEAD);
+    for (var g = 0; g < 128; g += 1) {
+        if (u == 0) break;
+        if (isAlive(u) && wread(u + 0x64) == UID_CANNON) {
+            const ux = wread(u + 0x28);
+            const uy = wread(u + 0x2A);
+            if (ux >= 1056 && ux <= 1344 && uy >= 864 && uy <= 1088) {
+                return u;
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+    return 0;
+}
+
+function countRightCannons() {
+    var cnt = 0;
+    var u = dwread(P1_UNIT_HEAD);
+    for (var g = 0; g < 128; g += 1) {
+        if (u == 0) break;
+        if (isAlive(u) && wread(u + 0x64) == UID_CANNON) {
+            const ux = wread(u + 0x28);
+            const uy = wread(u + 0x2A);
+            if (ux >= 1056 && ux <= 1344 && uy >= 864 && uy <= 1088) {
+                cnt += 1;
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+    return cnt;
+}

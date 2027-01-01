@@ -1,0 +1,8 @@
+[main]
+input: requirescreep-3tile-depot-bypass-trirace-hug-base.scx
+output: requirescreep-3tile-depot-bypass-trirace-hug.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

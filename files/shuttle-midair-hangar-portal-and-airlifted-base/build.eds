@@ -1,0 +1,8 @@
+[main]
+input: shuttle-midair-hangar-portal-and-airlifted-base-base.scx
+output: shuttle-midair-hangar-portal-and-airlifted-base.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

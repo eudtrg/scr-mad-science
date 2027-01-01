@@ -1,0 +1,128 @@
+import tech as T;
+
+const hud = StringBuffer(512);
+const P1_SELECTION = 0x6284E8;
+const RELATIONS = 0x58D634;
+var tick, selected, errors, damaged, restored, nextColor, peak, destroyed, reset;
+var advanced, fired, heldUntil, complete;
+const LEFT_BUTTON = 0x6CDDC0;
+const CURSOR_Y = 0x6CDDC8;
+
+function init() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+    T.place(101, P1, 736, 928);
+    T.place(101, P1, 1024, 928);
+    T.place(101, P1, 1312, 928);
+}
+
+function step() {
+    tick++;
+    SetDeaths(P8, SetTo, tick, 200);
+    if (tick == 4) {
+        for (var j = 0; j < 2; j++) T.saved[j] = bread(T.P1_COLOR + j);
+        T.deploy();
+        T.prepare();
+        setloc(T.WORK, 1008, 976, 1040, 1008);
+        setcurpl(P1);
+        CenterView(T.WORK);
+    }
+    if (tick < 5) return;
+    if (tick == 6) T.remember();
+    if (tick >= heldUntil) T.assign(0);
+    selected = 0;
+    var targeting = 0;
+    var moving = 0;
+    var front = 0;
+    var firing = 0;
+    for (var i = 0; i < 12; i++) {
+        const u = dwread(P1_SELECTION + 4 * i);
+        if (u == 0) continue;
+        if (bread(u + 0x4C) != 0 || wread(u + 0x64) != 66) continue;
+        selected++;
+        if (bread(u + 0x4D) == 6) moving++;
+        if (wread(u + 0x28) >= 930) front++;
+        if (bread(u + 0x55) > 0) firing++;
+        const target = dwread(u + 0x5C);
+        if (target != 0 && bread(target + 0x4C) == 1 && wread(target + 0x64) == 156) {
+            targeting++;
+            if (dwread(target + 0x60) < 300 * 256) damaged = 1;
+        }
+    }
+    if (targeting > peak) peak = targeting;
+    if (firing > fired) fired = firing;
+    if (bread(RELATIONS + 1) != 0 || bread(RELATIONS + 12) != 0) errors |= 1;
+
+    nextColor = 0;
+    if (restored == 0 && tick < 600 && damaged == 0) {
+        if (selected == 3) nextColor = 1;
+        if (selected == 6) nextColor = 2;
+        if (selected == 9) nextColor = 3;
+        if (selected == 12) {
+            complete = 1;
+            bwrite(T.P2_COLOR, 0);
+        }
+        if (complete) nextColor = 0;
+        // Keep existing circles attached to the original sprites during Shift release.
+        if (nextColor > 0 && (bread(LEFT_BUTTON) & 2) != 0 && dwread(CURSOR_Y) > 155) {
+            T.assign(nextColor);
+            heldUntil = tick + 2;
+        }
+        bwrite(T.P1_COLOR, nextColor);
+    } else if (restored == 0) {
+        for (var k = 0; k < 2; k++) bwrite(T.P1_COLOR + k, T.saved[k]);
+        restored = 1;
+    }
+    if (bread(T.P1_COLOR) != nextColor) errors |= 2;
+    if (restored == 0 && selected == 12 && bread(T.P2_COLOR) != 0) errors |= 4;
+    if (restored == 1) {
+        for (var p = 0; p < 2; p++) {
+            if (bread(T.P1_COLOR + p) != T.saved[p]) errors |= 8;
+        }
+    }
+    if (selected == 12 && T.marching == 0 && moving > 0 && reset == 0) T.march();
+    if (front == 12 && peak == 0) advanced = 1;
+    if (damaged == 1 && Command(P2, Exactly, 0, 156)) destroyed = 1;
+    if (reset == 0 && (destroyed == 1 || tick >= 600)) {
+        T.finish();
+        reset = 1;
+    }
+    if (reset == 1 && (bread(T.SEEK) != T.oldSeek || dwread(T.RANGE) != T.oldRange)) errors |= 16;
+
+    if (Command(P1, Exactly, 12, 66)) {
+        SetDeaths(P8, SetTo, 12, 201);
+    } else {
+        SetDeaths(P8, SetTo, 0, 201);
+    }
+    if (T.faults > 0) errors |= 32;
+    if (complete && selected != 12 && reset == 0) errors |= 64;
+    SetDeaths(P8, SetTo, T.guarded, 215);
+    SetDeaths(P8, SetTo, T.held, 216);
+    SetDeaths(P8, SetTo, selected, 202);
+    SetDeaths(P8, SetTo, targeting, 203);
+    SetDeaths(P8, SetTo, damaged, 204);
+    SetDeaths(P8, SetTo, errors, 205);
+    SetDeaths(P8, SetTo, bread(T.P1_COLOR), 206);
+    SetDeaths(P8, SetTo, bread(T.P2_COLOR), 207);
+    SetDeaths(P8, SetTo, T.saved[1], 208);
+    SetDeaths(P8, SetTo, peak, 209);
+    SetDeaths(P8, SetTo, destroyed, 210);
+    SetDeaths(P8, SetTo, restored, 211);
+    SetDeaths(P8, SetTo, advanced, 212);
+    SetDeaths(P8, SetTo, fired, 213);
+    SetDeaths(P8, SetTo, reset, 214);
+}
+
+function draw() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    hud.printfAt(9, "\x03DRAGOONS   \x04{}/12       \x07Green    \x03Gold    \x04Crimson    Black", selected);
+    if (destroyed) hud.printAt(10, "\x07Pylon destroyed.   \x04All twelve rings still in place.");
+    else if (peak) hud.printAt(10, "\x04Enemy pylon.   \x07Friendly green flash.   \x03Open fire!");
+    else if (T.marching) hud.printAt(10, "\x04Watch the red pylon for a \x07green flash \x04on right-click.");
+    else if (selected == 12) hud.printAt(10, "\x04Four colors.   \x03One squad.   \x04Right-click to march.");
+    else if (selected) hud.printAt(10, "\x03Shift + drag   \x04Add the next three Dragoons.");
+    else hud.printAt(10, "\x04Drag down the first column to select \x07three Dragoons.");
+    setcurpl(cp);
+}

@@ -1,0 +1,95 @@
+// Standing Spellproof Lurker via 1-byte Unburrow interruptible flag.
+//
+// Writes strictly 1 byte in orders.dat (interruptible flag for order 118 Unburrow),
+// with full original-value save/restore. Zero unit/weapon/spell/iscript writes.
+
+const ORDERS_INT_UNBURROW = 0x665040 + 118;
+
+var origIntUnburrow = 0;
+var initialized = 0;
+var active = 0;
+
+function initTech() {
+    if (initialized == 0) {
+        origIntUnburrow = bread(ORDERS_INT_UNBURROW);
+        initialized = 1;
+    }
+}
+
+function enableTech() {
+    initTech();
+    bwrite(ORDERS_INT_UNBURROW, 1);
+    active = 1;
+}
+
+function disableTech() {
+    initTech();
+    bwrite(ORDERS_INT_UNBURROW, origIntUnburrow);
+    active = 0;
+}
+
+function isTechActive() {
+    return active;
+}
+
+function getPatchedByte() {
+    return bread(ORDERS_INT_UNBURROW);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getOrder(u) {
+    return bread(u + 0x4D);
+}
+
+function getOrderState(u) {
+    return bread(u + 0x4E);
+}
+
+function getOwner(u) {
+    return bread(u + 0x4C);
+}
+
+function getHp(u) {
+    return dwread(u + 0x08) / 256;
+}
+
+function getPosX(u) {
+    return wread(u + 0x28);
+}
+
+function getPosY(u) {
+    return wread(u + 0x2A);
+}
+
+function isBurrowed(u) {
+    if ((dwread(u + 0xDC) & 0x10) != 0) return 1;
+    return 0;
+}
+
+function isCloaked(u) {
+    if ((dwread(u + 0xDC) & 0x300) != 0) return 1;
+    return 0;
+}
+
+function getEnsnare(u) {
+    return bread(u + 0x116);
+}
+
+function getStasis(u) {
+    return bread(u + 0x119);
+}
+
+function getPlague(u) {
+    return bread(u + 0x11A);
+}
+
+function getMaelstrom(u) {
+    return bread(u + 0x124);
+}

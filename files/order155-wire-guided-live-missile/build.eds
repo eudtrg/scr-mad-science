@@ -1,0 +1,8 @@
+[main]
+input: order155-wire-guided-live-missile-base.scx
+output: order155-wire-guided-live-missile.scx
+
+[main.eps]
+
+[freeze]
+freeze : 0

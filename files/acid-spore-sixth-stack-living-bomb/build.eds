@@ -1,0 +1,8 @@
+[main]
+input: acid-spore-sixth-stack-living-bomb-base.scx
+output: acid-spore-sixth-stack-living-bomb.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

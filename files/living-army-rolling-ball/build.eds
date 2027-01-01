@@ -1,0 +1,8 @@
+[main]
+input: living-army-rolling-ball-base.scx
+output: living-army-rolling-ball.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,635 @@
+// Two-Scene Showcase Stage for Pure 0B CHK Pre-UNIx Over-HP:
+//   [J] Scene 1 (West Arena, CAM 640, 1024):
+//       10/10 UNIT Battlecruiser vs 500/10 THG2 Battlecruiser + 100% Heal Beacon Reverse-Kill
+//   [K] Scene 2 (East Arena, CAM 1440, 1024):
+//       1/1 UNIT Tank vs 150/1 THG2 Tank -> 1-Click Siege Mode -> 22,500/150 Unstoppable Fortress
+//   [L] Reset current scene using off-screen pure-0B THG2 backup units
+import tech as T;
+
+const LOC_SRC    = $L("Location 1");
+const LOC_DST    = $L("Location 2");
+const LOC_BEACON = $L("Location 3");
+const LOC_ARENA  = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+// West Arena (Scene 1): sx = wx - 320, sy = wy - 832
+const CAM1_X = 640;
+const CAM1_Y = 1024;
+const S1_CTRL_X   = 424;
+const S1_HERO_X   = 640;
+const S1_BEACON_X = 816;
+const S1_ROW_Y    = 1008;
+
+// East Arena (Scene 2): sx = wx - 1120, sy = wy - 832
+const CAM2_X = 1440;
+const CAM2_Y = 1024;
+const S2_CTRL_X = 1224;
+const S2_HERO_X = 1440;
+const S2_ROW_Y  = 1008;
+
+const S1_PHASE_COMBAT = 1;
+const S1_PHASE_BEACON = 2;
+const S1_PHASE_HEALED = 3;
+const S1_PHASE_DEAD   = 4;
+
+const S2_PHASE_PRE    = 1;
+const S2_PHASE_SIEGED = 2;
+const S2_PHASE_BARRAGE = 3;
+
+const hud = StringBuffer(1024);
+
+var tick      = 0;
+var scene     = 1;
+var ready     = 0;
+var errors    = 0;
+var keyJPrev  = 0;
+var keyKPrev  = 0;
+var keyLPrev  = 0;
+
+// Scene 1 state & tracked units
+var s1Age          = 0;
+var s1Phase        = 0;
+var s1Started      = 0;
+var s1CtrlBC       = 0;
+var s1HeroBC       = 0;
+var s1CtrlHandled  = 0;
+var s1HealFired    = 0;
+var s1HealTick     = 0;
+var s1AmbushSpawned = 0;
+
+// Scene 2 state & tracked units
+var s2Age          = 0;
+var s2Phase        = 0;
+var s2Started      = 0;
+var s2CtrlTank     = 0;
+var s2HeroTank     = 0;
+var s2CtrlHandled  = 0;
+var s2BarrageFired = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var eudWriteCount   = 0;  // 203: must be 0
+var s1CtrlInitHp    = 0;  // 204: 10
+var s1HeroInitHp    = 0;  // 205: 500
+var s1CtrlDead      = 0;  // 206: 1 when Control BC dies
+var s1HeroCombatHp  = 0;  // 207: Hero BC HP right after clearing squad (or before beacon)
+var s1SquadKills    = 0;  // 208: 0..4 enemies killed by Hero BC
+var s1HpBeforeHeal  = 0;  // 209: Hero BC HP at moment of stepping on 100% Heal Beacon (>=300)
+var s1HpAfterHeal   = 0;  // 210: Hero BC HP immediately after 100% Heal Beacon (10!)
+var s1HeroDead      = 0;  // 211: 1 when Hero BC explodes after beacon clamp
+var s1HeroHpNow     = 0;  // 212: live Hero BC HP
+
+var s2CtrlInitHp    = 0;  // 213: 1
+var s2HeroInitHp    = 0;  // 214: 150
+var s2CtrlDead      = 0;  // 215: 1 when Control Tank dies
+var s2HeroUid       = 0;  // 216: 5 -> 30 (Siege Mode)
+var s2HeroSiegeHp   = 0;  // 217: Peak Siege HP (22500!)
+var s2HeroHpNow     = 0;  // 218: Live Hero Tank HP
+var s2DamageTaken   = 0;  // 219: Cumulative damage absorbed by 22,500 HP Siege Tank
+var s2EnemyKills    = 0;  // 220: Enemy ground kills scored by 22,500 HP Siege Tank
+var s2HeroAlive     = 0;  // 221: 1 while Hero Tank survives barrage
+var s2GroundInit    = 0;  // 222: Initial enemy ground count in barrage
+var resetCount      = 0;  // 225
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cx, cy) {
+    boxLoc(LOC_SRC, cx, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function setMutualAlliance(a, b, status) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, status);
+    setcurpl(b); SetAllianceStatus(a, status);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors |= 1; return 0; }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) { errors |= 2; return 0; }
+    return u;
+}
+
+function pollKey(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2; // newly pressed
+        return 1;                // held
+    }
+    return 0;
+}
+
+function findArenaHeroes() {
+    var u = dwread(T.P1_UNIT_HEAD);
+    var guard = 0;
+    while (u != 0 && guard < 128) {
+        guard += 1;
+        if (T.isAliveUnit(u)) {
+            var uid = T.getUnitId(u);
+            var ux = T.getX(u);
+            var uy = T.getY(u);
+            if (uy >= 800 && uy <= 1200) {
+                if (uid == T.UID_BC) {
+                    if (ux < 560) s1CtrlBC = u;
+                    else if (ux < 960) s1HeroBC = u;
+                } else if (uid == T.UID_TANK || uid == T.UID_SIEGE) {
+                    if (ux >= 1120 && ux < 1352) s2CtrlTank = u;
+                    else if (ux >= 1352)         s2HeroTank = u;
+                }
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+}
+
+function pullBackupHero(uid, dstX, dstY) {
+    // Search off-screen pure-0B THG2 backup pool (y >= 1560) and move one unit to the arena
+    var u = dwread(T.P1_UNIT_HEAD);
+    var guard = 0;
+    while (u != 0 && guard < 128) {
+        guard += 1;
+        if (T.isAliveUnit(u) && T.getUnitId(u) == uid && T.getY(u) >= 1560) {
+            var bx = T.getX(u);
+            var by = T.getY(u);
+            boxLoc(LOC_SRC, bx, by, 24);
+            SetInvincibility(Disable, uid, P1, LOC_SRC);
+            boxLoc(LOC_DST, dstX, dstY, 8);
+            MoveUnit(1, uid, P1, LOC_SRC, LOC_DST);
+            return u;
+        }
+        u = dwread(u + 0x6C);
+    }
+    return 0;
+}
+
+function clearScene1Enemies() {
+    setloc(LOC_ARENA, 320, 768, 1024, 1248);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+}
+
+function clearScene2Enemies() {
+    setloc(LOC_ARENA, 1088, 768, 1920, 1248);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+}
+
+function spawnScene1OpeningWave() {
+    // Left squad (4 Red Marines) shreds the 10/10 UNIT Battlecruiser in <0.5s
+    for (var i = 0; i < 4; i++) {
+        spawnUnit(T.UID_MARINE, P2, 392 + i * 22, 924);
+    }
+    setloc(LOC_SRC, 352, 888, 504, 964);
+    ModifyUnitHitPoints(All, T.UID_MARINE, P2, LOC_SRC, 50);
+    boxLoc(LOC_DST, S1_CTRL_X, S1_ROW_Y, 24);
+    Order(T.UID_MARINE, P2, LOC_SRC, Attack, LOC_DST);
+
+    // Center squad (2 Red Marines + 1 Red Goliath) opens fire on the 500/10 THG2 Battlecruiser!
+    // Tuned HP (50% Marine = 20 HP, 16% Goliath = 20 HP) -> BC 25-dmg laser wipes all 3 in ~3.5s!
+    spawnUnit(T.UID_MARINE,  P2, 608, 922);
+    spawnUnit(T.UID_GOLIATH, P2, 642, 918);
+    spawnUnit(T.UID_MARINE,  P2, 676, 922);
+    setloc(LOC_SRC, 576, 888, 720, 964);
+    ModifyUnitHitPoints(All, T.UID_MARINE,  P2, LOC_SRC, 50);
+    ModifyUnitHitPoints(All, T.UID_GOLIATH, P2, LOC_SRC, 16);
+    boxLoc(LOC_DST, S1_HERO_X, S1_ROW_Y, 24);
+    Order("(any unit)", P2, LOC_SRC, Attack, LOC_DST);
+}
+
+function spawnScene1BeaconAmbush() {
+    // 3 full-HP Red Marines north of the Green 100% Heal Beacon:
+    // While Hero BC is ~380/10 their bullets barely scratch it; the instant the Heal Beacon clamps
+    // HP to 10/10, 3 Marines x 3 dmg = 9 dmg -> 1/10 RED -> 2nd volley (0.6s) -> INSTANT EXPLOSION!
+    spawnUnit(T.UID_MARINE, P2, 792, 920);
+    spawnUnit(T.UID_MARINE, P2, 816, 916);
+    spawnUnit(T.UID_MARINE, P2, 840, 920);
+    setloc(LOC_SRC, 760, 888, 880, 960);
+    boxLoc(LOC_DST, S1_BEACON_X, S1_ROW_Y, 24);
+    Order(T.UID_MARINE, P2, LOC_SRC, Attack, LOC_DST);
+}
+
+function spawnScene2ControlKiller() {
+    // 3 Red Marines north of the 1/1 UNIT Tank -> 1-shot instant explosion!
+    for (var i = 0; i < 3; i++) {
+        spawnUnit(T.UID_MARINE, P2, 1200 + i * 24, 924);
+    }
+    setloc(LOC_SRC, 1168, 888, 1288, 964);
+    boxLoc(LOC_DST, S2_CTRL_X, S2_ROW_Y, 24);
+    Order(T.UID_MARINE, P2, LOC_SRC, Attack, LOC_DST);
+}
+
+function spawnScene2HeavyBarrage() {
+    // Clean ranged semicircle barrage (4-6 tiles away from center Hero Tank at 1440, 1008):
+    //   Zero melee units & zero overlapping air units -> Blue Siege Tank stays 100% unobstructed
+    //   at dead-center while absorbing >1,200 dmg (equivalent to 8+ normal Siege Tanks)!
+    //   - 3 Red Battlecruisers (overhead semicircle at r=128..173px, well inside 192px range)
+    spawnUnit(T.UID_BC, P2, 1296,  912);
+    spawnUnit(T.UID_BC, P2, 1440,  876);
+    spawnUnit(T.UID_BC, P2, 1584,  912);
+
+    //   - 3 Red Sieged Siege Tanks (immobile, r=202..214px -> 3x 70-dmg shell volleys)
+    spawnUnit(T.UID_SIEGE, P2, 1232,  956);
+    spawnUnit(T.UID_SIEGE, P2, 1648,  956);
+    spawnUnit(T.UID_SIEGE, P2, 1640, 1036);
+
+    //   - 2 Red Reavers loaded with 10 Scarabs each (r=156px left & right -> 2x 100-dmg Scarabs)
+    spawnUnit(T.UID_REAVER, P2, 1284, 1024);
+    spawnUnit(T.UID_REAVER, P2, 1596, 1024);
+
+    //   - 5 Red Dragoons on clean r=110..124px northern arc (tight twin pairs -> crisp splash multi-kills!)
+    spawnUnit(T.UID_DRAGOON, P2, 1336,  952);
+    spawnUnit(T.UID_DRAGOON, P2, 1360,  928);
+    spawnUnit(T.UID_DRAGOON, P2, 1440,  898);
+    spawnUnit(T.UID_DRAGOON, P2, 1520,  928);
+    spawnUnit(T.UID_DRAGOON, P2, 1544,  952);
+
+    // Load Scarabs & tune ground HP/Shields so our 22,500-HP Siege Tank obliterates the encirclement
+    setloc(LOC_SRC, 1184, 848, 1712, 1088);
+    ModifyUnitHangarCount(10, All, T.UID_REAVER, P2, LOC_SRC);
+    ModifyUnitShields(All, T.UID_DRAGOON, P2, LOC_SRC, 0);
+    ModifyUnitHitPoints(All, T.UID_DRAGOON, P2, LOC_SRC, 45);
+    ModifyUnitShields(All, T.UID_REAVER, P2, LOC_SRC, 0);
+    ModifyUnitHitPoints(All, T.UID_REAVER, P2, LOC_SRC, 55);
+    ModifyUnitHitPoints(All, T.UID_SIEGE, P2, LOC_SRC, 45);
+
+    // Single Attack order on ranged semicircle (units are already in weapon range so they hold formation!)
+    setloc(LOC_SRC, 1200, 848, 1712, 1088);
+    boxLoc(LOC_DST, S2_HERO_X, S2_ROW_Y, 24);
+    Order("(any unit)", P2, LOC_SRC, Attack, LOC_DST);
+    s2GroundInit = 10; // 5 Dragoons + 2 Reavers + 3 Sieged Tanks (excluding parked left Marines)
+}
+
+function countScene1CenterEnemies() {
+    var cnt = 0;
+    var u = dwread(T.P2_UNIT_HEAD);
+    var g = 0;
+    while (u != 0 && g < 128) {
+        g += 1;
+        if (T.isAliveUnit(u)) {
+            var ux = T.getX(u);
+            var uy = T.getY(u);
+            if (ux >= 560 && ux <= 744 && uy >= 840 && uy <= 1120) {
+                cnt += 1;
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+    return cnt;
+}
+
+function countScene2GroundEnemies() {
+    var cnt = 0;
+    var u = dwread(T.P2_UNIT_HEAD);
+    var g = 0;
+    while (u != 0 && g < 128) {
+        g += 1;
+        if (T.isAliveUnit(u)) {
+            var uid = T.getUnitId(u);
+            var ux = T.getX(u);
+            var uy = T.getY(u);
+            if (ux >= 1152 && ux <= 1800 && uy >= 832 && uy <= 1152) {
+                if (uid == T.UID_DRAGOON || uid == T.UID_REAVER || uid == T.UID_SIEGE) {
+                    cnt += 1;
+                }
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+    return cnt;
+}
+
+function startScene1(fromReset) {
+    scene = 1;
+    clearScene1Enemies();
+    s1Age           = 0;
+    s1Phase         = S1_PHASE_COMBAT;
+    s1Started       = 1;
+    s1CtrlHandled   = 0;
+    s1HealFired     = 0;
+    s1HealTick      = 0;
+    s1AmbushSpawned = 0;
+    s1CtrlDead      = 0;
+    s1SquadKills    = 0;
+    s1HpBeforeHeal  = 0;
+    s1HpAfterHeal   = 0;
+    s1HeroDead      = 0;
+
+    if (fromReset != 0) {
+        setloc(LOC_ARENA, 384, 832, 960, 1152);
+        RemoveUnitAt(All, T.UID_BC, LOC_ARENA, P1);
+        s1CtrlBC = spawnUnit(T.UID_BC, P1, S1_CTRL_X, S1_ROW_Y);
+        s1HeroBC = pullBackupHero(T.UID_BC, S1_HERO_X, S1_ROW_Y);
+    }
+    if (s1CtrlBC != 0 && T.isAliveUnit(s1CtrlBC)) s1CtrlInitHp = T.getHpWhole(s1CtrlBC);
+    if (s1HeroBC != 0 && T.isAliveUnit(s1HeroBC)) {
+        s1HeroInitHp   = T.getHpWhole(s1HeroBC);
+        s1HeroCombatHp = s1HeroInitHp;
+        s1HeroHpNow    = s1HeroInitHp;
+    }
+    aimCamera(CAM1_X, CAM1_Y);
+}
+
+function startScene2(fromReset) {
+    scene = 2;
+    clearScene2Enemies();
+    s2Age          = 0;
+    s2Phase        = S2_PHASE_PRE;
+    s2Started      = 1;
+    s2CtrlHandled  = 0;
+    s2BarrageFired = 0;
+    s2CtrlDead     = 0;
+    s2HeroSiegeHp  = 0;
+    s2DamageTaken  = 0;
+    s2EnemyKills   = 0;
+
+    if (fromReset != 0) {
+        setloc(LOC_ARENA, 1184, 832, 1760, 1152);
+        RemoveUnitAt(All, T.UID_TANK,  LOC_ARENA, P1);
+        RemoveUnitAt(All, T.UID_SIEGE, LOC_ARENA, P1);
+        s2CtrlTank = spawnUnit(T.UID_TANK, P1, S2_CTRL_X, S2_ROW_Y);
+        s2HeroTank = pullBackupHero(T.UID_TANK, S2_HERO_X, S2_ROW_Y);
+    }
+    if (s2CtrlTank != 0 && T.isAliveUnit(s2CtrlTank)) s2CtrlInitHp = T.getHpWhole(s2CtrlTank);
+    if (s2HeroTank != 0 && T.isAliveUnit(s2HeroTank)) {
+        s2HeroInitHp = T.getHpWhole(s2HeroTank);
+        s2HeroUid    = T.getUnitId(s2HeroTank);
+        s2HeroHpNow  = s2HeroInitHp;
+        s2HeroAlive  = 1;
+    }
+    aimCamera(CAM2_X, CAM2_Y);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P2);
+
+    // P1 vs P2 Enemy; P3 Allied to everyone (Green Heal Beacon is safe and never targeted)
+    setMutualAlliance(P1, P2, Enemy);
+    setMutualAlliance(P1, P3, Ally);
+    setMutualAlliance(P2, P3, Ally);
+
+    SetInvincibility(Enable, "(any unit)", P3, $L("Anywhere"));
+
+    // Off-screen defeat-prevention anchors
+    spawnUnit(T.UID_DEPOT, P1, 160, 160);
+    spawnUnit(T.UID_DEPOT, P2, 288, 160);
+    spawnUnit(T.UID_DEPOT, P3, 160, 288);
+    setloc(LOC_SRC, 64, 64, 384, 384);
+    SetInvincibility(Enable, "(any unit)", P1, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P2, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P3, LOC_SRC);
+
+    // Protect off-screen THG2 backup pool
+    setloc(LOC_SRC, 64, 1568, 512, 1856);
+    SetInvincibility(Enable, "(any unit)", P1, LOC_SRC);
+
+    // Full daylight vision outside BOTH arenas for P1 and P2
+    for (var vp = 0; vp < 2; vp++) {
+        boxLoc(LOC_SRC,  512,  736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC,  768,  736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC,  512, 1248, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC,  768, 1248, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1312,  736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1568,  736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1312, 1248, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1568, 1248, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+    }
+
+    findArenaHeroes();
+    eudWriteCount = T.getEudWriteCount();
+    startScene1(0);
+    ready = 1;
+}
+
+function stepScene1() {
+    s1Age += 1;
+
+    // Hold 22 frames (~0.9s) showing BOTH 10/10 UNIT BC & 500/10 THG2 BC alive side-by-side,
+    // then open fire so viewers clearly witness Left 10/10 BC shatter in real time!
+    if (s1Age == 22) {
+        spawnScene1OpeningWave();
+    }
+
+    // Track Control BC death; pull left Marines slightly west (out of aggro range of center BC)
+    if (s1CtrlBC == 0 || !T.isAliveUnit(s1CtrlBC)) {
+        s1CtrlDead = 1;
+        if (s1CtrlHandled == 0) {
+            s1CtrlHandled = 1;
+            setloc(LOC_SRC, 336, 860, 540, 1080);
+            boxLoc(LOC_DST, 372, 920, 16);
+            Order(T.UID_MARINE, P2, LOC_SRC, Move, LOC_DST);
+        }
+    }
+
+    // Track Hero BC combat & squad kills
+    if (s1HeroBC != 0 && T.isAliveUnit(s1HeroBC)) {
+        s1HeroHpNow = T.getHpWhole(s1HeroBC);
+
+        if (s1Phase == S1_PHASE_COMBAT && s1Age >= 26) {
+            var rem = countScene1CenterEnemies();
+            if (3 >= rem && (3 - rem) > s1SquadKills) s1SquadKills = 3 - rem;
+            s1HeroCombatHp = s1HeroHpNow;
+            if (rem == 0) {
+                s1Phase = S1_PHASE_BEACON;
+                if (s1AmbushSpawned == 0) {
+                    s1AmbushSpawned = 1;
+                    spawnScene1BeaconAmbush();
+                }
+            }
+        }
+
+        // Pure vanilla "100% Heal Beacon" trigger: the instant Battlecruiser reaches the Green Beacon,
+        // ModifyUnitHitPoints(100%) clamps ~380/10 down to 10/10!
+        if (s1HealFired == 0) {
+            var hx = T.getX(s1HeroBC);
+            var hy = T.getY(s1HeroBC);
+            if (hx >= S1_BEACON_X - 44 && hx <= S1_BEACON_X + 44
+                && hy >= S1_ROW_Y - 44 && hy <= S1_ROW_Y + 44) {
+                s1HpBeforeHeal = s1HeroHpNow;
+                boxLoc(LOC_BEACON, S1_BEACON_X, S1_ROW_Y, 56);
+                ModifyUnitHitPoints(All, T.UID_BC, P1, LOC_BEACON, 100);
+                s1HealFired = 1;
+                s1HealTick  = s1Age;
+                s1Phase     = S1_PHASE_HEALED;
+                s1HeroHpNow = T.getHpWhole(s1HeroBC);
+                s1HpAfterHeal = s1HeroHpNow;
+            }
+        }
+    } else {
+        s1HeroHpNow = 0;
+        if (s1HealFired != 0) {
+            s1HeroDead = 1;
+            s1Phase    = S1_PHASE_DEAD;
+        }
+    }
+}
+
+function stepScene2() {
+    s2Age += 1;
+
+    // Hold 20 frames (~0.83s) showing BOTH 1/1 UNIT Tank & 150/1 THG2 Tank alive side-by-side,
+    // then 3 Red Marines 1-shot Left 1/1 Tank right as Hero Tank deploys Siege Mode!
+    if (s2Age == 20) {
+        spawnScene2ControlKiller();
+    }
+
+    if (s2CtrlTank == 0 || !T.isAliveUnit(s2CtrlTank)) {
+        s2CtrlDead = 1;
+        if (s2CtrlHandled == 0) {
+            s2CtrlHandled = 1;
+            setloc(LOC_SRC, 1152, 860, 1344, 1080);
+            boxLoc(LOC_DST, 1172, 920, 16);
+            Order(T.UID_MARINE, P2, LOC_SRC, Move, LOC_DST);
+        }
+    }
+
+    if (s2HeroTank != 0 && T.isAliveUnit(s2HeroTank)) {
+        s2HeroAlive = 1;
+        s2HeroUid   = T.getUnitId(s2HeroTank);
+        s2HeroHpNow = T.getHpWhole(s2HeroTank);
+
+        if (s2HeroUid == T.UID_SIEGE) {
+            if (s2HeroHpNow > s2HeroSiegeHp) s2HeroSiegeHp = s2HeroHpNow;
+            if (s2Phase == S2_PHASE_PRE) {
+                s2Phase = S2_PHASE_SIEGED;
+            }
+            if (s2BarrageFired == 0 && s2Age >= 56) {
+                s2BarrageFired = 1;
+                s2Phase = S2_PHASE_BARRAGE;
+                spawnScene2HeavyBarrage();
+            }
+        }
+
+        if (s2BarrageFired != 0) {
+            if (s2HeroSiegeHp >= s2HeroHpNow) {
+                s2DamageTaken = s2HeroSiegeHp - s2HeroHpNow;
+            }
+            var gRem = countScene2GroundEnemies();
+            if (s2GroundInit >= gRem && (s2GroundInit - gRem) > s2EnemyKills) {
+                s2EnemyKills = s2GroundInit - gRem;
+            }
+        }
+    } else {
+        s2HeroAlive = 0;
+        s2HeroHpNow = 0;
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    if (ready == 0) return;
+
+    var kj = pollKey(KEY_J, keyJPrev);
+    if (kj == 2) {
+        keyJPrev = 1;
+        if (scene != 1) {
+            clearScene2Enemies();
+            startScene1(0);
+        }
+        return;
+    } else if (kj == 0) {
+        keyJPrev = 0;
+    }
+
+    var kk = pollKey(KEY_K, keyKPrev);
+    if (kk == 2) {
+        keyKPrev = 1;
+        if (scene != 2) {
+            clearScene1Enemies();
+            startScene2(0);
+        }
+        return;
+    } else if (kk == 0) {
+        keyKPrev = 0;
+    }
+
+    var kl = pollKey(KEY_L, keyLPrev);
+    if (kl == 2) {
+        keyLPrev = 1;
+        resetCount += 1;
+        if (scene == 1) startScene1(1);
+        else            startScene2(1);
+        return;
+    } else if (kl == 0) {
+        keyLPrev = 0;
+    }
+
+    if (scene == 1) stepScene1();
+    else            stepScene2();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,           200);
+    SetDeaths(P8, SetTo, scene,          201);
+    SetDeaths(P8, SetTo, ready,          202);
+    SetDeaths(P8, SetTo, eudWriteCount,  203);
+    SetDeaths(P8, SetTo, s1CtrlInitHp,   204);
+    SetDeaths(P8, SetTo, s1HeroInitHp,   205);
+    SetDeaths(P8, SetTo, s1CtrlDead,     206);
+    SetDeaths(P8, SetTo, s1HeroCombatHp, 207);
+    SetDeaths(P8, SetTo, s1SquadKills,   208);
+    SetDeaths(P8, SetTo, s1HpBeforeHeal, 209);
+    SetDeaths(P8, SetTo, s1HpAfterHeal,  210);
+    SetDeaths(P8, SetTo, s1HeroDead,     211);
+    SetDeaths(P8, SetTo, s1HeroHpNow,    212);
+    SetDeaths(P8, SetTo, s2CtrlInitHp,   213);
+    SetDeaths(P8, SetTo, s2HeroInitHp,   214);
+    SetDeaths(P8, SetTo, s2CtrlDead,     215);
+    SetDeaths(P8, SetTo, s2HeroUid,      216);
+    SetDeaths(P8, SetTo, s2HeroSiegeHp,  217);
+    SetDeaths(P8, SetTo, s2HeroHpNow,    218);
+    SetDeaths(P8, SetTo, s2DamageTaken,  219);
+    SetDeaths(P8, SetTo, s2EnemyKills,   220);
+    SetDeaths(P8, SetTo, s2HeroAlive,    221);
+    SetDeaths(P8, SetTo, s1Phase,        222);
+    SetDeaths(P8, SetTo, s2Phase,        223);
+    SetDeaths(P8, SetTo, s2Age,          224);
+    SetDeaths(P8, SetTo, resetCount,     225);
+    SetDeaths(P8, SetTo, errors,         226);
+    SetDeaths(P8, SetTo, s1Age,          227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == 1) {
+        if (s1Phase == S1_PHASE_COMBAT) {
+            hud.printfAt(9, "\x03Over-HP Battlecruiser: \x04Left 10/10 vs Right \x07{}/10 \x04| Squad Kills: \x07{}/3",
+                s1HeroHpNow, s1SquadKills);
+        } else if (s1Phase == S1_PHASE_BEACON) {
+            hud.printfAt(9, "\x03Victory (\x07{}/10 HP\x03): \x04Flying onto \x07100% Heal Beacon\x04...",
+                s1HeroHpNow);
+        } else if (s1Phase == S1_PHASE_HEALED) {
+            hud.printfAt(9, "\x03100% Heal Beacon Clamped HP: \x07{}/10 -> {}/10 \x04(97% Evaporated!)",
+                s1HpBeforeHeal, s1HeroHpNow);
+        } else {
+            hud.printAt(9, "\x03Reverse-Heal Kill: \x04500/10 Survived Squad -> 100% Heal Cut to \x0710/10 \x04-> Destroyed!");
+        }
+        hud.printAt(10, "\x07[J] 500/10 BC + Heal Kill   \x04[K] 150/1 -> 22,500/150 Siege   \x04[L] Reset");
+    } else {
+        if (s2Phase == S2_PHASE_PRE) {
+            hud.printfAt(9, "\x03Over-HP Tank: \x04Left 1/1 vs Right \x07{}/1 \x04| Click \x07Siege Mode\x04!",
+                s2HeroHpNow);
+        } else if (s2Phase == S2_PHASE_SIEGED) {
+            hud.printfAt(9, "\x03Siege Mode Multiplier: \x07150/1 -> {}/150 HP \x04(150x Pure Vanilla!)",
+                s2HeroHpNow);
+        } else {
+            hud.printfAt(9, "\x0322,500/150 Fortress: \x04HP \x07{}/150 \x04| Absorbed \x07{} dmg \x04| Kills: \x07{}",
+                s2HeroHpNow, s2DamageTaken, s2EnemyKills);
+        }
+        hud.printAt(10, "\x04[J] 500/10 BC + Heal Kill   \x07[K] 150/1 -> 22,500/150 Siege   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

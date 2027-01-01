@@ -1,0 +1,8 @@
+[main]
+input: mortal-nuke-intercept-stasis-airburst-recall-capture-base.scx
+output: mortal-nuke-intercept-stasis-airburst-recall-capture.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

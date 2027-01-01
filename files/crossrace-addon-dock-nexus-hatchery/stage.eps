@@ -1,0 +1,451 @@
+// Single-Stage Bright Desert Studio for Cross-Race Terran Add-On Docking:
+//   - Nexus (4x3, lower-left)    + Comsat Station (2x2) -> Live Scanner Sweep reveals & wipes 2 cloaked DTs!
+//   - Gateway (4x3, lower-mid)   + Nuclear Silo (2x2)   -> Live Nuke Arming + Zealot Warp-In!
+//   - Hatchery (4x3, upper-right)+ Machine Shop (2x2)   -> Machine Shop docks on Zerg creep!
+//   - [L] Reset Stage   |   [O] Toggle / Restore Vanilla Command Cards & Requirements
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_SRC  = $L("Location 2");
+const LOC_DST  = $L("Location 3");
+const LOC_AREA = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+
+const KEY_L = 0x4C;
+const KEY_O = 0x4F;
+
+// Exact tile-aligned camera: OX = 704 (tx=22), OY = 800 (ty=25)
+// Safe stage (video y=42..380 -> screen y=28..253 -> ty=26..31, wy=832..1024)
+const CAM_X = 1024;
+const CAM_Y = 992;
+
+// Map revealers strictly outside visible viewport [704..1344, 800..1184] (zero click/build overlap)
+const REV_X = [800, 1024, 1248,  800, 1024, 1248];
+const REV_Y = [704,  704,  704, 1216, 1216, 1216];
+
+const hud = StringBuffer(1024);
+
+var tick     = 0;
+var ready    = 0;
+var errors   = 0;
+var stageAge = 0;
+
+var keyLPrev = 0;
+var keyOPrev = 0;
+
+// Tracked primary buildings & addons
+var hNexus    = 0;
+var hGateway  = 0;
+var hHatchery = 0;
+var hPylon    = 0;
+var aComsat   = 0;
+var aSilo     = 0;
+var aMshop    = 0;
+
+var comsatCharged = 0;
+var lastScanPtr   = 0;
+var dtPatrolPhase = 0;
+var dtPatrolTimer = 0;
+var comsatSpawnTick = 0;
+var siloSpawnTick   = 0;
+var mshopSpawnTick  = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var patchActive       = 0; // 202
+var nexusOrd36        = 0; // 203
+var comsatBuilt       = 0; // 204
+var nexusComsatDocked = 0; // 205
+var scanCount         = 0; // 206
+var dtKills           = 0; // 207
+var siloBuilt         = 0; // 208
+var gateSiloDocked    = 0; // 209
+var siloHasNuke       = 0; // 210
+var zealotCount       = 0; // 211
+var mshopBuilt        = 0; // 212
+var hatchMshopDocked  = 0; // 213
+var stalledUnits      = 0; // 214
+var restoredClean     = 0; // 215
+var maxSelectedBlds   = 0; // 216
+var nexusX            = 0; // 217
+var gateX             = 0; // 218
+var hatchX            = 0; // 219
+var hatchReady        = 0; // 220
+var hatchOrd36        = 0; // 221
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cx, cy) {
+    boxLoc(LOC_WORK, cx, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + T.OFF_UNIT_ID) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnBuilding(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function pollKey(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2;
+        return 1;
+    }
+    return 0;
+}
+
+function clearArena() {
+    setloc(LOC_AREA, 672, 768, 1376, 1152);
+    // Clear the dock and its host before sweeping up larvae along the south edge.
+    RemoveUnitAt(All, T.UID_MSHOP, LOC_AREA, P1);
+    RemoveUnitAt(All, T.UID_HATCHERY, LOC_AREA, P1);
+    RemoveUnitAt(All, T.UID_LARVA, LOC_AREA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P2);
+}
+
+// Initial creep ends at ty 29 and covers the Shop (39..40, 27..28).
+// Defer only further spread into the Silo (34..35, 30..31) until docking.
+// Order 102 still handles larvae before it checks this countdown.
+function reserveSiloFootprint() {
+    if (T.patchActive && !gateSiloDocked && T.getUnitId(hHatchery) == T.UID_HATCHERY) {
+        bwrite(hHatchery + T.OFF_CREEP_TIMER, 2);
+    }
+}
+
+function resetArena() {
+    stageAge = 0;
+
+    hNexus    = 0;
+    hGateway  = 0;
+    hHatchery = 0;
+    hPylon    = 0;
+    aComsat   = 0;
+    aSilo     = 0;
+    aMshop    = 0;
+
+    comsatCharged   = 0;
+    lastScanPtr     = 0;
+    dtPatrolPhase   = 0;
+    dtPatrolTimer   = 0;
+    comsatSpawnTick = 0;
+    siloSpawnTick   = 0;
+    mshopSpawnTick  = 0;
+
+    nexusOrd36        = 0;
+    comsatBuilt       = 0;
+    nexusComsatDocked = 0;
+    scanCount         = 0;
+    dtKills           = 0;
+    siloBuilt         = 0;
+    gateSiloDocked    = 0;
+    siloHasNuke       = 0;
+    zealotCount       = 0;
+    mshopBuilt        = 0;
+    hatchMshopDocked  = 0;
+    hatchX            = 0;
+    hatchReady        = 0;
+    hatchOrd36        = 0;
+    stalledUnits      = 0;
+
+    clearArena();
+    SetResources(P1, SetTo, 5000, Ore);
+    SetResources(P1, SetTo, 5000, Gas);
+
+    // 1) Three 4x3 host buildings with generous spacing and 100% clear 2x2 right flanks:
+    //    - Nexus    tx 23..26, ty 29..31 -> center ( 800, 976), screen ( 96, 176)
+    //    - Gateway  tx 30..33, ty 29..31 -> center (1024, 976), screen (320, 176)
+    //    - Hatchery tx 35..38, ty 26..28 -> center (1184, 880), screen (480,  80)
+    //    - Pylon    tx 31..32, ty 26..27 -> center (1024, 864), screen (320,  64) (powers Gateway!)
+    hNexus    = spawnBuilding(T.UID_NEXUS,    P1,  800, 976);
+    hGateway  = spawnBuilding(T.UID_GATEWAY,  P1, 1024, 976);
+    hHatchery = spawnBuilding(T.UID_HATCHERY, P1, 1184, 880);
+    hPylon    = spawnBuilding(T.UID_PYLON,    P1, 1024, 864);
+    reserveSiloFootprint();
+
+    if (T.isAlive(hNexus))    nexusX = T.getX(hNexus);
+    if (T.isAlive(hGateway))  gateX  = T.getX(hGateway);
+    if (T.isAlive(hHatchery)) hatchX = T.getX(hHatchery);
+
+    // 2) Upper-left ambush zone directly above Nexus:
+    //    - 2 friendly P1 Dragoons at screen (64, 64) & (64, 100)
+    //    - 2 cloaked Red P2 Dark Templars at screen (172, 64) & (180, 100)
+    spawnUnit(T.UID_DRAGOON, P1, 768, 864);
+    spawnUnit(T.UID_DRAGOON, P1, 768, 900);
+    spawnUnit(T.UID_DT,      P2, 876, 864);
+    spawnUnit(T.UID_DT,      P2, 884, 900);
+
+    // Tune cloaked DT HP/Shields so 2 crisp Dragoon volleys wipe both once revealed by Scanner Sweep
+    setloc(LOC_AREA, 672, 768, 1024, 960);
+    ModifyUnitHitPoints(All, T.UID_DT, P2, LOC_AREA, 18);
+    ModifyUnitShields(All, T.UID_DT, P2, LOC_AREA, 15);
+
+    // Keep cloaked DTs gently pacing in place until revealed by Scanner Sweep
+    boxLoc(LOC_DST, 880, 860, 12);
+    Order(T.UID_DT, P2, LOC_AREA, Move, LOC_DST);
+
+    aimCamera(CAM_X, CAM_Y);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // Off-screen NW invincible anchors:
+    //   2x P1 Supply Depots provide 16 Terran supply (needed to arm the 8-supply Nuclear Missile!)
+    //   1x P2 Supply Depot prevents premature victory after both cloaked DTs are wiped.
+    spawnBuilding(T.UID_DEPOT, P1, 160, 128);
+    spawnBuilding(T.UID_DEPOT, P1, 256, 128);
+    spawnBuilding(T.UID_DEPOT, P2, 384, 128);
+    setloc(LOC_AREA, 64, 64, 448, 224);
+    SetInvincibility(Enable, T.UID_DEPOT, P1, LOC_AREA);
+    SetInvincibility(Enable, T.UID_DEPOT, P2, LOC_AREA);
+
+    // Full daylight vision strictly outside the visible arena (Map Revealer does NOT detect cloak!)
+    for (var r = 0; r < 6; r++) {
+        boxLoc(LOC_WORK, REV_X[r], REV_Y[r], 16);
+        CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+        CreateUnit(1, T.UID_REVEALER, LOC_WORK, P2);
+    }
+
+    T.enableCrossRaceAddons();
+    resetArena();
+    ready = 1;
+}
+
+function stepStage() {
+    tick += 1;
+    if (ready == 0) return;
+
+    T.maintainCrossRaceAddons();
+    reserveSiloFootprint();
+    patchActive   = T.isPatchReady();
+    restoredClean = T.isVanillaRestored();
+
+    // Track multi-building selection invariant (must stay <= 1)
+    var selB = T.countSelectedBuildings();
+    if (selB > maxSelectedBlds) maxSelectedBlds = selB;
+
+    // [L] Reset stage cleanly
+    var kl = pollKey(KEY_L, keyLPrev);
+    if (kl == 2) {
+        keyLPrev = 1;
+        resetArena();
+        return;
+    } else if (kl == 0) {
+        keyLPrev = 0;
+    }
+
+    // [O] Toggle / Restore vanilla command cards & requirement tables
+    var ko = pollKey(KEY_O, keyOPrev);
+    if (ko == 2) {
+        keyOPrev = 1;
+        if (patchActive != 0) {
+            T.disableCrossRaceAddons();
+        } else {
+            T.enableCrossRaceAddons();
+        }
+        patchActive   = T.isPatchReady();
+        restoredClean = T.isVanillaRestored();
+        return;
+    } else if (ko == 0) {
+        keyOPrev = 0;
+    }
+
+    stageAge += 1;
+
+    // Observe Nexus entering Order 36 (PlaceAddon) or SecOrder 37 (BuildAddon)
+    if (T.isAlive(hNexus)) {
+        if (T.getOrder(hNexus) == T.ORD_PLACE_ADDON || T.getSecOrder(hNexus) == T.SEC_BUILD_ADDON) {
+            nexusOrd36 = 1;
+        }
+    }
+
+    // Beat 3 waits for a completed Hatchery past its initial creep growth order.
+    hatchReady = 0;
+    if (T.isCompleted(hHatchery)) {
+        var hatchOrder = T.getOrder(hHatchery);
+        if (hatchOrder != T.ORD_INIT_CREEP) hatchReady = 1;
+        if (hatchOrder == T.ORD_PLACE_ADDON || T.getSecOrder(hHatchery) == T.SEC_BUILD_ADDON) {
+            hatchOrd36 = 1;
+        }
+    }
+
+    // Scan P1 unit list for addons, Scanner Sweep spells, and freshly warped Zealots
+    var zCnt = 0;
+    var u = dwread(T.P1_UNIT_HEAD);
+    for (var g = 0; g < 160; g++) {
+        if (u == 0) break;
+        if (T.isAlive(u)) {
+            var uid = T.getUnitId(u);
+            if (uid == T.UID_COMSAT) {
+                if (aComsat == 0) {
+                    aComsat = u;
+                    comsatSpawnTick = stageAge;
+                }
+            } else if (uid == T.UID_SILO) {
+                if (aSilo == 0) {
+                    aSilo = u;
+                    siloSpawnTick = stageAge;
+                }
+            } else if (uid == T.UID_MSHOP) {
+                if (aMshop == 0) {
+                    aMshop = u;
+                    mshopSpawnTick = stageAge;
+                }
+            } else if (uid == T.UID_SCANNER) {
+                if (u != lastScanPtr) {
+                    lastScanPtr = u;
+                    scanCount += 1;
+                }
+            } else if (uid == T.UID_ZEALOT) {
+                if (T.isCompleted(u)) zCnt += 1;
+            }
+        }
+        u = dwread(u + T.OFF_PLAYER_NEXT);
+    }
+    zealotCount = zCnt;
+
+    // Check addon completion, docking links, Comsat 200 energy top-up, and Silo nuke readiness
+    if (aComsat != 0 && T.isCompleted(aComsat)) {
+        comsatBuilt = 1;
+        if (comsatCharged == 0) {
+            comsatCharged = 1;
+            wwrite(aComsat + T.OFF_ENERGY, 200 * 256);
+        }
+        if (T.isDockedPair(hNexus, aComsat)) {
+            nexusComsatDocked = 1;
+        }
+    }
+    if (aSilo != 0 && T.isCompleted(aSilo)) {
+        siloBuilt = 1;
+        if (T.isDockedPair(hGateway, aSilo)) {
+            gateSiloDocked = 1;
+        }
+        if (T.isSiloArmed(aSilo)) {
+            siloHasNuke = 1;
+        }
+    }
+    if (aMshop != 0 && T.isCompleted(aMshop)) {
+        mshopBuilt = 1;
+        if (T.isDockedPair(hHatchery, aMshop)) {
+            hatchMshopDocked = 1;
+        }
+    }
+
+    // Stall (goindol) detector: any spawned addon incomplete for > 96 frames
+    var stalls = 0;
+    if (aComsat != 0 && !T.isCompleted(aComsat) && stageAge > comsatSpawnTick + 96) stalls += 1;
+    if (aSilo   != 0 && !T.isCompleted(aSilo)   && stageAge > siloSpawnTick   + 96) stalls += 1;
+    if (aMshop  != 0 && !T.isCompleted(aMshop)  && stageAge > mshopSpawnTick  + 96) stalls += 1;
+    stalledUnits = stalls;
+
+    // Count surviving cloaked enemy Dark Templars
+    var dtAlive = 0;
+    var e = dwread(T.P2_UNIT_HEAD);
+    for (var g2 = 0; g2 < 64; g2++) {
+        if (e == 0) break;
+        if (T.isAlive(e) && T.getUnitId(e) == T.UID_DT) {
+            dtAlive += 1;
+        }
+        e = dwread(e + T.OFF_PLAYER_NEXT);
+    }
+    if (2 >= dtAlive) dtKills = 2 - dtAlive;
+
+    // Gently pace cloaked P2 Dark Templars in place so they shimmer visibly without prematurely killing Dragoons
+    if (dtAlive > 0 && scanCount == 0) {
+        dtPatrolTimer += 1;
+        if (dtPatrolTimer >= 18) {
+            dtPatrolTimer = 0;
+            setloc(LOC_AREA, 704, 800, 992, 960);
+            if (dtPatrolPhase == 0) {
+                dtPatrolPhase = 1;
+                boxLoc(LOC_DST, 884, 902, 12);
+            } else {
+                dtPatrolPhase = 0;
+                boxLoc(LOC_DST, 880, 860, 12);
+            }
+            Order(T.UID_DT, P2, LOC_AREA, Move, LOC_DST);
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, ready,             201);
+    SetDeaths(P8, SetTo, patchActive,       202);
+    SetDeaths(P8, SetTo, nexusOrd36,        203);
+    SetDeaths(P8, SetTo, comsatBuilt,       204);
+    SetDeaths(P8, SetTo, nexusComsatDocked, 205);
+    SetDeaths(P8, SetTo, scanCount,         206);
+    SetDeaths(P8, SetTo, dtKills,           207);
+    SetDeaths(P8, SetTo, siloBuilt,         208);
+    SetDeaths(P8, SetTo, gateSiloDocked,    209);
+    SetDeaths(P8, SetTo, siloHasNuke,       210);
+    SetDeaths(P8, SetTo, zealotCount,       211);
+    SetDeaths(P8, SetTo, mshopBuilt,        212);
+    SetDeaths(P8, SetTo, hatchMshopDocked,  213);
+    SetDeaths(P8, SetTo, stalledUnits,      214);
+    SetDeaths(P8, SetTo, restoredClean,     215);
+    SetDeaths(P8, SetTo, maxSelectedBlds,   216);
+    SetDeaths(P8, SetTo, nexusX,            217);
+    SetDeaths(P8, SetTo, gateX,             218);
+    SetDeaths(P8, SetTo, hatchX,            219);
+    SetDeaths(P8, SetTo, hatchReady,        220);
+    SetDeaths(P8, SetTo, hatchOrd36,        221);
+    SetDeaths(P8, SetTo, errors,            227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (patchActive == 0) {
+        hud.printAt(9, "\x03Mode: \x04Vanilla Command Cards Restored   |   Press \x07[O] \x04to Re-Enable");
+    } else if (dtKills < 2) {
+        hud.printfAt(9, "\x03Cross-Race Add-On: \x07Nexus + Comsat \x04| Sweeps: \x07{} \x04Cloaked Down: \x07{}/2",
+            scanCount, dtKills);
+    } else if (siloHasNuke == 0 || zealotCount == 0) {
+        hud.printfAt(9, "\x03Cross-Race Add-On: \x07Gateway + Silo \x04| Nuke Armed: \x07{} \x04Zealots: \x07{}",
+            siloHasNuke, zealotCount);
+    } else if (hatchMshopDocked == 0) {
+        hud.printAt(9, "\x03Cross-Race Add-On: \x07Hatchery + Machine Shop \x04| Docking on Zerg Creep...");
+    } else {
+        hud.printAt(9, "\x03Tri-Race Add-Ons: \x07Nexus+Comsat \x04| \x07Gateway+Silo \x04| \x07Hatchery+Machine Shop");
+    }
+
+    hud.printAt(10, "\x04Click Building -> Build Terran Add-On   \x07[L] \x04Reset   \x07[O] \x04Restore");
+    setcurpl(cp);
+}

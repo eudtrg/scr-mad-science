@@ -1,0 +1,8 @@
+[main]
+input: chk-thg2-owner176-customscore-zero-eud-256color-disco-base.scx
+output: chk-thg2-owner176-customscore-zero-eud-256color-disco.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

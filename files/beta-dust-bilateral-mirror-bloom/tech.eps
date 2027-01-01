@@ -1,0 +1,276 @@
+// Beta landing/liftoff dust overlay bilateral mirror bloom:
+//   Airships (Science Vessel image 260, Valkyrie image 939 / Dropship image 223) retain
+//   unused 25-slot .lou (landing dust) and .lod (liftoff dust) overlay tables.
+//   Briefly pulsing Building Land (order 71, state 3) and Lift Off (order 74, state 2)
+//   invokes the engine's 2-pass dust spawner:
+//     - Pass 1 (slots 0..8)   spawns sprites.dat[323..331] as unflipped (flip=0) standalone sprites.
+//     - Pass 2 (slots 16..24) spawns sprites.dat[323..331] with forced horizontal mirror (flip=1),
+//       bypassing Graphics Turns so even 1-direction structures mirror cleanly with zero unit cost.
+//
+//   Safety and isolation guards:
+//     1. Airships are spawned with images.dat[3] (use_full_iscript) temporarily 0 on their
+//        body/turret/shadow images so LiftOff animation requests are safely ignored.
+//     2. During the single pulse tick of order 71, units.dat[36] (placement_box) is temporarily
+//        set to 0 so zero ground building blockage flags are stamped onto terrain tiles.
+//     3. All modified sprites.dat[323..331], images.dat draw/iscript, and units.dat placement
+//        entries are restored to exact stock immediately after the pulse tick, preventing any
+//        contamination of normal Terran building dust elsewhere on the map.
+//     4. After pulsing, order 74 state 3 restores shadow vertical offset and order 150 restores
+//        native flyer sprite elevation and movement/collision state cleanly.
+
+const SPRITE_IMAGE_TBL = 0x666160;   // sprites.dat - Image File (2B x 517)
+const IMG_FULL_ISC_TBL = 0x66D4D8;   // images.dat  - Use Full Iscript (1B x 999)
+const IMG_DRAW_TBL     = 0x669E28;   // images.dat  - Drawing Function (1B x 999)
+const IMG_ISCRIPT_TBL  = 0x66EC48;   // images.dat  - Iscript ID (4B x 999)
+const UNIT_PLACE_TBL   = 0x662860;   // units.dat   - Placement Box XY (4B x 228)
+
+const DUST_SPR_BASE = 323;           // sprites 323..331 (9 independent dust slots)
+const DUST_SLOTS    = 9;
+const HOLD_ISCRIPT  = 289;           // infinite static hold on frame 0 (wait 125 -> loop)
+
+const ORD_LAND       = 71;           // Building Land (.lou 2-pass dust spawner at state 3)
+const ORD_LIFTOFF    = 72;           // Building Lift Off (Terran building liftoff start)
+const ORD_LIFT_DUST  = 74;           // Lift Off (.lod 2-pass spawner at state 2; shadow restore at state 3)
+const ORD_RESET_COLL = 150;          // Reset Collision (restores sprite elevation from units.dat)
+
+const UID_VESSEL   = 9;
+const UID_VALKYRIE = 58;
+
+// Compact/medium bright asymmetric non-turning image IDs touched by all presets (6 total)
+const MANAGED_CNT = 6;
+const MANAGED_IMG = [296, 392, 394, 168, 78, 271];
+
+// Preset LOU (Act 1 Cluster 1 via wessel.lou slots 0..4 -> sprites 323..327, zero overlap):
+//   323 (R-bot flip=0) & 327 (L-bot flip=1): 392 Flag           (13 vivid neon green)
+//   324 (Center flip=0):                     394 Psi Emitter    (0  bright silver/crimson core)
+//   325 (L-top flip=1) & 326 (R-top flip=0): 296 Missile Turret (16 electric cyan)
+const LOU_SLOTS = 5;
+const LOU_IMG   = [392, 394, 296, 296, 392];
+const LOU_DF    = [ 13,   0,  16,  16,  13];
+
+// Preset LOD (Act 1 Cluster 2 via wessel.lod slots 5..8 -> sprites 328..331, zero overlap):
+//   328 (L-top flip=0 & Center flip=1) & 330 (R-top flip=1): 392 Flag       (14 vivid crimson)
+//   329 (L-bot flip=0) & 331 (R-bot flip=1):                 168 Forge Core (0  radiant gold arch)
+const LOD_START = 5;
+const LOD_SLOTS = 4;
+const LOD_IMG   = [392, 168, 392, 168];
+const LOD_DF    = [ 14,   0,  14,   0];
+
+// Act 2 Valkyrie 4 bright twin mirror gates via dropship.lou (slots 0/16 & 2/18 -> sprites 323 & 325):
+//   Gate 1: 296 Missile Turret (16 electric cyan)
+//   Gate 2:  78 Chrysalis      (0  bright amber/violet)
+//   Gate 3: 271 ComSat Station (0  crimson/steel dish)
+//   Gate 4: 392 Flag           (13 vivid neon green)
+const GATE_CNT = 4;
+const GATE_IMG = [296,  78, 271, 392];
+const GATE_DF  = [ 16,   0,   0,  13];
+
+// Airship body/turret/shadow images guarded during unit creation
+const AIR_IMG_CNT = 5;
+const AIR_IMGS    = [260, 261, 262, 939, 940];
+
+var saved = 0;
+const origDustImg = EUDArray(DUST_SLOTS);
+const origImgDraw = EUDArray(MANAGED_CNT);
+const origImgIsc  = EUDArray(MANAGED_CNT);
+const origAirFull = EUDArray(AIR_IMG_CNT);
+var origVesselPlace   = 0;
+var origValkyriePlace = 0;
+
+function init() {
+    if (saved) return;
+    for (var s = 0; s < DUST_SLOTS; s++) {
+        origDustImg[s] = wread(SPRITE_IMAGE_TBL + (DUST_SPR_BASE + s) * 2);
+    }
+    for (var i = 0; i < MANAGED_CNT; i++) {
+        var img = MANAGED_IMG[i];
+        origImgDraw[i] = bread(IMG_DRAW_TBL + img);
+        origImgIsc[i]  = dwread(IMG_ISCRIPT_TBL + img * 4);
+    }
+    for (var a = 0; a < AIR_IMG_CNT; a++) {
+        origAirFull[a] = bread(IMG_FULL_ISC_TBL + AIR_IMGS[a]);
+    }
+    origVesselPlace   = dwread(UNIT_PLACE_TBL + UID_VESSEL * 4);
+    origValkyriePlace = dwread(UNIT_PLACE_TBL + UID_VALKYRIE * 4);
+    saved = 1;
+}
+
+function restoreStock() {
+    if (!saved) init();
+    for (var s = 0; s < DUST_SLOTS; s++) {
+        var img0 = origDustImg[s];
+        if (img0 < 999) wwrite(SPRITE_IMAGE_TBL + (DUST_SPR_BASE + s) * 2, img0);
+    }
+    for (var i = 0; i < MANAGED_CNT; i++) {
+        var img = MANAGED_IMG[i];
+        var d0 = origImgDraw[i];
+        if (d0 < 18) bwrite(IMG_DRAW_TBL + img, d0);
+        dwwrite(IMG_ISCRIPT_TBL + img * 4, origImgIsc[i]);
+    }
+    for (var a = 0; a < AIR_IMG_CNT; a++) {
+        bwrite(IMG_FULL_ISC_TBL + AIR_IMGS[a], origAirFull[a]);
+    }
+    dwwrite(UNIT_PLACE_TBL + UID_VESSEL * 4, origVesselPlace);
+    dwwrite(UNIT_PLACE_TBL + UID_VALKYRIE * 4, origValkyriePlace);
+}
+
+function isStockRestored() {
+    if (!saved) return 0;
+    for (var s = 0; s < DUST_SLOTS; s++) {
+        if (wread(SPRITE_IMAGE_TBL + (DUST_SPR_BASE + s) * 2) != origDustImg[s]) return 0;
+    }
+    for (var i = 0; i < MANAGED_CNT; i++) {
+        var img = MANAGED_IMG[i];
+        if (bread(IMG_DRAW_TBL + img) != origImgDraw[i]) return 0;
+        if (dwread(IMG_ISCRIPT_TBL + img * 4) != origImgIsc[i]) return 0;
+    }
+    for (var a = 0; a < AIR_IMG_CNT; a++) {
+        if (bread(IMG_FULL_ISC_TBL + AIR_IMGS[a]) != origAirFull[a]) return 0;
+    }
+    if (dwread(UNIT_PLACE_TBL + UID_VESSEL * 4) != origVesselPlace) return 0;
+    if (dwread(UNIT_PLACE_TBL + UID_VALKYRIE * 4) != origValkyriePlace) return 0;
+    return 1;
+}
+
+// Temporarily clears use_full_iscript on airship images around unit creation so LiftOff anim is a safe no-op.
+function beginSafeAirSpawn(uid) {
+    if (!saved) init();
+    if (uid == UID_VESSEL) {
+        bwrite(IMG_FULL_ISC_TBL + 260, 0);
+        bwrite(IMG_FULL_ISC_TBL + 261, 0);
+        bwrite(IMG_FULL_ISC_TBL + 262, 0);
+    } else if (uid == UID_VALKYRIE) {
+        bwrite(IMG_FULL_ISC_TBL + 939, 0);
+        bwrite(IMG_FULL_ISC_TBL + 940, 0);
+    }
+}
+
+function endSafeAirSpawn(uid) {
+    if (!saved) return;
+    if (uid == UID_VESSEL) {
+        bwrite(IMG_FULL_ISC_TBL + 260, origAirFull[0]);
+        bwrite(IMG_FULL_ISC_TBL + 261, origAirFull[1]);
+        bwrite(IMG_FULL_ISC_TBL + 262, origAirFull[2]);
+    } else if (uid == UID_VALKYRIE) {
+        bwrite(IMG_FULL_ISC_TBL + 939, origAirFull[3]);
+        bwrite(IMG_FULL_ISC_TBL + 940, origAirFull[4]);
+    }
+}
+
+function applyPresetLou() {
+    if (!saved) init();
+    for (var s = 0; s < LOU_SLOTS; s++) {
+        var img = LOU_IMG[s];
+        var df  = LOU_DF[s];
+        if (img < 999) wwrite(SPRITE_IMAGE_TBL + (DUST_SPR_BASE + s) * 2, img);
+        if (df < 18) bwrite(IMG_DRAW_TBL + img, df);
+        dwwrite(IMG_ISCRIPT_TBL + img * 4, HOLD_ISCRIPT);
+    }
+}
+
+function applyPresetLod() {
+    if (!saved) init();
+    for (var k = 0; k < LOD_SLOTS; k++) {
+        var s   = LOD_START + k;
+        var img = LOD_IMG[k];
+        var df  = LOD_DF[k];
+        if (img < 999) wwrite(SPRITE_IMAGE_TBL + (DUST_SPR_BASE + s) * 2, img);
+        if (df < 18) bwrite(IMG_DRAW_TBL + img, df);
+        dwwrite(IMG_ISCRIPT_TBL + img * 4, HOLD_ISCRIPT);
+    }
+}
+
+function applyGatePreset(gateIdx) {
+    if (!saved) init();
+    var idx = gateIdx % GATE_CNT;
+    var img = GATE_IMG[idx];
+    var df  = GATE_DF[idx];
+    if (img < 999) {
+        wwrite(SPRITE_IMAGE_TBL + (DUST_SPR_BASE + 0) * 2, img);
+        wwrite(SPRITE_IMAGE_TBL + (DUST_SPR_BASE + 2) * 2, img);
+    }
+    if (df < 18) bwrite(IMG_DRAW_TBL + img, df);
+    dwwrite(IMG_ISCRIPT_TBL + img * 4, HOLD_ISCRIPT);
+}
+
+// Arms a 1-tick Building Land (.lou) pulse at unit u's exact position with zero tile blockage.
+function armLandLouPulse(u, uid) {
+    if (u == 0) return;
+    if (uid == UID_VESSEL || uid == UID_VALKYRIE) {
+        dwwrite(UNIT_PLACE_TBL + uid * 4, 0);
+    }
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    var flags = dwread(u + 0xDC);
+    dwwrite(u + 0xDC, flags & 0xFFFFFFFD);    // ensure GroundedBuilding (0x02) is clear
+    bwrite(u + 0x20, bread(u + 0x20) & 0xBC); // clear moving bits (0x01/0x02/0x40), preserve flyer flags
+    wwrite(u + 0x10, ux);
+    wwrite(u + 0x12, uy);
+    wwrite(u + 0x18, ux);
+    wwrite(u + 0x1A, uy);
+    dwwrite(u + 0x38, 0);                     // halt current speeds & velocity (keep topSpeed intact)
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    wwrite(u + 0x58, ux);
+    wwrite(u + 0x5A, uy);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 3);                      // jump directly to case 3 (.lou spawner)
+    bwrite(u + 0x4F, bread(u + 0x4F) | 0x10);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_LAND);
+}
+
+// Arms a 1-tick Lift Off (.lod) pulse at unit u's exact position (also restores shadow at state 3).
+function armLiftLodPulse(u) {
+    if (u == 0) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xBC);
+    wwrite(u + 0x10, ux);
+    wwrite(u + 0x12, uy);
+    wwrite(u + 0x18, ux);
+    wwrite(u + 0x1A, uy);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    wwrite(u + 0x58, ux);
+    wwrite(u + 0x5A, uy);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 2);                      // case 2 (.lod spawner) -> fallthrough case 3 (shadow restore)
+    bwrite(u + 0x4F, bread(u + 0x4F) | 0x10);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_LIFT_DUST);
+}
+
+// Restores airship shadow vertical offset and flingy top speed via order 74 state 3 (spawns zero dust).
+function armShadowRestoreOnly(u) {
+    if (u == 0) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xBC);
+    wwrite(u + 0x10, ux);
+    wwrite(u + 0x12, uy);
+    wwrite(u + 0x18, ux);
+    wwrite(u + 0x1A, uy);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    bwrite(u + 0x4E, 3);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 0x10);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_LIFT_DUST);
+}
+
+// Restores native flyer status flags, top speed, and sprite elevation (via Reset Collision order 150).
+function restoreAirshipState(u, savedFlags, savedTopSpeed) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, savedFlags);
+    if (savedTopSpeed > 0) dwwrite(u + 0x34, savedTopSpeed);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) & 0xEF);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_RESET_COLL);
+}

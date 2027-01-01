@@ -1,0 +1,429 @@
+// 1:1 Split-Screen Mirror Arena for Stock CHK TRIG Action 57 OOB (target=12):
+//
+//   LEFT  (Control — Normal): P3 Red (5 Dragoons) vs P4 Blue (5 Dragoons)
+//       P3 owns stock CHK TRIG: SetAllianceStatus(target=3 [P4], Ally)
+//       -> alliance[2][3] = 1 -> Left Red STOPS firing -> Left Blue sweeps (5v0)!
+//
+//   RIGHT (Experiment — OOB): P1 Red (5 Dragoons) vs P2 Blue (5 Dragoons)
+//       P1 owns stock CHK TRIG: SetAllianceStatus(target=12 [OOB!], Ally)
+//       P2 owns ZERO triggers!
+//       -> alliance[0][12] == alliance[1][0] = 1 (overwrites P2's alliance row!)
+//       -> Right Blue drops weapons on target switch & sweeps Red (4v0)!
+//
+//   ZERO Order() overrides, ZERO EUD rule/alliance writes — 100% natural PlayerGuard combat!
+//   Wedge formation (1 Vanguard + 4 Main Line per squad):
+//     Phase 1 (0.0~1.8s): Both sides focus-fire enemy Vanguard in a furious 5v5 volley.
+//     Phase 2 (~1.8s)   : Switch 1 Set fires BOTH stock CHK TRIG Action 57 triggers natively!
+//                         Left Red immediately ceases fire; Right Blue finishes the near-dead
+//                         Vanguard in 1 shot, then drops weapons in front of Red's 4-unit main line!
+//     Phase 3 (~1.8~9s) : Mirror reversal slaughter (Left Blue sweeps / Right Red sweeps).
+//     Phase 4 (~9~14.5s): 2nd reinforcement wave (+2 Left Red, +2 Right Blue) proves the
+//                         enemy alliance table row itself is permanently overwritten (0 shots fired!).
+//     Phase 5           : Final clean summary hold.
+//   [J] Fire CHK TRIG Action 57 immediately (or auto-fires at ~2.2s).
+//   [L] Reset full battle cleanly.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_AREA = $L("Location 2");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Camera: CAM_X=1040 puts tx=32 black divider (wx 1024..1055) dead center at sx=304..335!
+//   screen_x = wx - 720
+//   screen_y = wy - 512
+const CAM_X = 1040;
+const CAM_Y = 704;
+const OX    = 720;
+const OY    = 512;
+
+// Arena world bounds
+const LEFT_XMIN  = OX + 16;
+const LEFT_XMAX  = OX + 296;
+const RIGHT_XMIN = OX + 344;
+const RIGHT_XMAX = OX + 624;
+const ARENA_YMIN = OY + 48;
+const ARENA_YMAX = OY + 328;
+
+// Mirror 5-Dragoon tight wedge formation (idx 0 = forward Vanguard, idx 1..4 = Main Line)
+// Left & Right differ by an exact +336px shift.
+// Main-line spacing: 104px across, 108px tall -> max diagonal 150px (bbox 118px <= 128px range)!
+// Zero wasted chase time: every victor covers all 5 targets from formation cleanly (~16s total!).
+const L_RED_X  = [OX + 132, OX + 100, OX + 100, OX + 100, OX + 100];
+const L_BLUE_X = [OX + 172, OX + 204, OX + 204, OX + 204, OX + 204];
+const R_RED_X  = [OX + 468, OX + 436, OX + 436, OX + 436, OX + 436];
+const R_BLUE_X = [OX + 508, OX + 540, OX + 540, OX + 540, OX + 540];
+const SQUAD_Y  = [OY + 184, OY + 130, OY + 166, OY + 202, OY + 238];
+
+// 2nd reinforcement wave (2 Dragoons per loser side, spawned inside direct fire range)
+const R2_L_RED_X  = [OX + 116, OX + 116];
+const R2_R_BLUE_X = [OX + 524, OX + 524];
+const R2_Y        = [OY + 164, OY + 204];
+
+// Auto-fire tick (~3.3s at 24fps) if player does not press [J] earlier
+const AUTO_FIRE_TICK = 80;
+const R2_DELAY_TICKS = 6;
+
+const hud = StringBuffer(1024);
+
+var tick               = 0;
+var sTick              = 0;
+var phase              = 0;   // 1=Fighting, 2=Slaughter, 3=R1Done, 4=Reinforce, 5=AllDone
+var trigFired          = 0;
+var pendingClearSwitch = 0;
+var fireTick           = 0;
+var r1DoneTick         = 0;
+var r2SpawnTick        = 0;
+var resets             = 0;
+var errors             = 0;
+
+var keyJPrev           = 0;
+var keyLPrev           = 0;
+
+// Live alliance matrix readouts (updated after RunTrigTrigger every tick!)
+var allyP1ToP2         = 0;
+var allyP2ToP1         = 0;   // OOB slot: alliance[0][12] == alliance[1][0]!
+var allyP3ToP4         = 0;
+var allyP4ToP3         = 0;
+
+// Pre-fire firefight damage proof (all 4 squads must take real shots before trigger fires!)
+var initPool           = 900; // 5 Dragoons * (100 HP + 80 SH) = 900
+var preDmgLeftRed      = 0;
+var preDmgLeftBlue     = 0;
+var preDmgRightRed     = 0;
+var preDmgRightBlue    = 0;
+
+// Live squad counts
+var leftRedAlive       = 0;
+var leftBlueAlive      = 0;
+var rightRedAlive      = 0;
+var rightBlueAlive     = 0;
+
+// Post-trigger ceasefire proof:
+//   Left  Red  (P3, normal Action 57): the target-cleanup pass clears P3 targets immediately -> 0 shots after fireTick+3!
+//   Right Blue (P2, OOB target=12):    the target-cleanup pass scans CP(P1), not P2, so P2 finishes the dying
+//                                      Vanguard (~1 shot), then drops weapons -> 0 shots after Vanguard dies!
+var postLeftRedShots       = 0;
+var postRightBlueLateShots = 0;
+var rightVanguardDeadTick  = 0;
+var rightVanguardPtr       = 0;
+
+// Round 1 snapshot when both losing squads hit 0
+var r1LeftRedAlive     = 0;
+var r1LeftBlueAlive    = 0;
+var r1RightRedAlive    = 0;
+var r1RightBlueAlive   = 0;
+
+// Round 2 reinforcement permanent-corruption proof (0 shots on BOTH sides!)
+var r2Spawned          = 0;
+var r2LeftRedShots     = 0;
+var r2RightBlueShots   = 0;
+var r2Done             = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function pollKeyEdge(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2;
+        return 1;
+    }
+    return 0;
+}
+
+function spawnUnit(uid, owner, x, y, rad) {
+    boxLoc(LOC_WORK, x, y, rad);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    if (wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearArena() {
+    setloc(LOC_AREA, OX - 32, OY - 32, OX + 672, OY + 400);
+    for (var p = 0; p < 4; p++) {
+        RemoveUnitAt(All, T.UID_DRAGOON, LOC_AREA, p);
+    }
+}
+
+function refreshAlliances() {
+    allyP1ToP2 = T.getAlliance(P1, P2);
+    allyP2ToP1 = T.getP1OobSlot12();      // == T.getAlliance(P2, P1)
+    allyP3ToP4 = T.getAlliance(P3, P4);
+    allyP4ToP3 = T.getAlliance(P4, P3);
+}
+
+function refreshCounts() {
+    leftRedAlive   = T.countAliveInRect(P3, T.UID_DRAGOON, LEFT_XMIN,  LEFT_XMAX,  ARENA_YMIN, ARENA_YMAX);
+    leftBlueAlive  = T.countAliveInRect(P4, T.UID_DRAGOON, LEFT_XMIN,  LEFT_XMAX,  ARENA_YMIN, ARENA_YMAX);
+    rightRedAlive  = T.countAliveInRect(P1, T.UID_DRAGOON, RIGHT_XMIN, RIGHT_XMAX, ARENA_YMIN, ARENA_YMAX);
+    rightBlueAlive = T.countAliveInRect(P2, T.UID_DRAGOON, RIGHT_XMIN, RIGHT_XMAX, ARENA_YMIN, ARENA_YMAX);
+}
+
+function startBattle() {
+    sTick                  = 0;
+    phase                  = 1;
+    trigFired              = 0;
+    pendingClearSwitch     = 0;
+    fireTick               = 0;
+    r1DoneTick             = 0;
+    r2SpawnTick            = 0;
+
+    preDmgLeftRed          = 0;
+    preDmgLeftBlue         = 0;
+    preDmgRightRed         = 0;
+    preDmgRightBlue        = 0;
+
+    postLeftRedShots       = 0;
+    postRightBlueLateShots = 0;
+    rightVanguardDeadTick  = 0;
+    rightVanguardPtr       = 0;
+
+    r1LeftRedAlive         = 0;
+    r1LeftBlueAlive        = 0;
+    r1RightRedAlive        = 0;
+    r1RightBlueAlive       = 0;
+
+    r2Spawned              = 0;
+    r2LeftRedShots         = 0;
+    r2RightBlueShots       = 0;
+    r2Done                 = 0;
+
+    // Make sure Switch 1 is cleared before RunTrigTrigger
+    SetSwitch(0, Clear);
+    clearArena();
+    T.resetBattleAlliances();
+
+    // Spawn 5 vs 5 Dragoons symmetrically in wedge formation (100% natural PlayerGuard combat!)
+    for (var i = 0; i < 5; i++) {
+        spawnUnit(T.UID_DRAGOON, P3, L_RED_X[i],  SQUAD_Y[i], 4);
+        spawnUnit(T.UID_DRAGOON, P4, L_BLUE_X[i], SQUAD_Y[i], 4);
+        var rRed = spawnUnit(T.UID_DRAGOON, P1, R_RED_X[i],  SQUAD_Y[i], 4);
+        if (i == 0) rightVanguardPtr = rRed;
+        spawnUnit(T.UID_DRAGOON, P2, R_BLUE_X[i], SQUAD_Y[i], 4);
+    }
+
+    refreshAlliances();
+    refreshCounts();
+    aimCamera();
+}
+
+// Arm Switch 1 right before RunTrigTrigger() so BOTH stock CHK TRIG Action 57 triggers
+// (P1 target=12 OOB and P3 target=3 Normal) execute natively on the exact same tick!
+function armChkTriggerNow() {
+    if (trigFired != 0 || pendingClearSwitch != 0) return;
+    pendingClearSwitch = 1;
+    SetSwitch(0, Set);
+}
+
+function spawnReinforcements() {
+    r2Spawned   = 1;
+    r2SpawnTick = sTick;
+    phase       = 4;
+
+    // Pure natural spawn facing surviving victors — zero Order() hacks!
+    // Both fresh squads see their killers as Ally (1) and fire ZERO shots while being wiped out!
+    for (var i = 0; i < 2; i++) {
+        spawnUnit(T.UID_DRAGOON, P3, R2_L_RED_X[i],  R2_Y[i], 4);
+        spawnUnit(T.UID_DRAGOON, P2, R2_R_BLUE_X[i], R2_Y[i], 4);
+    }
+}
+
+function addRevealerQuad(x, y) {
+    boxLoc(LOC_WORK, x, y, 16);
+    CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    CreateUnit(1, T.UID_REVEALER, LOC_WORK, P2);
+    CreateUnit(1, T.UID_REVEALER, LOC_WORK, P3);
+    CreateUnit(1, T.UID_REVEALER, LOC_WORK, P4);
+}
+
+function initStage() {
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+        SetResources(p, SetTo, 0, OreAndGas);
+    }
+
+    // Off-screen invincible Pylon anchors for P1..P4 so wipes never trigger Victory/Defeat
+    spawnUnit(T.UID_PYLON, P1, 160, 160, 24);
+    spawnUnit(T.UID_PYLON, P2, 224, 160, 24);
+    spawnUnit(T.UID_PYLON, P3, 288, 160, 24);
+    spawnUnit(T.UID_PYLON, P4, 352, 160, 24);
+    setloc(LOC_AREA, 96, 96, 416, 224);
+    for (var p = 0; p < 4; p++) {
+        SetInvincibility(Enable, T.UID_PYLON, p, LOC_AREA);
+    }
+
+    // Full daylight vision strictly outside visible arena
+    addRevealerQuad(800,  416);
+    addRevealerQuad(1040, 416);
+    addRevealerQuad(1280, 416);
+    addRevealerQuad(800,  992);
+    addRevealerQuad(1040, 992);
+    addRevealerQuad(1280, 992);
+
+    startBattle();
+}
+
+// Runs in beforeTriggerExec() — BEFORE RunTrigTrigger() runs stock CHK TRIG!
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+
+    var kj = pollKeyEdge(KEY_J, keyJPrev);
+    keyJPrev = kj != 0 ? 1 : 0;
+    var kl = pollKeyEdge(KEY_L, keyLPrev);
+    keyLPrev = kl != 0 ? 1 : 0;
+
+    if (kl == 2) {
+        resets += 1;
+        startBattle();
+        return;
+    }
+
+    if (phase == 1) {
+        if (kj == 2 || sTick >= AUTO_FIRE_TICK) {
+            armChkTriggerNow();
+        }
+    }
+}
+
+// Runs in afterTriggerExec() — IMMEDIATELY AFTER RunTrigTrigger() ran stock CHK TRIG!
+function afterTrigStep() {
+    if (pendingClearSwitch != 0) {
+        SetSwitch(0, Clear);
+        pendingClearSwitch = 0;
+        trigFired = 1;
+        fireTick  = sTick;
+        phase     = 2;
+    }
+
+    refreshAlliances();
+    refreshCounts();
+
+    if (phase == 1) {
+        var curLR = T.sumHpShieldInRect(P3, T.UID_DRAGOON, LEFT_XMIN,  LEFT_XMAX,  ARENA_YMIN, ARENA_YMAX);
+        var curLB = T.sumHpShieldInRect(P4, T.UID_DRAGOON, LEFT_XMIN,  LEFT_XMAX,  ARENA_YMIN, ARENA_YMAX);
+        var curRR = T.sumHpShieldInRect(P1, T.UID_DRAGOON, RIGHT_XMIN, RIGHT_XMAX, ARENA_YMIN, ARENA_YMAX);
+        var curRB = T.sumHpShieldInRect(P2, T.UID_DRAGOON, RIGHT_XMIN, RIGHT_XMAX, ARENA_YMIN, ARENA_YMAX);
+
+        if (initPool > curLR && (initPool - curLR) > preDmgLeftRed)   preDmgLeftRed   = initPool - curLR;
+        if (initPool > curLB && (initPool - curLB) > preDmgLeftBlue)  preDmgLeftBlue  = initPool - curLB;
+        if (initPool > curRR && (initPool - curRR) > preDmgRightRed)  preDmgRightRed  = initPool - curRR;
+        if (initPool > curRB && (initPool - curRB) > preDmgRightBlue) preDmgRightBlue = initPool - curRB;
+    } else if (phase == 2) {
+        if (sTick >= fireTick + 3) {
+            postLeftRedShots += T.countFreshShotsInRect(P3, T.UID_DRAGOON, LEFT_XMIN, LEFT_XMAX, ARENA_YMIN, ARENA_YMAX);
+        }
+        // Track exact tick when Right Red's forward Vanguard falls (after which Right Blue must fire 0 shots!)
+        if (rightVanguardDeadTick == 0 && !T.isAliveOfType(rightVanguardPtr, T.UID_DRAGOON)) {
+            rightVanguardDeadTick = sTick;
+        }
+        if (rightVanguardDeadTick != 0 && sTick >= rightVanguardDeadTick + 4) {
+            postRightBlueLateShots += T.countFreshShotsInRect(P2, T.UID_DRAGOON, RIGHT_XMIN, RIGHT_XMAX, ARENA_YMIN, ARENA_YMAX);
+        }
+        // Check Round 1 completion: both betrayed squads wiped out
+        if (leftRedAlive == 0 && rightBlueAlive == 0) {
+            r1LeftRedAlive   = leftRedAlive;
+            r1LeftBlueAlive  = leftBlueAlive;
+            r1RightRedAlive  = rightRedAlive;
+            r1RightBlueAlive = rightBlueAlive;
+            r1DoneTick       = sTick;
+            phase            = 3;
+        }
+    } else if (phase == 3) {
+        if (sTick >= r1DoneTick + R2_DELAY_TICKS) {
+            spawnReinforcements();
+        }
+    } else if (phase == 4) {
+        if (sTick >= r2SpawnTick + 2) {
+            r2LeftRedShots   += T.countFreshShotsInRect(P3, T.UID_DRAGOON, LEFT_XMIN,  LEFT_XMAX,  ARENA_YMIN, ARENA_YMAX);
+            r2RightBlueShots += T.countFreshShotsInRect(P2, T.UID_DRAGOON, RIGHT_XMIN, RIGHT_XMAX, ARENA_YMIN, ARENA_YMAX);
+        }
+        if (sTick >= r2SpawnTick + 4 && leftRedAlive == 0 && rightBlueAlive == 0) {
+            r2Done = 1;
+            phase  = 5;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                   200);
+    SetDeaths(P8, SetTo, phase,                  201);
+    SetDeaths(P8, SetTo, trigFired,              202);
+    SetDeaths(P8, SetTo, T.getEudPatchBytes(),   203);
+    SetDeaths(P8, SetTo, allyP1ToP2,             204);
+    SetDeaths(P8, SetTo, allyP2ToP1,             205);
+    SetDeaths(P8, SetTo, allyP3ToP4,             206);
+    SetDeaths(P8, SetTo, allyP4ToP3,             207);
+    SetDeaths(P8, SetTo, preDmgLeftRed,          208);
+    SetDeaths(P8, SetTo, preDmgLeftBlue,         209);
+    SetDeaths(P8, SetTo, preDmgRightRed,         210);
+    SetDeaths(P8, SetTo, preDmgRightBlue,        211);
+    SetDeaths(P8, SetTo, leftRedAlive,           212);
+    SetDeaths(P8, SetTo, leftBlueAlive,          213);
+    SetDeaths(P8, SetTo, rightRedAlive,          214);
+    SetDeaths(P8, SetTo, rightBlueAlive,         215);
+    SetDeaths(P8, SetTo, postLeftRedShots,       216);
+    SetDeaths(P8, SetTo, postRightBlueLateShots, 217);
+    SetDeaths(P8, SetTo, r1LeftRedAlive,         218);
+    SetDeaths(P8, SetTo, r1LeftBlueAlive,        219);
+    SetDeaths(P8, SetTo, r1RightRedAlive,        220);
+    SetDeaths(P8, SetTo, r1RightBlueAlive,       221);
+    SetDeaths(P8, SetTo, r2Spawned,              222);
+    SetDeaths(P8, SetTo, r2LeftRedShots,         223);
+    SetDeaths(P8, SetTo, r2RightBlueShots,       224);
+    SetDeaths(P8, SetTo, r2Done,                 225);
+    SetDeaths(P8, SetTo, resets,                 226);
+    SetDeaths(P8, SetTo, errors,                 227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == 1) {
+        hud.printfAt(9, "\x03LEFT (Red Trigger target=Blue): \x04{}v{} Fighting  \x04|  \x03RIGHT (Red Trigger target=12): \x04{}v{} Fighting",
+            leftRedAlive, leftBlueAlive, rightRedAlive, rightBlueAlive);
+        hud.printAt(10, "\x04[J] Fire Stock CHK TRIG Action 57   \x04[L] Reset   \x03(Red-Only Trigger, Blue Has 0 Triggers)");
+    } else if (phase == 2 || phase == 3) {
+        hud.printfAt(9, "\x03LEFT Normal target=Blue: \x07Red Drops Weapons ({}v{})  \x04|  \x03RIGHT OOB target=12: \x07Blue Drops Weapons ({}v{})",
+            leftRedAlive, leftBlueAlive, rightRedAlive, rightBlueAlive);
+        hud.printAt(10, "\x07[J] CHK TRIG Action 57 Fired   \x04[L] Reset   \x03(P1 Trigger Overwrites P2 Alliance Row)");
+    } else if (phase == 4) {
+        hud.printfAt(9, "\x032nd Wave: \x07LEFT Red Won't Shoot ({}v{})  \x04|  \x07RIGHT Blue Won't Shoot ({}v{})",
+            leftRedAlive, leftBlueAlive, rightRedAlive, rightBlueAlive);
+        hud.printAt(10, "\x07[J] CHK TRIG Action 57 Fired   \x04[L] Reset   \x03(Overwritten Enemy Alliance Row Persists)");
+    } else {
+        hud.printfAt(9, "\x03LEFT Normal target=Blue: \x07Blue Sweeps ({}v0)  \x04|  \x03RIGHT OOB target=12: \x07Red Sweeps ({}v0)",
+            leftBlueAlive, rightRedAlive);
+        hud.printAt(10, "\x07[J] CHK TRIG Action 57 Fired   \x04[L] Reset   \x03(P1 Trigger Overwrites P2 Alliance Row)");
+    }
+
+    setcurpl(cp);
+}

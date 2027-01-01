@@ -1,0 +1,78 @@
+// Vampiric enemy-mana shield siphon via Recharge Shields Unit (Order 66), zero Shield Batteries,
+// and zero units.dat modification.
+//
+// Directly assigning Order 66 bypasses the normal recharge eligibility check. State 3
+// transfers up to 2.5 energy into 5 shields per update without rechecking distance.
+//
+// Donor setup tested with the High Templar and Battlecruiser in this arena:
+//   - On entering State 2, Order 66 checks whether the target's secondaryOrderId (+0xA6) is 68;
+//     if not, it starts Order 68, which normally requests working animations (19/20).
+//   - Pre-setting the donor's secondaryOrderId (+0xA6) to 68 and secondaryOrderState (+0xE2) to 3
+//     skips that initialization and those animation requests while the secondary order and
+//     state remain in place. A later secondary order can change the state.
+//   - Writing +0xE0 also overwrites +0xE4 (visibilityStatus), so +0xE4 is saved and restored in
+//     the same trigger pass using SetTo writes.
+
+const ORD_RECHARGE_UNIT    = 66;
+const ORD_BATTERY_SEC      = 68;
+const ORD_RECHARGE_CLEANUP = 91;
+const SEC_STATE_IDLE_SKIP  = 0x00030000;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Prepare the enemy High Templar or Battlecruiser before assigning Order 66.
+function armManaDonorGuard(donor) {
+    if (!isAliveUnit(donor)) return 0;
+    bwrite(donor + 0xA6, ORD_BATTERY_SEC);
+    var vis = dwread(donor + 0xE4);
+    dwwrite(donor + 0xE0, SEC_STATE_IDLE_SKIP);
+    dwwrite(donor + 0xE4, vis);
+    return 1;
+}
+
+// Start the receiver's recharge order with the prepared enemy as its source.
+function startEnemyManaSiphon(receiver, donor) {
+    if (!isAliveUnit(receiver) || !isAliveUnit(donor)) return 0;
+    if (wread(donor + 0xA2) == 0) return 0;
+    armManaDonorGuard(donor);
+    dwwrite(receiver + 0x5C, donor);
+    wwrite(receiver + 0x58, wread(donor + 0x28));
+    wwrite(receiver + 0x5A, wread(donor + 0x2A));
+    bwrite(receiver + 0x4E, 0);
+    bwrite(receiver + 0x54, 0);
+    bwrite(receiver + 0x4D, ORD_RECHARGE_UNIT);
+    return 1;
+}
+
+function isSiphonActive(receiver) {
+    if (!isAliveUnit(receiver)) return 0;
+    if (bread(receiver + 0x4D) == ORD_RECHARGE_UNIT) return 1;
+    return 0;
+}
+
+// Returns 1 while Order 66 or its queued Order 91 overlay cleanup is still running.
+function isSiphonBusy(receiver) {
+    if (!isAliveUnit(receiver)) return 0;
+    var ord = bread(receiver + 0x4D);
+    if (ord == ORD_RECHARGE_UNIT || ord == ORD_RECHARGE_CLEANUP) return 1;
+    return 0;
+}
+
+// Returns 1 while Order 66 is in State 3 (active drain, no further range check).
+function isSiphonDraining(receiver) {
+    if (!isSiphonActive(receiver)) return 0;
+    if (bread(receiver + 0x4E) == 3) return 1;
+    return 0;
+}
+
+function isDonorGuarded(donor) {
+    if (!isAliveUnit(donor)) return 0;
+    if (bread(donor + 0xA6) == ORD_BATTERY_SEC) return 1;
+    return 0;
+}

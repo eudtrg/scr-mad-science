@@ -1,0 +1,207 @@
+// Battlecruiser Deck Bridge: ground units walk across the sea on the backs of flying ships.
+//
+// 1) Two maps in one : the world is flat grass in the left half of the map. The screen draws its
+//                      ground from the right half, where the same rows show a sea.
+// 2) Hidden walls    : every sea block of the picture is closed by an invisible, invincible,
+//                      neutral building in the world.
+// 3) Wall or gate    : a neutral unit with the gate bit lets the enemies of its color slot through
+//                      and stops the allies of that slot. One byte flips a wall between both slots.
+// 4) Ships are keys  : each frame a wall is a gate only while a living ship hovers over its middle.
+//                      When the ship is gone the gate shuts, and whoever stood there is lost.
+// 5) Deck below feet : the ship keeps flying but is drawn in a layer below ground units.
+
+const SCREEN_TILE = 0x57F1D0;   // tile the ground picture starts from (x, y, 2 bytes each), per screen
+const SCROLL_X    = 0x62848C;   // scroll position of this screen in pixels
+const SCROLL_Y    = 0x6284A8;
+const ALLIANCE    = 0x58D634;   // 12 bytes per player
+const ELEVATION   = 0x663150;   // Units.dat - Elevation Level (1 byte per type)
+const BOX_SIZE    = 0x6617C8;   // Units.dat - Unit Dimensions (left, up, right, down, 2 bytes each)
+const CLOAK_DRAW  = 0x667718;   // Images.dat - Draw If Cloaked (1 byte per image)
+
+const FLAG_GATE       = 0x00400000;
+const FLAG_INVINCIBLE = 0x04000000;
+const FLAG_CLOAKED    = 0x00000300;
+const FLAG_STEADY     = 0x00001000;   // other flyers cannot nudge a unit while this is on
+const FLAG_NO_BODY    = 0x00200000;   // nothing on the ground bumps into this unit
+const SLOT_WALL = 8;            // everyone is allied to this slot: blocked
+const SLOT_GATE = 9;            // everyone is hostile to this slot: free to pass
+const ORD_LAYER = 169;
+const SEC_CLOAK = 109;
+
+const PICTURE_SHIFT = 64;       // tiles between the world and its picture
+const WALL_HALF = 32;           // one wall covers 64 x 64 pixels
+const REACH     = 28;           // a ship opens a wall while its center is this close
+const EDGE      = 3;            // a unit that only touches the rim from outside is safe
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function absDiff(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+// ---------------------------------------------------------------- 1) the ground picture
+// Only this screen is touched. The map size stays as it is.
+function showPicture() {
+    var tx = dwread(SCROLL_X) >> 5;
+    var ty = dwread(SCROLL_Y) >> 5;
+    if (tx <= 43) tx += PICTURE_SHIFT;
+    dwwrite(SCREEN_TILE, tx + (ty << 16));
+}
+
+// ---------------------------------------------------------------- 2) 3) walls
+const MAX_WALLS = 80;
+const wallU    = EUDArray(MAX_WALLS);
+const wallX    = EUDArray(MAX_WALLS);
+const wallY    = EUDArray(MAX_WALLS);
+const wallOpen = EUDArray(MAX_WALLS);
+var wallCount = 0;
+
+// Call before the first wall is made: a full 64 x 64 body, and a picture that vanishes when cloaked.
+function prepareWallType(uid, image) {
+    const box = BOX_SIZE + uid * 8;
+    wwrite(box + 0, WALL_HALF);
+    wwrite(box + 2, WALL_HALF);
+    wwrite(box + 4, WALL_HALF - 1);
+    wwrite(box + 6, WALL_HALF - 1);
+    bwrite(CLOAK_DRAW + image, 0);
+    for (var p = 0; p < 8; p++) {
+        bwrite(ALLIANCE + p * 12 + SLOT_WALL, 1);
+        bwrite(ALLIANCE + p * 12 + SLOT_GATE, 0);
+    }
+}
+
+// u is a finished neutral building.
+function addWall(u) {
+    if (isAlive(u) == 0 || wallCount >= MAX_WALLS) return 0;
+    if (bread(u + 0x4C) != 11) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_GATE | FLAG_INVINCIBLE);
+    bwrite(dwread(u + 0x0C) + 0x0A, SLOT_WALL);
+    bwrite(u + 0xA6, SEC_CLOAK);
+    wallU[wallCount] = u;
+    wallX[wallCount] = wread(u + 0x28);
+    wallY[wallCount] = wread(u + 0x2A);
+    wallOpen[wallCount] = 0;
+    wallCount += 1;
+    return 1;
+}
+
+function countHidden() {
+    var n = 0;
+    for (var i = 0; i < wallCount; i++) {
+        if ((dwread(wallU[i] + 0xDC) & FLAG_CLOAKED) != 0) n += 1;
+    }
+    return n;
+}
+
+function countOpen() {
+    var n = 0;
+    for (var i = 0; i < wallCount; i++) n += wallOpen[i];
+    return n;
+}
+
+function wallIsOpenAt(x, y) {
+    for (var i = 0; i < wallCount; i++) {
+        if (absDiff(wallX[i], x) < WALL_HALF && absDiff(wallY[i], y) < WALL_HALF) return wallOpen[i];
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- 4) ships open the walls
+const MAX_SHIPS = 8;
+const shipU = EUDArray(MAX_SHIPS);
+
+function addShip(u) {
+    for (var i = 0; i < MAX_SHIPS; i++) {
+        if (shipU[i] == 0) { shipU[i] = u; return 1; }
+    }
+    return 0;
+}
+
+function clearShips() {
+    for (var i = 0; i < MAX_SHIPS; i++) shipU[i] = 0;
+}
+
+// Keeps a parked ship exactly over its block, even when other flyers pass through it.
+function holdSteady(u) {
+    if (isAlive(u)) dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_STEADY);
+}
+
+function hasShipOver(x, y) {
+    for (var i = 0; i < MAX_SHIPS; i++) {
+        var u = shipU[i];
+        if (u == 0) continue;
+        if (absDiff(wread(u + 0x28), x) <= REACH && absDiff(wread(u + 0x2A), y) <= REACH) return 1;
+    }
+    return 0;
+}
+
+// A shut gate would trap whoever stands on it, so those units are lost with the ship.
+function updateWalls(loc, uidA, ownerA, uidB, ownerB) {
+    for (var s = 0; s < MAX_SHIPS; s++) {
+        var ship = shipU[s];
+        if (isAlive(ship) == 0) { shipU[s] = 0; continue; }
+        // Changing the draw layer also gives the ship a solid body. Take it away again, or the
+        // soldiers get stuck at the hull of the next ship.
+        dwwrite(ship + 0xDC, dwread(ship + 0xDC) | FLAG_NO_BODY);
+    }
+    for (var i = 0; i < wallCount; i++) {
+        var x = wallX[i];
+        var y = wallY[i];
+        var open = hasShipOver(x, y);
+        if (open == wallOpen[i]) continue;
+        wallOpen[i] = open;
+        var sprite = dwread(wallU[i] + 0x0C);
+        if (open != 0) { bwrite(sprite + 0x0A, SLOT_GATE); continue; }
+        bwrite(sprite + 0x0A, SLOT_WALL);
+        setloc(loc, x - WALL_HALF + EDGE, y - WALL_HALF + EDGE, x + WALL_HALF - EDGE, y + WALL_HALF - EDGE);
+        KillUnitAt(All, uidA, loc, ownerA);
+        KillUnitAt(All, uidB, loc, ownerB);
+    }
+}
+
+// ---------------------------------------------------------------- 5) draw layer
+// The type value is borrowed until every pending ship has read it.
+const MAX_PENDING = 12;
+const pendU = EUDArray(MAX_PENDING);
+var pendCount = 0;
+var layerUid = 0;
+var layerKept = 0;
+
+function lowerShip(u, layer) {
+    if (isAlive(u) == 0 || pendCount >= MAX_PENDING) return 0;
+    if (pendCount == 0) {
+        layerUid = wread(u + 0x64);
+        layerKept = bread(ELEVATION + layerUid);
+    } else if (wread(u + 0x64) != layerUid) return 0;
+    bwrite(ELEVATION + layerUid, layer);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 1);
+    bwrite(u + 0x4D, ORD_LAYER);
+    pendU[pendCount] = u;
+    pendCount += 1;
+    return 1;
+}
+
+// Call first in every frame. Returns the number of ships that still wait for their layer.
+function finishLayers() {
+    if (pendCount == 0) return 0;
+    var left = 0;
+    for (var i = 0; i < pendCount; i++) {
+        var u = pendU[i];
+        if (isAlive(u) == 0) continue;
+        if (bread(u + 0x4D) != ORD_LAYER) continue;
+        bwrite(u + 0x85, 0);
+        pendU[left] = u;
+        left += 1;
+    }
+    pendCount = left;
+    if (left == 0) bwrite(ELEVATION + layerUid, layerKept);
+    return left;
+}

@@ -1,0 +1,8 @@
+[main]
+input: beta-devourer-1998-lost-cocoon-hd4-base.scx
+output: beta-devourer-1998-lost-cocoon-hd4.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

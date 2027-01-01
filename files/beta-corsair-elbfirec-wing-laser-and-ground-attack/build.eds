@@ -1,0 +1,8 @@
+[main]
+input: beta-corsair-elbfirec-wing-laser-and-ground-attack-base.scx
+output: beta-corsair-elbfirec-wing-laser-and-ground-attack.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

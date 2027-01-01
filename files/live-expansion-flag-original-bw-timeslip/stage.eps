@@ -1,0 +1,553 @@
+// Stage layout, Space Platform chasm arena, synchronized [J]/[K]/[L] era switching,
+// 2-line HUD, and P8 Deaths telemetry for Live Expansion Flag Timeslip.
+//   [J] Brood War (1999): Medic & Lurker buttons open, heroes gain +3/+2 range & blue Charon smoke.
+//   [K] 1998 Original:    Medic & Lurker buttons vanish live, far heroes halt, near Alan fires grey smoke.
+//   [L] Reset:            Restores the Space Platform arena in Brood War era.
+import tech as T;
+
+const WORK           = $L("Location 1");
+
+// Camera centered at (1024, 960): safe viewport video_y [42, 380] maps to world_y [796, 1021]
+// (recommended world_y [820, 995]). All actors sit strictly inside world_y [822, 994].
+const CAM_X          = 1024;
+const CAM_Y          = 960;
+
+// Left platform UI showcase units (world -> 640x480 screen)
+const BARRACKS_X     = 832;    // screen (128, 176), 4x3 tiles x=24..27 y=28..30
+const BARRACKS_Y     = 944;
+const HYDRA_X        = 948;    // screen (244, 176), open deck right beside Barracks
+const HYDRA_Y        = 944;
+
+// Top-left near lane: Near Alan -> Near Overlord (edge dist 100..115px < 160px)
+// Always fires in both eras: Charon blue smoke (BW) <-> classic grey smoke (Original)
+const NEAR_OVL_X     = 744;    // screen (40, 56) over deep space void
+const NEAR_OVL_Y     = 824;
+const NEAR_ALAN_X    = 884;    // screen (180, 56) on upper platform deck
+const NEAR_ALAN_Y    = 824;
+
+// Upper right chasm lane: 3x Far Alan Schezar -> 2x Far Carrier (edge dist 184px)
+// Inside BW air range (256px), strictly outside Original air range (160px)
+const FAR_ALAN_CNT   = 3;
+const FAR_ALAN_X     = [1068, 1068, 1068];   // screen_x = 364 (right at cliff edge x=1088)
+const FAR_ALAN_Y     = [824,  858,  892];    // screen_y = 56, 90, 124 (spaced >32px)
+
+const FAR_CAR_CNT    = 2;
+const FAR_CAR_X      = [1300, 1300];         // screen_x = 596 over deep space void
+const FAR_CAR_Y      = [824,  892];          // screen_y = 56, 124 (spaced 68px > 64px box)
+
+// Lower right peninsula lane: 2x Fenix Dragoon -> Enemy Pylon on isolated island (edge dist 151px)
+// Inside BW range (192px), strictly outside Original range (128px); building priority lets Far Alans focus Carriers
+const FENIX_CNT      = 2;
+const FENIX_X        = [1096, 1096];         // screen_x = 392 (right at peninsula cliff x=1120)
+const FENIX_Y        = [956,  990];          // screen_y = 188, 222
+const FENIX_TGT_X    = 1280;                 // screen (576, 192), 2x2 tiles x=39..40 y=29..30 on isolated island
+const FENIX_TGT_Y    = 960;
+
+// Unit IDs
+const UID_ALAN       = 17;
+const UID_MEDIC      = 34;
+const UID_HYDRA      = 38;
+const UID_OVERLORD   = 42;
+const UID_ARCHON     = 68;
+const UID_CARRIER    = 72;
+const UID_FENIX      = 78;
+const UID_LURKER_EGG = 97;
+const UID_REVEALER   = 101;
+const UID_LURKER     = 103;
+const UID_DEPOT      = 109;
+const UID_BARRACKS   = 111;
+const UID_ACADEMY    = 112;
+const UID_PYLON      = 156;
+
+const ORD_HOLD       = 107;
+const QUEUE_EMPTY    = 228;
+const STATUS_INVINC  = 0x04000000;
+
+const FIRST_EMPTY    = 0x628438;
+const SEL_P1         = 0x6284E8;
+const ALLIES         = 0x58D634;
+const KEYS           = 0x596A18;
+const WEP_MAX_RANGE  = 0x657470;
+
+const ORIG_SETTLE    = 12;     // Allow any pre-switch attack windup to finish cleanly
+
+const farAlans       = EUDArray(FAR_ALAN_CNT);
+const farAlanTurrets = EUDArray(FAR_ALAN_CNT);
+const farAlanAirCd   = EUDArray(FAR_ALAN_CNT);
+const farCars        = EUDArray(FAR_CAR_CNT);
+
+const fenixes        = EUDArray(FENIX_CNT);
+const fenixGndCd     = EUDArray(FENIX_CNT);
+const fenixAirCd     = EUDArray(FENIX_CNT);
+
+const INPUT          = Db(8);
+const keyDown        = EUDArray(3);    // 0: [J] BW, 1: [K] Original, 2: [L] Reset
+const hud            = StringBuffer(1024);
+
+var barracks         = 0;
+var hydra            = 0;
+var nearAlan         = 0;
+var nearAlanTurret   = 0;
+var nearAlanAirCd    = 0;
+var nearOvl          = 0;
+var fenixTgt         = 0;
+
+var tick, roundNum, ready, request;
+var curEra, eraSwitches, eraAge, errors;
+
+// Telemetry exported to P8 Deaths 200..227
+var alanFarShotsBW, fenixFarShotsBW, alanNearShotsBW;
+var alanFarShotsOrig, fenixFarShotsOrig, alanNearShotsOrig;
+var alanFarShotsRestore, fenixFarShotsRestore;
+var barracksQueueHead, bwMedicQueued, origMedicQueued, origMedicBlocked;
+var hydraUid, origLurkerBlocked, bwLurkerMorphed;
+var barracksSelected, hydraSelected;
+var alanWep10MaxRange, fenixWep67MaxRange, targetsAlive, targetMaxDrift;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(FIRST_EMPTY);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(FIRST_EMPTY) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function setHoldPosition(u) {
+    if (T.isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function readBarracksQueueHead() {
+    if (T.isAlive(barracks) == 0) return QUEUE_EMPTY;
+    var slot = bread(barracks + 0xA4) % 5;
+    return wread(barracks + 0x98 + slot * 2);
+}
+
+// Synchronized key bridge for [J] BW (1), [K] Original (2), [L] Reset (3)
+// via unused P7/P8 alliance bits in QueueGameCommand(0x0E).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + 0x4A + k) != 0) {
+                if (!keyDown[k]) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArenaUnits() {
+    RemoveUnit(UID_BARRACKS, P1);
+    RemoveUnit(UID_HYDRA, P1);
+    RemoveUnit(UID_LURKER_EGG, P1);
+    RemoveUnit(UID_LURKER, P1);
+    RemoveUnit(UID_MEDIC, P1);
+    RemoveUnit(UID_ALAN, P1);
+    RemoveUnit(UID_FENIX, P1);
+
+    RemoveUnit(UID_OVERLORD, P2);
+    RemoveUnit(UID_CARRIER, P2);
+    setBox(WORK, FENIX_TGT_X, FENIX_TGT_Y, 64);
+    RemoveUnitAt(1, UID_PYLON, WORK, P2);
+
+    barracks = 0;
+    hydra = 0;
+    nearAlan = 0;
+    nearAlanTurret = 0;
+    nearAlanAirCd = 0;
+    nearOvl = 0;
+    fenixTgt = 0;
+    for (var i = 0; i < FAR_ALAN_CNT; i++) {
+        farAlans[i] = 0;
+        farAlanTurrets[i] = 0;
+        farAlanAirCd[i] = 0;
+    }
+    for (var j = 0; j < FAR_CAR_CNT; j++) farCars[j] = 0;
+    for (var k = 0; k < FENIX_CNT; k++) {
+        fenixes[k] = 0;
+        fenixGndCd[k] = 0;
+        fenixAirCd[k] = 0;
+    }
+}
+
+function resetMetrics() {
+    ready = 0;
+    eraSwitches = 0;
+    eraAge = 0;
+    alanFarShotsBW = 0;
+    fenixFarShotsBW = 0;
+    alanNearShotsBW = 0;
+    alanFarShotsOrig = 0;
+    fenixFarShotsOrig = 0;
+    alanNearShotsOrig = 0;
+    alanFarShotsRestore = 0;
+    fenixFarShotsRestore = 0;
+    barracksQueueHead = QUEUE_EMPTY;
+    bwMedicQueued = 0;
+    origMedicQueued = 0;
+    origMedicBlocked = 0;
+    hydraUid = 0;
+    origLurkerBlocked = 0;
+    bwLurkerMorphed = 0;
+    barracksSelected = 0;
+    hydraSelected = 0;
+    targetsAlive = 0;
+    targetMaxDrift = 0;
+}
+
+function spawnArena() {
+    clearArenaUnits();
+    resetMetrics();
+
+    // Always begin a round in Brood War (1) with Lurker Aspect researched
+    T.setExpansionEra(1);
+    T.enableLurkerAspectFor(P1);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    curEra = T.getExpansionFlag();
+
+    // UI showcase actors: Barracks (Medic button pos 4) & Hydralisk (Lurker button pos 7)
+    barracks = spawnChecked(UID_BARRACKS, P1, BARRACKS_X, BARRACKS_Y);
+    hydra = spawnChecked(UID_HYDRA, P1, HYDRA_X, HYDRA_Y);
+    setHoldPosition(hydra);
+
+    // Near comparison lane (smoke color: blue Charon in BW <-> grey in 1998 Original)
+    nearOvl = spawnChecked(UID_OVERLORD, P2, NEAR_OVL_X, NEAR_OVL_Y);
+    setHoldPosition(nearOvl);
+    nearAlan = spawnChecked(UID_ALAN, P1, NEAR_ALAN_X, NEAR_ALAN_Y);
+    setHoldPosition(nearAlan);
+    if (nearAlan != 0) nearAlanTurret = dwread(nearAlan + 0x70);
+
+    // Far Alan Schezar lane (7-tile void: fires in BW, halts dead in Original)
+    for (var i = 0; i < FAR_ALAN_CNT; i++) {
+        var a = spawnChecked(UID_ALAN, P1, FAR_ALAN_X[i], FAR_ALAN_Y[i]);
+        farAlans[i] = a;
+        setHoldPosition(a);
+        if (a != 0) farAlanTurrets[i] = dwread(a + 0x70);
+    }
+    for (var j = 0; j < FAR_CAR_CNT; j++) {
+        var car = spawnChecked(UID_CARRIER, P2, FAR_CAR_X[j], FAR_CAR_Y[j]);
+        farCars[j] = car;
+        setHoldPosition(car);
+    }
+
+    // Far Fenix Dragoon lane (5-tile void: fires in BW, halts dead in Original)
+    for (var k = 0; k < FENIX_CNT; k++) {
+        var f = spawnChecked(UID_FENIX, P1, FENIX_X[k], FENIX_Y[k]);
+        fenixes[k] = f;
+        setHoldPosition(f);
+    }
+    fenixTgt = spawnChecked(UID_PYLON, P2, FENIX_TGT_X, FENIX_TGT_Y);
+
+    aimCamera();
+    if (errors == 0 && barracks != 0 && hydra != 0 && nearAlanTurret != 0 && fenixTgt != 0) {
+        ready = 1;
+    }
+}
+
+function maintainTarget(u, maxHp, maxShield, sx, sy) {
+    if (T.isAlive(u) == 0) {
+        errors += 1;
+        return;
+    }
+    // Pin dummy target top speed to 0 so unarmed targets (Overlord) never flee when hit
+    dwwrite(u + 0x34, 0);
+    // Keep enemy targets healthy so they take continuous visible hits without dying
+    if (dwread(u + 0x08) < maxHp * 192) dwwrite(u + 0x08, maxHp * 256);
+    if (maxShield > 0 && dwread(u + 0x60) < maxShield * 192) {
+        dwwrite(u + 0x60, maxShield * 256);
+    }
+    if (bread(u + 0x4D) != ORD_HOLD) setHoldPosition(u);
+
+    // Measure drift from spawn to verify targets stay pinned
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    var dx = (ux >= sx) ? (ux - sx) : (sx - ux);
+    var dy = (uy >= sy) ? (uy - sy) : (sy - uy);
+    var d = dx + dy;
+    if (d > targetMaxDrift) targetMaxDrift = d;
+    targetsAlive += 1;
+}
+
+function trackShots() {
+    // 1) Near Alan Schezar air weapon cooldown rising edge
+    if (T.isAlive(nearAlanTurret) == 1) {
+        var ncd = bread(nearAlanTurret + 0x56);
+        if (ncd > nearAlanAirCd) {
+            if (curEra == 1 && eraSwitches == 0) {
+                alanNearShotsBW += 1;
+            } else if (curEra == 0 && eraAge >= ORIG_SETTLE) {
+                alanNearShotsOrig += 1;
+            }
+        }
+        nearAlanAirCd = ncd;
+    }
+
+    // 2) Far Alan Schezar 1..3 weapon cooldown rising edge
+    for (var i = 0; i < FAR_ALAN_CNT; i++) {
+        var tur = farAlanTurrets[i];
+        if (T.isAlive(tur) == 1) {
+            var acd = bread(tur + 0x56);
+            if (acd > farAlanAirCd[i]) {
+                if (curEra == 1 && eraSwitches == 0) {
+                    alanFarShotsBW += 1;
+                } else if (curEra == 0 && eraAge >= ORIG_SETTLE) {
+                    alanFarShotsOrig += 1;
+                } else if (curEra == 1 && eraSwitches >= 2) {
+                    alanFarShotsRestore += 1;
+                }
+            }
+            farAlanAirCd[i] = acd;
+        }
+    }
+
+    // 3) Fenix Dragoon 1..2 ground & air weapon cooldown rising edges
+    for (var k = 0; k < FENIX_CNT; k++) {
+        var f = fenixes[k];
+        if (T.isAlive(f) == 1) {
+            var fgcd = bread(f + 0x55);
+            var facd = bread(f + 0x56);
+            var fired = 0;
+            if (fgcd > fenixGndCd[k]) fired = 1;
+            if (facd > fenixAirCd[k]) fired = 1;
+            if (fired != 0) {
+                if (curEra == 1 && eraSwitches == 0) {
+                    fenixFarShotsBW += 1;
+                } else if (curEra == 0 && eraAge >= ORIG_SETTLE) {
+                    fenixFarShotsOrig += 1;
+                } else if (curEra == 1 && eraSwitches >= 2) {
+                    fenixFarShotsRestore += 1;
+                }
+            }
+            fenixGndCd[k] = fgcd;
+            fenixAirCd[k] = facd;
+        }
+    }
+}
+
+function updateTelemetry() {
+    curEra = T.getExpansionFlag();
+    barracksQueueHead = readBarracksQueueHead();
+    var sel0 = dwread(SEL_P1);
+    barracksSelected = (barracks != 0 && sel0 == barracks) ? 1 : 0;
+    hydraSelected = (hydra != 0 && sel0 == hydra) ? 1 : 0;
+
+    if (curEra == 1 && barracksQueueHead == UID_MEDIC) bwMedicQueued = 1;
+    if (curEra == 0 && barracksQueueHead == UID_MEDIC) origMedicQueued = 1;
+    if (curEra == 0 && barracksSelected == 1 && origMedicQueued == 0 && barracksQueueHead == QUEUE_EMPTY) {
+        origMedicBlocked = 1;
+    } else if (origMedicQueued != 0) {
+        origMedicBlocked = 0;
+    }
+
+    if (T.isAlive(hydra) == 1) {
+        hydraUid = wread(hydra + 0x64);
+    } else {
+        hydraUid = 0;
+    }
+    if (curEra == 0 && hydraSelected == 1 && hydraUid == UID_HYDRA) {
+        origLurkerBlocked = 1;
+    }
+    if (curEra == 1 && (hydraUid == UID_LURKER_EGG || hydraUid == UID_LURKER)) {
+        bwLurkerMorphed = 1;
+    }
+
+    alanWep10MaxRange = dwread(WEP_MAX_RANGE + 10 * 4);
+    fenixWep67MaxRange = dwread(WEP_MAX_RANGE + 67 * 4);
+}
+
+function switchEra(targetEra) {
+    var cur = T.getExpansionFlag();
+    if (cur == targetEra) {
+        T.refreshCommandCard();
+        return;
+    }
+    T.setExpansionEra(targetEra);
+    curEra = T.getExpansionFlag();
+    eraSwitches += 1;
+    eraAge = 0;
+    if (curEra == 0) {
+        alanFarShotsOrig = 0;
+        fenixFarShotsOrig = 0;
+        alanNearShotsOrig = 0;
+        origMedicQueued = 0;
+        origMedicBlocked = 0;
+        origLurkerBlocked = 0;
+    } else if (eraSwitches >= 2) {
+        alanFarShotsRestore = 0;
+        fenixFarShotsRestore = 0;
+    }
+}
+
+function initStage() {
+    T.saveExpansionFlag();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    // One-way alliance: P1 attacks P2, P2 treats P1 as Ally (never shoots back)
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+
+    // Off-screen map revealers for full permanent arena vision (clear of Overlord boxes!)
+    setBox(WORK, 704, 960, 16);
+    CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 700, 16);
+    CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1240, 720, 16);
+    CreateUnit(1, UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible support buildings/units on deck x=2..16, y=2..10:
+    //   2x Depot (+16 Terran supply), Academy (unlocks Medic), 2x Overlord (+16 Zerg supply),
+    //   and P2 Pylon (prevents victory/defeat across resets).
+    var d1 = spawnRaw(UID_DEPOT, P1, 144, 160);
+    if (d1 != 0) dwwrite(d1 + 0xDC, dwread(d1 + 0xDC) | STATUS_INVINC);
+    var d2 = spawnRaw(UID_DEPOT, P1, 272, 160);
+    if (d2 != 0) dwwrite(d2 + 0xDC, dwread(d2 + 0xDC) | STATUS_INVINC);
+    var ac = spawnRaw(UID_ACADEMY, P1, 400, 160);
+    if (ac != 0) dwwrite(ac + 0xDC, dwread(ac + 0xDC) | STATUS_INVINC);
+    var ov1 = spawnRaw(UID_OVERLORD, P1, 160, 272);
+    if (ov1 != 0) dwwrite(ov1 + 0xDC, dwread(ov1 + 0xDC) | STATUS_INVINC);
+    var ov2 = spawnRaw(UID_OVERLORD, P1, 256, 272);
+    if (ov2 != 0) dwwrite(ov2 + 0xDC, dwread(ov2 + 0xDC) | STATUS_INVINC);
+    var py = spawnRaw(UID_PYLON, P2, 480, 256);
+    if (py != 0) dwwrite(py + 0xDC, dwread(py + 0xDC) | STATUS_INVINC);
+
+    roundNum = 1;
+    spawnArena();
+    updateTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            switchEra(1);
+        } else if (r == 2) {
+            switchEra(0);
+        } else {
+            roundNum += 1;
+            spawnArena();
+        }
+        updateTelemetry();
+        return;
+    }
+
+    eraAge += 1;
+
+    // Maintain resources for repeated training/morph checks
+    if (tick % 16 == 0) SetResources(P1, SetTo, 5000, OreAndGas);
+
+    // Maintain enemy targets alive & pinned
+    targetsAlive = 0;
+    maintainTarget(nearOvl, 200, 0, NEAR_OVL_X, NEAR_OVL_Y);
+    for (var j = 0; j < FAR_CAR_CNT; j++) {
+        maintainTarget(farCars[j], 300, 150, FAR_CAR_X[j], FAR_CAR_Y[j]);
+    }
+    if (T.isAlive(fenixTgt) == 1) {
+        if (dwread(fenixTgt + 0x08) < 240 * 256) dwwrite(fenixTgt + 0x08, 300 * 256);
+        if (dwread(fenixTgt + 0x60) < 240 * 256) dwwrite(fenixTgt + 0x60, 300 * 256);
+        targetsAlive += 1;
+    } else {
+        errors += 1;
+    }
+
+    trackShots();
+    updateTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                200);
+    SetDeaths(P8, SetTo, roundNum,            201);
+    SetDeaths(P8, SetTo, ready,               202);
+    SetDeaths(P8, SetTo, curEra,              203);
+    SetDeaths(P8, SetTo, eraSwitches,         204);
+    SetDeaths(P8, SetTo, eraAge,              205);
+    SetDeaths(P8, SetTo, alanFarShotsBW,      206);
+    SetDeaths(P8, SetTo, fenixFarShotsBW,     207);
+    SetDeaths(P8, SetTo, alanNearShotsBW,     208);
+    SetDeaths(P8, SetTo, alanFarShotsOrig,    209);
+    SetDeaths(P8, SetTo, fenixFarShotsOrig,   210);
+    SetDeaths(P8, SetTo, alanNearShotsOrig,   211);
+    SetDeaths(P8, SetTo, alanFarShotsRestore, 212);
+    SetDeaths(P8, SetTo, fenixFarShotsRestore,213);
+    SetDeaths(P8, SetTo, barracksQueueHead,   214);
+    SetDeaths(P8, SetTo, bwMedicQueued,       215);
+    SetDeaths(P8, SetTo, origMedicQueued,     216);
+    SetDeaths(P8, SetTo, origMedicBlocked,    217);
+    SetDeaths(P8, SetTo, hydraUid,            218);
+    SetDeaths(P8, SetTo, origLurkerBlocked,   219);
+    SetDeaths(P8, SetTo, bwLurkerMorphed,     220);
+    SetDeaths(P8, SetTo, barracksSelected,    221);
+    SetDeaths(P8, SetTo, hydraSelected,       222);
+    SetDeaths(P8, SetTo, errors,              223);
+    SetDeaths(P8, SetTo, alanWep10MaxRange,   224);
+    SetDeaths(P8, SetTo, fenixWep67MaxRange,  225);
+    SetDeaths(P8, SetTo, targetsAlive,        226);
+    SetDeaths(P8, SetTo, targetMaxDrift,      227);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    var totalFarBW = alanFarShotsBW + fenixFarShotsBW + alanFarShotsRestore + fenixFarShotsRestore;
+    if (curEra != 0) {
+        hud.printfAt(9, "\x03Era: \x07Brood War (1999)\x04 | Long-Range Shots: {} | Medic & Lurker: \x07OPEN",
+            totalFarBW);
+        hud.printAt(10, "\x07[J] Brood War   \x04[K] 1998 Original   [L] Reset   |   Click Barracks / Hydralisk");
+    } else {
+        hud.printfAt(9, "\x03Era: \x071998 Original\x04 | Long-Range Halted | Near Shots: {} | Medic & Lurker: \x04GONE",
+            alanNearShotsOrig);
+        hud.printAt(10, "\x04[J] Brood War   \x07[K] 1998 Original   \x04[L] Reset   |   Click Barracks / Hydralisk");
+    }
+    setcurpl(cp);
+}

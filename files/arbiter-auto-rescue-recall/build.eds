@@ -1,0 +1,8 @@
+[main]
+input: arbiter-auto-rescue-recall-base.scx
+output: arbiter-auto-rescue-recall.scx
+
+[freeze]
+freeze: 0
+
+[main.eps]

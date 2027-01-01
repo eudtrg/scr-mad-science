@@ -1,0 +1,8 @@
+[main]
+input: req-ff0d-native-12caster-smartcast-base.scx
+output: req-ff0d-native-12caster-smartcast.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

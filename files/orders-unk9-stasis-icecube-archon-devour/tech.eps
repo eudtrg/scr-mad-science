@@ -1,0 +1,84 @@
+// orders.dat field 9 preserves the current CUnit+0x5C target pointer during
+// disable. Most stock orders clear it (0). Eleven already preserve it (1).
+// Both merge orders normally clear it. Enable just the active merge order
+// between the left and right Stasis impacts, then restore both original bytes.
+const ORD_KEEP_TARGET   = 0x6651C0;
+const ORD_ARCHON_WARP   = 105;
+const ORD_DARK_MELD     = 183;
+const STATUS_INVINCIBLE = 0x04000000;
+
+var savedFlag = 0;
+var origWarp  = 0;
+var origMeld  = 0;
+
+function backupOriginals() {
+    if (savedFlag != 0) return;
+    origWarp = bread(ORD_KEEP_TARGET + ORD_ARCHON_WARP);
+    origMeld = bread(ORD_KEEP_TARGET + ORD_DARK_MELD);
+    savedFlag = 1;
+}
+
+function enableMeldKeepTarget(ord) {
+    backupOriginals();
+    if (ord == ORD_ARCHON_WARP || ord == ORD_DARK_MELD) {
+        bwrite(ORD_KEEP_TARGET + ord, 1);
+    }
+}
+
+function restoreAll() {
+    backupOriginals();
+    bwrite(ORD_KEEP_TARGET + ORD_ARCHON_WARP, origWarp);
+    bwrite(ORD_KEEP_TARGET + ORD_DARK_MELD, origMeld);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUnitType(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+// The pointer this technique is all about: 0 once the engine has wiped it.
+function getOrderTarget(u) {
+    if (!isAlive(u)) return 0;
+    return dwread(u + 0x5C);
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+// Keep fractional shields until after measuring damage. The two Archon
+// types have different limits and the actual starting shields can vary.
+function getDurability(u) {
+    if (!isAlive(u)) return 0;
+    return dwread(u + 0x08) + dwread(u + 0x60);
+}
+
+function getStasisTimer(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x119);
+}
+
+function isInvincible(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_INVINCIBLE) != 0) return 1;
+    return 0;
+}

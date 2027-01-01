@@ -1,0 +1,8 @@
+[main]
+input: drawmode5-d3d11-red-channel-xray-prism-base.scx
+output: drawmode5-d3d11-red-channel-xray-prism.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

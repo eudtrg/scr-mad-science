@@ -1,0 +1,8 @@
+[main]
+input: spawn-broodling-targetflags-base-air-detonator-base.scx
+output: spawn-broodling-targetflags-base-air-detonator.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

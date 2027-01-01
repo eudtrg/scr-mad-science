@@ -1,0 +1,189 @@
+const D = EUDArray(24);
+const orig = EUDArray(24);
+const ship = EUDArray(3);
+var errors = 0;
+
+function spawn(id,p,x,y) {
+    const a = 0x6605F0 + id;
+    const old = bread(a);
+    bwrite(a,8);
+    setloc($L("Location 1"),x-4,y-4,x+4,y+4);
+    const u = dwread(0x628438);
+    CreateUnit(1,id,$L("Location 1"),p);
+    bwrite(a,old);
+    if (!u || dwread(0x628438)==u) { errors++; return 0; }
+    return u;
+}
+
+function setup(n) {
+    for (var j=0;j<n;j++) {
+        const x=320+384*j;
+        const s=spawn(11,P2,x,1536);
+        if (!s) return;
+        ship[j]=s;
+        bwrite(s+0x4D,23);
+        bwrite(s+0x97,2);
+        dwwrite(s+0xDC,dwread(s+0xDC)|0x04000000);
+        for (var i=0;i<8;i++) {
+            D[8*j+i]=spawn(15,P2,x-30+20*(i%4),1524+24*(i/4));
+        }
+    }
+}
+
+function board(n) {
+    var count=0;
+    for (var i=0;i<n;i++) {
+        const u=D[i];
+        const s=ship[i/8];
+        if (!u || !s) continue;
+        if ((dwread(u+0xDC)&0x41)==0x41 && dwread(u+0x80)==s) {
+            dwwrite(u+8,dwread(0x662350+15*4));
+            wwrite(u+0xA2,0); dwwrite(u+0x60,0);
+            if (wread(u+0x64)==15 && (dwread(0x664080+15*4)&16)==0 && dwread(u+8)==dwread(0x662350+15*4) && !dwread(u+0x60) && !wread(u+0xA2)
+                && !dwread(u+0x70) && dwread(u+12)!=0) count++;
+        } else {
+            if(bread(u+0x4D)==92 && dwread(u+0x5C)==s) continue;
+            dwwrite(u+0x5C,s);
+            bwrite(u+0x4E,0);
+            bwrite(u+0x4D,92);
+        }
+    }
+    return count;
+}
+
+function arm(n) {
+    for (var i=0;i<n;i++) {
+        const u=D[i];
+        orig[i]=dwread(u+12);
+        bwrite(u+0x97,2);
+        bwrite(u+0x4D,23);
+        bwrite(u+0xA6,23);
+    }
+}
+
+// Three independent rows. No pointer may cross a row boundary.
+function links(on) {
+    for (var i=0;i<24;i++) {
+        var next=0;
+        if (on && i%8<7) next=D[i+1];
+        dwwrite(D[i]+0x70,next);
+    }
+}
+
+function restore(n) {
+    var count=0;
+    for (var i=0;i<n;i++) {
+        const u=D[i];
+        dwwrite(u+0x70,0);
+        dwwrite(u+12,orig[i]);
+        if (dwread(u+12)==orig[i] && !dwread(u+0x70) && orig[i]) count++;
+    }
+    return count;
+}
+
+function detach(u,s) {
+    if (u && s && bread(u+0x4D)==0 && bread(u+0x4E)==1 && dwread(u+12)==s) {
+        dwwrite(u+12,0);
+        return 1;
+    }
+    return 0;
+}
+
+
+// Slots 0..23 are the grid. Slot 24 belongs only to the hand shutter.
+const U=EUDArray(25);
+const S=EUDArray(25);
+var held=0;
+var taken=0;
+var steps=0;
+var busy=0;
+var returned=0;
+var matched=0;
+var gone=0;
+var restored=0;
+
+function park(i) {
+    // Clear the loan, then put back the hidden rider before the next update.
+    dwwrite(D[i]+12,0);
+    dwwrite(D[i]+12,orig[i]);
+}
+
+function expose() {
+    for(var i=0;i<24;i++) {
+        if(detach(U[i],S[i])) taken++;
+        else { S[i]=0; errors++; }
+        U[i]=0;
+    }
+    if(taken!=24) return;
+    links(1);
+    for(var i=0;i<24;i++) dwwrite(D[i]+12,S[i]);
+}
+
+function freezeRows() {
+    links(0);
+    for(var i=0;i<24;i++) {
+        if(S[i] && dwread(D[i]+12)==S[i]) held++;
+        else { S[i]=0; errors++; }
+        park(i);
+    }
+}
+
+function checkParked() {
+    var count=0;
+    for(var i=0;i<24;i++) {
+        const d=D[i];
+        if(!S[i] || dwread(d+0x70)) continue;
+        if(!i && busy) count++;
+        else if(dwread(d+12)==orig[i]) count++;
+    }
+    return count;
+}
+
+function openShutter() {
+    if(!detach(U[24],S[24])) { S[24]=0; errors++; }
+    U[24]=0;
+}
+
+function step() {
+    if(busy || !S[24] || steps>=27 || dwread(D[0]+0x70)) { errors++; return; }
+    dwwrite(D[0]+12,S[24]);
+    busy=1;
+}
+
+function closeShutter() {
+    const live=dwread(D[0]+12);
+    if(!live) {
+        S[24]=0;
+        returned=1;
+        if(steps!=26) errors++;
+    } else if(live!=S[24] || steps==26) errors++;
+    steps++;
+    busy=0;
+    park(0);
+}
+
+function release() {
+    if(busy || !returned || S[24]) { errors++; return; }
+    for(var i=0;i<24;i++) {
+        if(S[i] && !dwread(D[i]+0x70)) dwwrite(D[i]+12,S[i]);
+        else errors++;
+    }
+}
+
+// The death update itself consumes one tick. Observe the remaining lifetime
+// of every specimen, including the extra eight ticks of the last row.
+function observe(age) {
+    for(var i=0;i<24;i++) {
+        if(!S[i]) continue;
+        const live=dwread(D[i]+12);
+        if(!live) {
+            S[i]=0;
+            park(i);
+            gone++;
+            var expected=17-2*(i%8);
+            if(i>=16) expected+=8;
+            if(age==expected) matched++;
+            else errors++;
+        } else if(live!=S[i]) { errors++; S[i]=0; park(i); }
+    }
+}

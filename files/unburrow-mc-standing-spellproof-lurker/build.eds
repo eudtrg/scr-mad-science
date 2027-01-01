@@ -1,0 +1,8 @@
+[main]
+input: unburrow-mc-standing-spellproof-lurker-base.scx
+output: unburrow-mc-standing-spellproof-lurker.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

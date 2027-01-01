@@ -1,0 +1,8 @@
+[main]
+input: chk-vf4-minitile-16px-unit-size-sieve-corridor-base.scx
+output: chk-vf4-minitile-16px-unit-size-sieve-corridor.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

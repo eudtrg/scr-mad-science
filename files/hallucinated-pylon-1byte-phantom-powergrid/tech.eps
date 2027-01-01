@@ -1,0 +1,76 @@
+// Reversible 1-Byte Phantom Pylon Power Grid Patch:
+//   Clears only the single Building bit (0x01 -> 0x00) in the lowest byte of
+//   Protoss Pylon's SpecialAbilityFlags entry (units.dat[22][156], 0x6642F0).
+//
+//   Contract:
+//     1) Call init() once at startup to capture the stock byte (0x01).
+//     2) Spawn real Pylons while restoreStock() is active so they receive
+//        grounded building placement and normal psi registration.
+//     3) Call enablePhantomPylon() to clear bit 0 (0x01 -> 0x00):
+//        - High Templar Hallucination accepts any Pylon (including enemy Pylons)
+//          because the spell target filter checks only !isBuilding.
+//        - The two spawned Hallucinated Pylons still run Initing Psi Provider
+//          (Order 164), linking directly into the owner's psi provider list and
+//          powering real allied Photon Cannons and Gateways.
+//        - A single EMP Shockwave instantly vaporizes both Hallucinated Pylons
+//          and unlinks them from the psi list, causing an immediate blackout.
+//     4) Call restoreStock() to restore the exact original byte (0x01).
+
+const PYLON_ADV_LOW     = 0x6642F0; // units.dat[22][156] lowest byte (Building bit = 0x01)
+const BIT_BUILDING      = 0x01;
+
+const FLAG_UNPOWERED    = 0x00000400; // CUnit+0xDC Unpowered / Disabled bit
+const FLAG_HALLUC       = 0x40000000; // CUnit+0xDC IsHallucination bit
+
+var saved        = 0;
+var origLowByte  = 0x01;
+
+function init() {
+    if (saved != 0) return;
+    origLowByte = bread(PYLON_ADV_LOW);
+    saved = 1;
+}
+
+function enablePhantomPylon() {
+    if (saved == 0) init();
+    bwrite(PYLON_ADV_LOW, origLowByte & (0xFF - BIT_BUILDING));
+}
+
+function restoreStock() {
+    if (saved == 0) init();
+    bwrite(PYLON_ADV_LOW, origLowByte);
+}
+
+function readPylonFlagByte() {
+    return bread(PYLON_ADV_LOW);
+}
+
+function isApplied() {
+    if (saved == 0) return 0;
+    if (bread(PYLON_ADV_LOW) != (origLowByte & (0xFF - BIT_BUILDING))) return 0;
+    return 1;
+}
+
+function isRestored() {
+    if (saved == 0) return 0;
+    if (bread(PYLON_ADV_LOW) != origLowByte) return 0;
+    return 1;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isUnpowered(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_UNPOWERED) != 0) return 1;
+    return 0;
+}
+
+function isHallucination(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_HALLUC) != 0) return 1;
+    return 0;
+}

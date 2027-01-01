@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-187","table":"orders","index":187,"name":"Move (Junk Yard Dog)","does":"무작위 방향으로 1024~2048 떨어진 지점으로 이동하며, 오더 타이머(CUnit+0x54)가 0이 될 때마다 적을 찾아 공격함","ends":"적을 찾으면 units.dat 대상 공격 명령으로 넘어가고 187이 다시 예약됨. 그 밖은 끝나지 않고 새 지점을 다시 고름","runs":"9프레임마다"}

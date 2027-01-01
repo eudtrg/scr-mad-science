@@ -1,0 +1,84 @@
+// 잘라도 살아나는 지네: 마디마다 바로 앞 마디를 따라가게 한 번 묶고, 그 뒤로는 아무것도 쓰지 않는다.
+//
+// 1) 지네의 소유자는 맵 파일에서 종류 4(RescueActive)인 슬롯이다. AI가 붙지 않고, 따라가기 오더가
+//    96픽셀 앞에서 멈추지 않고 몸 상자가 맞닿을 때까지 붙는다.
+// 2) 마디가 죽으면 엔진이 그 마디를 가리키던 칸을 0으로 비운다. 바로 뒤 마디 하나만 줄이 끊긴다.
+// 3) 따라갈 대상이 없는 따라가기 오더는 곧장 끝나고, 그 종류의 복귀 오더로 넘어간다.
+// 4) 복귀 오더가 들개(187)면 끊긴 마디가 스스로 돌아다니며 싸우는 새 머리가 된다.
+//    그 뒤 마디들은 여전히 바로 앞 마디를 따라가므로 뒤토막이 통째로 한 마리가 된다.
+
+const RETURN_IDLE = 0x664898;   // 종류별 복귀 오더 (1바이트)
+const BODY_BOX    = 0x6617C8;   // 종류별 몸 상자 왼쪽·위·오른쪽·아래 (2바이트씩)
+const TOP_SPEED   = 0x6C9EF8;   // 비행 정보별 최고 속도 (4바이트)
+const HALT_DIST   = 0x6C9930;   // 비행 정보별 멈춤 거리 (4바이트)
+const ACCEL       = 0x6C9C78;   // 비행 정보별 가속 (2바이트)
+const TURN        = 0x6C9E20;   // 비행 정보별 회전 속도 (1바이트)
+
+const UID_BODY       = 44;      // 가디언
+const FLINGY_BODY    = 7;
+const ORD_ATTACK     = 10;
+const ORD_FOLLOW     = 49;
+const ORD_JUNKYARD   = 187;
+
+var oldIdle, oldSpeed, oldHalt, oldAccel, oldTurn;
+var saved = 0;
+
+// 유닛을 만들기 전에 한 번. uid만 들개로 돌아가고, 다른 종류의 복귀 오더는 그대로다.
+function setup(speed, accel, turn) {
+    if (saved == 0) {
+        oldIdle  = bread(RETURN_IDLE + UID_BODY);
+        oldSpeed = dwread(TOP_SPEED + FLINGY_BODY * 4);
+        oldHalt  = dwread(HALT_DIST + FLINGY_BODY * 4);
+        oldAccel = wread(ACCEL + FLINGY_BODY * 2);
+        oldTurn  = bread(TURN + FLINGY_BODY);
+        saved = 1;
+    }
+    bwrite(RETURN_IDLE + UID_BODY, ORD_JUNKYARD);
+    dwwrite(TOP_SPEED + FLINGY_BODY * 4, speed);
+    dwwrite(HALT_DIST + FLINGY_BODY * 4, speed * speed / (accel * 2));
+    wwrite(ACCEL + FLINGY_BODY * 2, accel);
+    bwrite(TURN + FLINGY_BODY, turn);
+}
+
+function restoreTables() {
+    if (saved == 0) return;
+    bwrite(RETURN_IDLE + UID_BODY, oldIdle);
+    dwwrite(TOP_SPEED + FLINGY_BODY * 4, oldSpeed);
+    dwwrite(HALT_DIST + FLINGY_BODY * 4, oldHalt);
+    wwrite(ACCEL + FLINGY_BODY * 2, oldAccel);
+    bwrite(TURN + FLINGY_BODY, oldTurn);
+}
+
+// 마디를 앞 유닛 뒤에 매단다. 태어난 다음 틱에 마디마다 한 번만 부른다.
+function link(u, ahead) {
+    if (u == 0 || ahead == 0) return;
+    bwrite(u + 0x97, 10);          // 공중 유닛끼리 밀어내기 끔
+    dwwrite(u + 0x5C, ahead);      // 따라갈 유닛
+    bwrite(u + 0x4E, 0);           // 오더를 처음부터
+    bwrite(u + 0x4D, ORD_FOLLOW);
+}
+
+// 머리는 몸통보다 느려야 벌어진 틈이 다시 좁혀진다.
+// 첫 머리에게는 태어날 때 쫓을 상대를 하나 준다. 그 뒤 생기는 머리는 스스로 찾는다.
+function hunt(u, prey) {
+    if (u == 0 || prey == 0) return;
+    bwrite(u + 0x97, 10);
+    dwwrite(u + 0x5C, prey);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_ATTACK);
+}
+
+function slowHead(u, speed) {
+    if (u != 0) dwwrite(u + 0x34, speed);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function ahead(u)   { return dwread(u + 0x5C); }
+function orderOf(u) { return bread(u + 0x4D); }

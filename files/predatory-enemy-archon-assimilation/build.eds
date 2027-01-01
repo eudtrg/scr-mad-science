@@ -1,0 +1,8 @@
+[main]
+input: predatory-enemy-archon-assimilation-base.scx
+output: predatory-enemy-archon-assimilation.scx
+
+[main.eps]
+
+[freeze]
+freeze : 0

@@ -1,0 +1,8 @@
+[main]
+input: creategasoverlays-lol-combat-exhaust-and-dual-smoke-base.scx
+output: creategasoverlays-lol-combat-exhaust-and-dual-smoke.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

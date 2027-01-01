@@ -1,0 +1,140 @@
+// One-byte images.dat[5] (Drawing Function, 0x669E28) bidirectional cloak control.
+//
+// Each image entry in images.dat[5] selects the per-frame image tick handler:
+//   - draw_mode 2 (Cloaking): counts 0..8 over ~29 ticks on a newly created unit image,
+//     transitions to mode 3 (Cloaked), and sets unit cloak flags (0x300) directly with
+//     zero Arbiters and zero energy drain.
+//   - draw_mode 4 (Decloaking): on the very first tick of a newly created unit image
+//     (step counter == 0), transitions to mode 0 and clears unit cloak flags (~0x300)
+//     immediately with zero enemy detectors.
+//
+// Safety rule: only 100% unit-owned image IDs are patched (never shared projectile or
+// standalone effect images), so the active unit pointer is always valid during image ticks.
+
+const IMAGES_DRAW_FUNC = 0x669E28;
+
+// Polarity A (draw_mode = 2): 100% unit-owned images for self-cloaking army
+const IMG_ULTRALISK    = 50;   // zerg\zultra.grp     (stock 0)
+const IMG_BC           = 218;  // terran\BattleCr.grp (stock 0)
+const IMG_BC_GLOW      = 220;  // thingy\tbaGlow.grp  (stock 9)
+const IMG_TANK_BASE    = 250;  // terran\tank.grp     (stock 0)
+const IMG_TANK_TURRET  = 251;  // terran\tankt.grp    (stock 0)
+const IMG_SIEGE_BASE   = 253;  // terran\stank.grp    (stock 0)
+const IMG_SIEGE_TURRET = 254;  // terran\stankt.grp   (stock 0)
+const IMG_CC           = 275;  // terran\control.grp  (stock 0)
+const IMG_CC_OVERLAY   = 276;  // terran\tccover.grp  (stock 0)
+
+// Polarity B (draw_mode = 4): 100% unit-owned Wraith thruster overlay
+const IMG_WRAITH_GLOW  = 245;  // thingy\tphGlow.grp  (stock 9)
+
+const DRAW_CLOAKING    = 2;
+const DRAW_DECLOAKING  = 4;
+
+const CLOAK_MASK       = 0x300;
+
+const SELF_CLOAK_COUNT = 9;
+const SELF_CLOAK_IMGS  = [
+    IMG_ULTRALISK,
+    IMG_BC,
+    IMG_BC_GLOW,
+    IMG_TANK_BASE,
+    IMG_TANK_TURRET,
+    IMG_SIEGE_BASE,
+    IMG_SIEGE_TURRET,
+    IMG_CC,
+    IMG_CC_OVERLAY
+];
+
+const savedSelfCloak = EUDArray(9);
+var savedWraithGlow  = 9;
+var hasSaved         = 0;
+
+function saveStock() {
+    if (hasSaved != 0) return;
+    for (var i = 0; i < SELF_CLOAK_COUNT; i++) {
+        savedSelfCloak[i] = bread(IMAGES_DRAW_FUNC + SELF_CLOAK_IMGS[i]);
+    }
+    savedWraithGlow = bread(IMAGES_DRAW_FUNC + IMG_WRAITH_GLOW);
+    hasSaved = 1;
+}
+
+function restoreAll() {
+    saveStock();
+    for (var i = 0; i < SELF_CLOAK_COUNT; i++) {
+        bwrite(IMAGES_DRAW_FUNC + SELF_CLOAK_IMGS[i], savedSelfCloak[i]);
+    }
+    bwrite(IMAGES_DRAW_FUNC + IMG_WRAITH_GLOW, savedWraithGlow);
+    return 1;
+}
+
+function enableSelfCloakMode2() {
+    saveStock();
+    bwrite(IMAGES_DRAW_FUNC + IMG_WRAITH_GLOW, savedWraithGlow);
+    for (var i = 0; i < SELF_CLOAK_COUNT; i++) {
+        bwrite(IMAGES_DRAW_FUNC + SELF_CLOAK_IMGS[i], DRAW_CLOAKING);
+    }
+    return 1;
+}
+
+function enableAntiCloakMode4() {
+    saveStock();
+    for (var i = 0; i < SELF_CLOAK_COUNT; i++) {
+        bwrite(IMAGES_DRAW_FUNC + SELF_CLOAK_IMGS[i], savedSelfCloak[i]);
+    }
+    bwrite(IMAGES_DRAW_FUNC + IMG_WRAITH_GLOW, DRAW_DECLOAKING);
+    return 1;
+}
+
+function getDrawMode(imgId) {
+    return bread(IMAGES_DRAW_FUNC + imgId);
+}
+
+function isSelfCloakActive() {
+    if (bread(IMAGES_DRAW_FUNC + IMG_WRAITH_GLOW) != savedWraithGlow) return 0;
+    for (var i = 0; i < SELF_CLOAK_COUNT; i++) {
+        if (bread(IMAGES_DRAW_FUNC + SELF_CLOAK_IMGS[i]) != DRAW_CLOAKING) return 0;
+    }
+    return 1;
+}
+
+function isAntiCloakActive() {
+    if (bread(IMAGES_DRAW_FUNC + IMG_WRAITH_GLOW) != DRAW_DECLOAKING) return 0;
+    for (var i = 0; i < SELF_CLOAK_COUNT; i++) {
+        if (bread(IMAGES_DRAW_FUNC + SELF_CLOAK_IMGS[i]) != savedSelfCloak[i]) return 0;
+    }
+    return 1;
+}
+
+function isStockActive() {
+    if (bread(IMAGES_DRAW_FUNC + IMG_WRAITH_GLOW) != savedWraithGlow) return 0;
+    for (var i = 0; i < SELF_CLOAK_COUNT; i++) {
+        if (bread(IMAGES_DRAW_FUNC + SELF_CLOAK_IMGS[i]) != savedSelfCloak[i]) return 0;
+    }
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isFullCloaked(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & CLOAK_MASK) == CLOAK_MASK) return 1;
+    return 0;
+}
+
+function hasAnyCloakBit(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & CLOAK_MASK) != 0) return 1;
+    return 0;
+}
+
+function isDetectedByP2(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xE4) & 2) != 0) return 1;
+    return 0;
+}

@@ -1,0 +1,16 @@
+import stage as S;
+
+function onPluginStart() {
+    S.init();
+}
+
+function beforeTriggerExec() {
+    S.step();
+}
+
+function afterTriggerExec() {
+    S.draw();
+    setcurpl(P1);
+    // 매 프레임 선택 수와 공격 대상을 갱신한다.
+    SetMemory(0x6509A0, SetTo, 0);
+}

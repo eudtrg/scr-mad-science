@@ -1,0 +1,407 @@
+// Pure 0B CHK THG2 Live Start Location Resource Depot Showcase
+//   - West (768..832, 848..1008): 6 Neutral Mineral Fields + 6 Tri-Race Workers (2 SCVs, 2 Probes, 2 Drones)
+//   - Center-Left (992, 944):  P1 (Red) Live Start Location (214, 800/800 HP) from CHK THG2 (flags=0).
+//                              Zero CC/Nexus/Hatchery on stage; all 3 worker races deposit minerals directly here!
+//   - Center-Right (1152, 944): P3 (Teal) Live Start Location outpost (214, critical 1% HP) from CHK THG2.
+//   - Single-click Red Start Location reveals its selection circle, name, wireframe & 800/800 HP.
+//   - [K] Enemy Siege Raid: Tanks, Ultralisks & Marines demolish the Teal Start Location outpost and then
+//     pound the Red Start Location (Independent size class -> 0.5 damage per hit!).
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT    = 0x628438;
+const P1_MINERALS  = 0x57F0F0;
+const P1_SEL_GROUP = 0x6284E8;
+const VK_ARRAY     = 0x596A18;
+const KEY_K        = 0x4B;
+
+// Camera centered at (1024, 992):
+//   screen_x = world_x - 704  (P1 StartLoc 992 -> sx 288; P3 StartLoc 1152 -> sx 448)
+//   screen_y = world_y - 800  (StartLoc Y 944 -> sy 144, video_y 216, inside safe 42..380)
+const CAM_X = 1024;
+const CAM_Y = 992;
+
+const MAIN_SL_X    =  992;
+const MAIN_SL_Y    =  944;
+const OUTPOST_SL_X = 1152;
+const OUTPOST_SL_Y =  944;
+
+const ORD_MOVE_TO_MINERALS = 85;
+const ORD_RETURN_MINERALS  = 90;
+
+// 6 Tri-Race Workers positioned 1:1 right beside each of the 6 Mineral Fields
+const WORKER_COUNT = 6;
+const WORKER_UID = [T.UID_SCV, T.UID_PROBE, T.UID_DRONE, T.UID_SCV, T.UID_PROBE, T.UID_DRONE];
+const WORKER_X   = [880, 848, 816, 816, 848, 880];
+const WORKER_Y   = [848, 880, 912, 944, 976, 1008];
+
+const RAID_TANKS   = 3;
+const RAID_ULTRAS  = 4;
+const RAID_MARINES = 4;
+
+const TANK_X  = [1304, 1312, 1304];
+const TANK_Y  = [ 880,  944, 1008];
+const ULTRA_X = [1248, 1248, 1248, 1248];
+const ULTRA_Y = [ 888,  924,  964, 1000];
+const MARN_X  = [1276, 1276, 1276, 1276];
+const MARN_Y  = [ 864,  912,  976, 1024];
+
+const PHASE_BOOT      = 0;
+const PHASE_HARVEST   = 1;
+const PHASE_RAID      = 2;
+const PHASE_SIEGE_RED = 3;
+
+const hud = StringBuffer(1024);
+
+const workerUnits      = EUDArray(WORKER_COUNT);
+const workerRetTracked = EUDArray(WORKER_COUNT);
+const workerRetDest    = EUDArray(WORKER_COUNT);
+
+var tick              = 0;
+var phase             = 0;
+var ready             = 0;
+var age               = 0;
+var keyKPrev          = 0;
+var errors            = 0;
+
+var mainSlUnit        = 0;
+var mainSlAlive       = 0;
+var mainSlEverFound   = 0;
+var mainSlInitHp      = 0;
+var mainSlHpNow       = 0;
+var mainSlMinHp       = 800;
+var mainSlDamaged     = 0;
+
+var outpostAlive      = 0;
+var outpostEverFound  = 0;
+var outpostDestroyed  = 0;
+var postDeathTicks    = 0;
+
+var slDepotBit        = 0;
+var stageNormalDepots = 0;
+var mineralsP1        = 0;
+var totalDeposits     = 0;
+var scvDeposits       = 0;
+var probeDeposits     = 0;
+var droneDeposits     = 0;
+var returnTargetMatch = 0;
+var selectedStartLoc  = 0;
+var slSelectedOnce    = 0;
+var raidSpawned       = 0;
+var workersAlive      = 0;
+var mineralsAlive     = 0;
+var raidActive        = 0;
+var redOrderIssued    = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function setMutualAlliance(a, b, status) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, status);
+    setcurpl(b); SetAllianceStatus(a, status);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors |= 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors |= 2;
+        return 0;
+    }
+    return u;
+}
+
+function pollKeyK() {
+    if (bread(VK_ARRAY + KEY_K) != 0) {
+        if (keyKPrev == 0) { keyKPrev = 1; return 1; }
+        return 0;
+    }
+    keyKPrev = 0;
+    return 0;
+}
+
+function launchEnemyRaid() {
+    if (raidActive != 0) return;
+    raidActive = 1;
+    phase = PHASE_RAID;
+
+    for (var t = 0; t < RAID_TANKS; t++) {
+        if (spawnUnit(T.UID_TANK, P2, TANK_X[t], TANK_Y[t]) != 0) raidSpawned += 1;
+    }
+    for (var u = 0; u < RAID_ULTRAS; u++) {
+        if (spawnUnit(T.UID_ULTRALISK, P2, ULTRA_X[u], ULTRA_Y[u]) != 0) raidSpawned += 1;
+    }
+    for (var m = 0; m < RAID_MARINES; m++) {
+        if (spawnUnit(T.UID_MARINE, P2, MARN_X[m], MARN_Y[m]) != 0) raidSpawned += 1;
+    }
+
+    // Single clean Attack-Move onto the Teal Start Location outpost first
+    setloc(LOC_SRC, 1216, 800, 1360, 1120);
+    boxLoc(LOC_DST, OUTPOST_SL_X, OUTPOST_SL_Y, 24);
+    Order("(any unit)", P2, LOC_SRC, Attack, LOC_DST);
+}
+
+function sampleTelemetry() {
+    slDepotBit = T.hasStartLocDepotFlag();
+    mineralsP1 = dwread(P1_MINERALS);
+
+    // 1) Inspect P1 units: Red Main Start Location (214) & confirm zero normal bases on stage
+    var stageDepots = 0;
+    var foundMain = 0;
+    var pu = dwread(T.P1_UNIT_HEAD);
+    var pGuard = 0;
+    while (pu != 0 && pGuard < 128) {
+        pGuard += 1;
+        if (T.isAliveUnit(pu)) {
+            var uid = T.getUnitId(pu);
+            if (uid == T.UID_START_LOCATION) {
+                foundMain = pu;
+            }
+            if (T.isNormalDepotId(uid)) {
+                var px = wread(pu + 0x28);
+                var py = wread(pu + 0x2A);
+                if (px >= 640 && py >= 640) {
+                    stageDepots += 1;
+                }
+            }
+        }
+        pu = dwread(pu + 0x6C);
+    }
+    stageNormalDepots = stageDepots;
+
+    if (foundMain != 0) {
+        mainSlUnit = foundMain;
+        mainSlAlive = 1;
+        var hp = T.getHpWhole(foundMain);
+        mainSlHpNow = hp;
+        if (mainSlEverFound == 0) {
+            mainSlEverFound = 1;
+            mainSlInitHp = hp;
+            mainSlMinHp = hp;
+        }
+        if (hp < mainSlMinHp) mainSlMinHp = hp;
+        if (mainSlInitHp > 0 && hp < mainSlInitHp) mainSlDamaged = 1;
+    } else {
+        mainSlAlive = 0;
+        mainSlHpNow = 0;
+    }
+
+    // 2) Inspect P3 Teal Outpost Start Location (214)
+    var foundOutpost = T.findOwnerStartLocation(T.P3_UNIT_HEAD);
+    if (foundOutpost != 0) {
+        outpostAlive = 1;
+        outpostEverFound = 1;
+    } else {
+        outpostAlive = 0;
+        if (outpostEverFound != 0) {
+            outpostDestroyed = 1;
+            postDeathTicks += 1;
+            if (raidActive != 0) {
+                phase = PHASE_SIEGE_RED;
+                if (redOrderIssued == 0) {
+                    redOrderIssued = 1;
+                    // Push survivors onto the Red Main Start Location
+                    setloc(LOC_SRC, 960, 800, 1360, 1120);
+                    boxLoc(LOC_DST, MAIN_SL_X, MAIN_SL_Y, 24);
+                    Order("(any unit)", P2, LOC_SRC, Attack, LOC_DST);
+                }
+            }
+        }
+    }
+
+    // 3) Count Neutral Mineral Fields
+    var nMin = 0;
+    var nu = dwread(T.P12_UNIT_HEAD);
+    var nGuard = 0;
+    while (nu != 0 && nGuard < 128) {
+        nGuard += 1;
+        if (T.isAliveUnit(nu) && T.isMineralId(T.getUnitId(nu))) {
+            nMin += 1;
+        }
+        nu = dwread(nu + 0x6C);
+    }
+    mineralsAlive = nMin;
+
+    // 4) Track all 6 Tri-Race Workers & mineral deposits directly into P1 Start Location
+    var nWork = 0;
+    for (var i = 0; i < WORKER_COUNT; i++) {
+        var wu = workerUnits[i];
+        if (!T.isAliveUnit(wu)) continue;
+        nWork += 1;
+
+        var ord = T.getOrderId(wu);
+        var tgt = T.getOrderTargetUnit(wu);
+
+        if (workerRetTracked[i] == 0) {
+            if (ord == ORD_RETURN_MINERALS && tgt != 0) {
+                workerRetTracked[i] = 1;
+                workerRetDest[i] = tgt;
+                if (mainSlUnit != 0 && tgt == mainSlUnit) {
+                    returnTargetMatch += 1;
+                }
+            }
+        } else {
+            if (ord == ORD_RETURN_MINERALS) {
+                if (tgt != 0 && tgt != workerRetDest[i]) {
+                    workerRetDest[i] = tgt;
+                    if (mainSlUnit != 0 && tgt == mainSlUnit) {
+                        returnTargetMatch += 1;
+                    }
+                }
+            } else {
+                if (ord == ORD_MOVE_TO_MINERALS && mainSlUnit != 0 && workerRetDest[i] == mainSlUnit) {
+                    totalDeposits += 1;
+                    var wuid = WORKER_UID[i];
+                    if (wuid == T.UID_SCV)        scvDeposits   += 1;
+                    else if (wuid == T.UID_PROBE) probeDeposits += 1;
+                    else if (wuid == T.UID_DRONE) droneDeposits += 1;
+                }
+                workerRetTracked[i] = 0;
+                workerRetDest[i] = 0;
+            }
+        }
+    }
+    workersAlive = nWork;
+
+    // 5) Track single-click selection of P1 Red Start Location (sole selection = 1 unit, uid 214)
+    var sel0 = dwread(P1_SEL_GROUP);
+    var sel1 = dwread(P1_SEL_GROUP + 4);
+    if (sel0 != 0 && sel1 == 0 && T.isAliveUnit(sel0) && T.getUnitId(sel0) == T.UID_START_LOCATION) {
+        selectedStartLoc = 1;
+        slSelectedOnce = 1;
+    } else {
+        selectedStartLoc = 0;
+    }
+}
+
+function initStage() {
+    // Do NOT RemoveUnit P1 or P3! They own the two live Start Locations spawned from CHK THG2.
+    setMutualAlliance(P1, P3, Ally);
+    setMutualAlliance(P1, P2, Enemy);
+    setMutualAlliance(P2, P3, Enemy);
+
+    // Off-screen invincible anchors to prevent defeat/victory.
+    // P1 keeps 1 far off-screen Command Center (160, 160) so the engine's resource
+    // depot search does not early-exit, while zero normal bases exist on stage.
+    if (spawnUnit(T.UID_CC,    P1, 160, 160) == 0) errors |= 4;
+    if (spawnUnit(T.UID_DEPOT, P2, 288, 160) == 0) errors |= 4;
+    if (spawnUnit(T.UID_DEPOT, P3, 384, 160) == 0) errors |= 4;
+    setloc(LOC_SRC, 64, 64, 448, 256);
+    SetInvincibility(Enable, "(any unit)", P1, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P2, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P3, LOC_SRC);
+
+    // Pre-damaged front outpost Start Location (2% = 16 HP) for crisp ~2.5s raid demolition
+    ModifyUnitHitPoints(All, T.UID_START_LOCATION, P3, $L("Anywhere"), 2);
+
+    // Full daylight vision strictly outside the interactive play zone
+    for (var vp = 0; vp < 3; vp++) {
+        boxLoc(LOC_SRC,  704,  704, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1024,  704, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1344,  704, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC,  704, 1184, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1024, 1184, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1344, 1184, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+    }
+
+    // Spawn 6 Tri-Race Workers (2 SCVs + 2 Probes + 2 Drones)
+    for (var i = 0; i < WORKER_COUNT; i++) {
+        workerUnits[i] = spawnUnit(WORKER_UID[i], P1, WORKER_X[i], WORKER_Y[i]);
+    }
+
+    SetResources(P1, SetTo, 0, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (tick == 2) {
+        sampleTelemetry();
+        phase = PHASE_HARVEST;
+        ready = 1;
+        aimCamera();
+        return;
+    }
+
+    if (ready == 0) return;
+
+    if (pollKeyK() == 1) {
+        launchEnemyRaid();
+    }
+
+    age += 1;
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, phase,                201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, T.getEudWriteCount(), 203);
+    SetDeaths(P8, SetTo, mainSlAlive,          204);
+    SetDeaths(P8, SetTo, mainSlEverFound,      205);
+    SetDeaths(P8, SetTo, mainSlInitHp,         206);
+    SetDeaths(P8, SetTo, mainSlHpNow,          207);
+    SetDeaths(P8, SetTo, mainSlMinHp,          208);
+    SetDeaths(P8, SetTo, slDepotBit,           209);
+    SetDeaths(P8, SetTo, stageNormalDepots,    210);
+    SetDeaths(P8, SetTo, mineralsP1,           211);
+    SetDeaths(P8, SetTo, totalDeposits,        212);
+    SetDeaths(P8, SetTo, scvDeposits,          213);
+    SetDeaths(P8, SetTo, probeDeposits,        214);
+    SetDeaths(P8, SetTo, droneDeposits,        215);
+    SetDeaths(P8, SetTo, returnTargetMatch,    216);
+    SetDeaths(P8, SetTo, outpostAlive,         217);
+    SetDeaths(P8, SetTo, selectedStartLoc,     218);
+    SetDeaths(P8, SetTo, slSelectedOnce,       219);
+    SetDeaths(P8, SetTo, raidSpawned,          220);
+    SetDeaths(P8, SetTo, mainSlDamaged,        221);
+    SetDeaths(P8, SetTo, outpostDestroyed,     222);
+    SetDeaths(P8, SetTo, postDeathTicks,       223);
+    SetDeaths(P8, SetTo, workersAlive,         224);
+    SetDeaths(P8, SetTo, mineralsAlive,        225);
+    SetDeaths(P8, SetTo, errors,               226);
+    SetDeaths(P8, SetTo, age,                  227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_HARVEST) {
+        hud.printfAt(9, "\x03Start Location Depot: \x07{}m \x04(SCV \x07{}\x04 / Probe \x07{}\x04 / Drone \x07{}\x04) | Main HP: \x07{}/800",
+            mineralsP1, scvDeposits, probeDeposits, droneDeposits, mainSlHpNow);
+        hud.printAt(10, "\x07[Click] Inspect Start Location   \x04[K] Launch Enemy Siege Raid");
+    } else if (phase == PHASE_RAID) {
+        hud.printfAt(9, "\x03Enemy Siege Raid! \x04Attacking Teal Start Location Outpost | Banked: \x07{}m",
+            mineralsP1);
+        hud.printAt(10, "\x04[Click] Inspect Start Location   \x07[K] Enemy Siege Raid Active");
+    } else {
+        hud.printfAt(9, "\x03Outpost Destroyed! \x04Red Start Location Tanking Fire: \x07{}/800 HP \x04(0.5/hit) | \x07{}m",
+            mainSlHpNow, mineralsP1);
+        hud.printAt(10, "\x07Teal Outpost Demolished   \x04Red Main Holds at \x070.5 Dmg/Hit");
+    }
+    setcurpl(cp);
+}

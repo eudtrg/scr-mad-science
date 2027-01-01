@@ -1,0 +1,388 @@
+// One battlefield, two arenas. The same red army marches into both, the same Command Center falls on
+// both. Left: no truce, so it bounces. Right: full technique, then seven more buildings rain down.
+//   [L] Restart
+import tech as T;
+
+const LOC_SRC   = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+
+const NEXT_UNIT    = 0x628438;
+const VK_ARRAY     = 0x596A18;
+const BUILD_TIME   = 0x660428;    // 2 bytes per type, frames
+const ARMOR        = 0x65FEC8;    // 1 byte per type
+const NET_BUF_MAX  = 0x57F0D8;
+const NET_BUF_USED = 0x654AA0;
+const UNIT_POOL    = 0x59CCA8;
+const KEY_L = 0x4C;
+
+const UID_MARINE    = 0;
+const UID_VULTURE   = 2;
+const UID_SCV       = 7;
+const UID_WRAITH    = 8;
+const UID_HYDRA     = 38;
+const UID_ULTRA     = 39;
+const UID_REVEALER  = 101;
+const UID_CC        = 106;
+const UID_DEPOT     = 109;
+const UID_BARRACKS  = 111;
+const UID_FACTORY   = 113;
+const UID_STARPORT  = 114;
+
+const ORDER_HOLD = 107;
+
+const ME        = 0;              // P1
+const FOE_RIGHT = 1;              // P2
+const FOE_LEFT  = 2;              // P3
+const NO_TRUCE  = 255;
+
+const CAM_Y  = 888;
+const CAM_X0 = 1008;              // both arenas
+const CAM_X1 = 1200;              // the right arena, with the floating base of the left one still in view
+
+const LEFT_X = 928;
+const BASE_Y = 912;
+const MARCH  = 136;               // how far the army walks in
+const LANE_Y = 848;
+
+const N_BASE = 8;
+const BASE_UID = [
+    UID_CC, UID_BARRACKS, UID_FACTORY, UID_STARPORT, UID_BARRACKS, UID_FACTORY, UID_BARRACKS, UID_STARPORT,
+];
+const BASE_X = [1088, 1216, 1088, 1344, 1216, 1472, 1472, 1344];
+const BASE_PY = [ 912,  912,  784,  912,  784,  912,  784,  784];
+
+const TRAIN_UID = [
+    UID_SCV, UID_MARINE, UID_VULTURE, UID_WRAITH, UID_MARINE, UID_VULTURE, UID_MARINE, UID_WRAITH,
+];
+
+// Five Ultralisks fill the footprint of the Command Center.
+const ULTRA5_X = [-39, 0, 39, -20, 20];
+const ULTRA5_Y = [-16, -16, -16, 18, 18];
+// Every other footprint: two Ultralisks and six Hydralisks.
+const HYDRA6_X = [-50, 50, -45, -15, 15, 45];
+const HYDRA6_Y = [-14, -14, 20, 20, 20, 20];
+
+const T_HOLD    = 62;
+const T_FIRST   = 26;             // both Command Centers start to fall
+const T_RAIN    = 114;            // the other seven, one every RAIN_GAP frames
+const RAIN_GAP  = 8;
+const T_PAN     = 134;
+const PAN_STEP  = 8;
+const TRAIN_LAG = 6;              // frames between a touchdown and its first Train command
+const T_END     = 384;
+const WORN_HP   = 20 * 256;
+
+const MAX_FOES = 100;
+const foeR = EUDArray(MAX_FOES);
+const foeL = EUDArray(MAX_FOES);
+const baseU  = EUDArray(N_BASE);
+const baseT0 = EUDArray(N_BASE);
+const baseTd = EUDArray(N_BASE);
+const PKT = Db(32);
+const hud = StringBuffer(1024);
+
+var tick, sTick, cycle, ready, errors, camX, prevL;
+var nR, nL, aliveR, aliveL, leftCC, leftGround, landed, crushed, crushFirst, crushMin, made, trained, done;
+var fallMin, fallMax, armedLeft, depot;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_SRC, camX, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) { errors += 1; return 0; }
+    return u;
+}
+
+// Created flying on a hidden pad, then moved straight up above its target.
+function hangBase(uid, x, y) {
+    boxLoc(LOC_SRC, 1600, 1600, 64);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnitWithProperties(1, uid, LOC_SRC, P1, UnitProperty(intransit=True));
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) { errors += 1; return 0; }
+    boxLoc(LOC_DST, x, y - T.FALL_HEIGHT, 4);
+    MoveUnit(1, uid, P1, LOC_SRC, LOC_DST);
+    return u;
+}
+
+function spawnFoe(uid, owner, x, y) {
+    var u = spawnU(uid, owner, x, y - MARCH);
+    if (u == 0) return;
+    boxLoc(LOC_SRC, x, y - MARCH, 2);
+    boxLoc(LOC_DST, x, y, 2);
+    Order(uid, owner, LOC_SRC, Move, LOC_DST);
+    if (owner == FOE_RIGHT) { foeR[nR] = u; nR += 1; }
+    else                    { foeL[nL] = u; nL += 1; }
+}
+
+function spawnPlatoon(owner, cx, cy, heavy) {
+    if (heavy != 0) {
+        for (var i = 0; i < 5; i++) spawnFoe(UID_ULTRA, owner, cx + ULTRA5_X[i], cy + ULTRA5_Y[i]);
+        return;
+    }
+    spawnFoe(UID_ULTRA, owner, cx - 20, cy - 15);
+    spawnFoe(UID_ULTRA, owner, cx + 20, cy - 15);
+    for (var k = 0; k < 6; k++) spawnFoe(UID_HYDRA, owner, cx + HYDRA6_X[k], cy + HYDRA6_Y[k]);
+}
+
+function clearArena() {
+    for (var i = 0; i < N_BASE; i++) {
+        RemoveUnit(BASE_UID[i], P1);
+        RemoveUnit(TRAIN_UID[i], P1);
+        baseU[i] = 0; baseT0[i] = 0; baseTd[i] = 0;
+    }
+    RemoveUnit(UID_HYDRA, P2); RemoveUnit(UID_ULTRA, P2);
+    RemoveUnit(UID_HYDRA, P3); RemoveUnit(UID_ULTRA, P3);
+}
+
+function startShow() {
+    ready = 0;
+    T.resetDrops(ME);
+    clearArena();
+    cycle += 1;
+    sTick = 0; nR = 0; nL = 0; leftCC = 0; leftGround = 0; landed = 0; crushed = 0; crushFirst = 0;
+    crushMin = 99; made = 0; trained = 0; done = 0; fallMin = 999; fallMax = 0; armedLeft = 0;
+    camX = CAM_X0;
+    aimCamera();
+    // Front rows first, so nobody has to walk through a friend.
+    for (var i = 0; i < N_BASE; i++) {
+        var heavy = 0;
+        if (i == 0) heavy = 1;
+        spawnPlatoon(FOE_RIGHT, BASE_X[i], BASE_PY[i], heavy);
+    }
+    for (var k = 0; k < 14; k++) spawnFoe(UID_HYDRA, FOE_RIGHT, 1056 + 34 * k, LANE_Y);
+    spawnPlatoon(FOE_LEFT, LEFT_X,       BASE_Y,       1);
+    spawnPlatoon(FOE_LEFT, LEFT_X - 128, BASE_Y,       0);
+    spawnPlatoon(FOE_LEFT, LEFT_X,       BASE_Y - 128, 0);
+    spawnPlatoon(FOE_LEFT, LEFT_X - 128, BASE_Y - 128, 0);
+    for (var k = 0; k < 8; k++)  spawnFoe(UID_HYDRA, FOE_LEFT, 960 - 34 * k, LANE_Y);
+    for (var k = 0; k < 3; k++)  spawnFoe(UID_HYDRA, FOE_LEFT, 712, 912 - 60 * k);
+    ready = 1;
+}
+
+function holdLine(arr: EUDArray, n) {
+    for (var i = 0; i < n; i++) {
+        var u = arr[i];
+        if (T.isAlive(u) == 0) continue;
+        dwwrite(u + 0x5C, 0);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, ORDER_HOLD);
+    }
+}
+
+// A freed unit slot may be reused by a new unit, so the owner is part of the check.
+function countAlive(arr: EUDArray, n, owner) {
+    var c = 0;
+    for (var i = 0; i < n; i++) {
+        const u = arr[i];
+        if (T.isAlive(u) == 0) continue;
+        if (bread(u + 0x4C) == owner) c += 1;
+    }
+    return c;
+}
+
+// Stage pacing only: once all bases stand, what is left of the right army is worn out, so the first
+// units out of the new base can finish the fight within the clip.
+function wearOut(arr: EUDArray, n, owner) {
+    for (var i = 0; i < n; i++) {
+        const u = arr[i];
+        if (T.isAlive(u) == 0) continue;
+        if (bread(u + 0x4C) != owner) continue;
+        if (dwread(u + 0x08) > WORN_HP) dwwrite(u + 0x08, WORN_HP);
+    }
+}
+
+function launch(i) {
+    var u = hangBase(BASE_UID[i], BASE_X[i], BASE_PY[i]);
+    baseU[i] = u;
+    baseT0[i] = sTick;
+    T.slam(u, ME, BASE_X[i], BASE_PY[i], FOE_RIGHT);
+}
+
+function watchLandings() {
+    var now = countAlive(foeR, nR, FOE_RIGHT);
+    const lost = aliveR - now;
+    for (var i = 0; i < N_BASE; i++) {
+        if (baseTd[i] != 0) continue;
+        if (T.isGrounded(baseU[i]) == 0) continue;
+        baseTd[i] = sTick;
+        landed += 1;
+        crushed += lost;
+        if (i == 0) crushFirst = lost;
+        if (lost < crushMin) crushMin = lost;
+        const f = sTick - baseT0[i];
+        if (f < fallMin) fallMin = f;
+        if (f > fallMax) fallMax = f;
+    }
+    aliveR = now;
+    aliveL = countAlive(foeL, nL, FOE_LEFT);
+    if (T.isGrounded(leftCC)) leftGround += 1;
+}
+
+// Select one building and fill its production queue with real Train commands.
+function trainFive(u, uid) {
+    if (T.isAlive(u) == 0) { errors += 1; return; }
+    const tag = (u - UNIT_POOL) / 336 + 1 + (bread(u + 0xA5) & 0x1F) * 2048;
+    bwrite(PKT + 0, 0x09);
+    bwrite(PKT + 1, 1);
+    bwrite(PKT + 2, tag & 0xFF);
+    bwrite(PKT + 3, (tag / 256) & 0xFF);
+    for (var i = 0; i < 5; i++) {
+        const at = PKT + 4 + i * 3;
+        bwrite(at, 0x1F);
+        bwrite(at + 1, uid);
+        bwrite(at + 2, 0);
+    }
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (getcurpl() == 0) {
+        if (dwread(NET_BUF_MAX) > dwread(NET_BUF_USED) + 24) QueueGameCommand(PKT, 19);
+        else errors += 1;
+    }
+    setcurpl(cp);
+}
+
+function attackWith(uid) {
+    setloc(LOC_ARENA, 1024, 640, 1600, 1088);
+    boxLoc(LOC_DST, 1290, LANE_Y, 8);
+    Order(uid, P1, LOC_ARENA, Attack, LOC_DST);
+}
+
+function stepShow() {
+    watchLandings();
+    T.stepWindow(ME);
+
+    if (sTick == T_FIRST) {
+        launch(0);
+        leftCC = hangBase(UID_CC, LEFT_X, BASE_Y);
+        T.slam(leftCC, ME, LEFT_X, BASE_Y, NO_TRUCE);
+    }
+    if (sTick == T_HOLD) { holdLine(foeR, nR); holdLine(foeL, nL); }
+    for (var i = 1; i < N_BASE; i++) {
+        if (sTick == T_RAIN + (i - 1) * RAIN_GAP) launch(i);
+    }
+    if (sTick >= T_PAN && camX < CAM_X1) { camX += PAN_STEP; aimCamera(); }
+    if (sTick < 5) aimCamera();
+
+    // Every fallen building starts to produce right after its touchdown. The Command Center comes
+    // last, so it stays selected and its queue can be seen.
+    for (var i = 1; i < N_BASE; i++) {
+        if (baseTd[i] != 0 && sTick == baseTd[i] + TRAIN_LAG) { trainFive(baseU[i], TRAIN_UID[i]); trained += 1; }
+    }
+    if (trained == N_BASE - 1 && landed == N_BASE && (sTick & 15) == 8) {
+        trainFive(baseU[0], TRAIN_UID[0]);
+        wearOut(foeR, nR, FOE_RIGHT);
+        trained += 1;
+    }
+    if (trained != 0 && (sTick & 15) == 0) {
+        attackWith(UID_MARINE);
+        attackWith(UID_VULTURE);
+        attackWith(UID_WRAITH);
+    }
+    if (sTick == T_END) done = 1;
+}
+
+function initStage() {
+    for (var p = 0; p < 3; p++) {
+        bwrite(T.ALLIANCE + p, 0);
+        bwrite(T.ALLIANCE + p * 12, 0);
+    }
+    bwrite(T.ALLIANCE, 1);
+    bwrite(T.ALLIANCE + FOE_RIGHT * 12 + FOE_LEFT, 1);
+    bwrite(T.ALLIANCE + FOE_LEFT * 12 + FOE_RIGHT, 1);
+    // My new units leave the left arena alone. This is only my own view: the left army still sees me as
+    // an enemy, and that is the entry a touchdown looks at.
+    bwrite(T.ALLIANCE + ME * 12 + FOE_LEFT, 1);
+
+    // Short production times, so the queues can be seen working within the clip.
+    wwrite(BUILD_TIME + UID_MARINE  * 2, 10);
+    wwrite(BUILD_TIME + UID_VULTURE * 2, 14);
+    wwrite(BUILD_TIME + UID_WRAITH  * 2, 18);
+    wwrite(BUILD_TIME + UID_SCV     * 2, 24);
+    T.addArmyType(UID_HYDRA);
+    T.addArmyType(UID_ULTRA);
+    // The army shoots at the bases for the whole show. Thick plating on both sides keeps them standing.
+    for (var i = 0; i < 4; i++) bwrite(ARMOR + BASE_UID[i], 40);
+    SetResources(P1, SetTo, 9999, OreAndGas);
+
+    for (var i = 0; i < 7; i++) spawnU(UID_DEPOT, P1, 144 + 128 * i, 1744);
+    spawnU(UID_DEPOT, P2, 144, 1872);
+    spawnU(UID_DEPOT, P3, 272, 1872);
+    for (var i = 0; i < 4; i++) {
+        spawnU(UID_REVEALER, P1, 704 + 272 * i, 600);
+        spawnU(UID_REVEALER, P1, 704 + 272 * i, 1100);
+    }
+    startShow();
+}
+
+function stepStage() {
+    tick += 1;
+    sTick += 1;
+    if (getuserplayerid() == 0) {
+        var l = 0;
+        if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+        if (l != 0 && prevL == 0) startShow();
+        prevL = l;
+    }
+    stepShow();
+}
+
+function observe() {
+    var army = 0;
+    for (var i = 0; i < 25; i++) {
+        if (Command(P1, AtLeast, i + 1, UID_MARINE)) army += 1;
+        if (Command(P1, AtLeast, i + 1, UID_VULTURE)) army += 1;
+        if (Command(P1, AtLeast, i + 1, UID_WRAITH)) army += 1;
+    }
+    if (army > made) made = army;
+    var scv = 0;
+    if (Command(P1, AtLeast, 1, UID_SCV)) scv = 1;
+    var hover = 0;
+    if (T.isAlive(leftCC) && T.isGrounded(leftCC) == 0) hover = 1;
+    SetDeaths(P8, SetTo, tick,          200);
+    SetDeaths(P8, SetTo, cycle,         201);
+    SetDeaths(P8, SetTo, ready,         202);
+    SetDeaths(P8, SetTo, sTick,         203);
+    SetDeaths(P8, SetTo, landed,        204);
+    SetDeaths(P8, SetTo, crushFirst,    205);
+    SetDeaths(P8, SetTo, crushed,       206);
+    SetDeaths(P8, SetTo, crushMin,      207);
+    SetDeaths(P8, SetTo, T.truceFrames, 208);
+    SetDeaths(P8, SetTo, T.isClosed(ME), 209);
+    SetDeaths(P8, SetTo, nR,            210);
+    SetDeaths(P8, SetTo, nL,            211);
+    SetDeaths(P8, SetTo, aliveR,        212);
+    SetDeaths(P8, SetTo, aliveL,        213);
+    SetDeaths(P8, SetTo, hover,         214);
+    SetDeaths(P8, SetTo, leftGround,    215);
+    SetDeaths(P8, SetTo, made,          216);
+    SetDeaths(P8, SetTo, scv,           217);
+    SetDeaths(P8, SetTo, fallMin,       218);
+    SetDeaths(P8, SetTo, fallMax,       219);
+    SetDeaths(P8, SetTo, done,          220);
+    SetDeaths(P8, SetTo, errors,        221);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x04Left: no truce, bounces off | \x07Right: 1-frame truce, {} crushed, {}/8 landed", crushed, landed);
+    hud.printAt(10, "\x03Falling bases crush the army and start production \x04| \x07[L] Restart");
+    setcurpl(cp);
+}

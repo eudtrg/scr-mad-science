@@ -1,0 +1,8 @@
+[main]
+input: storm-latch-boss-focusfire-cap-base.scx
+output: storm-latch-boss-focusfire-cap.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

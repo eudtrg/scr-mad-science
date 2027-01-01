@@ -1,0 +1,8 @@
+[main]
+input: goliath-native-ctf-flag-run-base.scx
+output: goliath-native-ctf-flag-run.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

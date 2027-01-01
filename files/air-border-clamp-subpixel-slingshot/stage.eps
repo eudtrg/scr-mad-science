@@ -1,0 +1,416 @@
+import tech as T;
+
+const L = $L("Location 1");
+const ORIGIN = $L("Location 2");
+const hud = StringBuffer(512);
+const wing = EUDArray(6);
+const fleet = EUDArray(12);
+const fort = EUDArray(12);
+const loss = EUDArray(12);
+const paid = EUDArray(12);
+const fired = EUDArray(6);
+const pushing = EUDArray(12);
+const WEST = 72;
+const RAID = 228;
+const OPEN = 332;
+const END = 419;
+// These two camera bands share the same wall on a 66-tile map.
+const RIGHT = 66*32-1-T.WALL;
+var formation, facing, maxJump, readyCount, minGap, maxGap, lostCharge;
+var supply, used, leftmost, rightmost, farControl, safe, heading, lanes;
+var tick, errors, lead, spin, drift, top, start, away, speed, debt, refX;
+var jumps, mean, least, locked, kept, paidCount, fallen, firstHit, lastHit, peak, shots, prev;
+
+function spawn(uid,p,x,y) {
+    setloc(L,x-1,y-1,x+1,y+1);
+    const u=dwread(0x628438);
+    CreateUnit(1,uid,L,p);
+    if (u==0 || u==dwread(0x628438)) { errors++; return 0; }
+    return u;
+}
+
+function init() {
+    T.save();
+    bwrite(0x57EEE8+36,2);
+    dwwrite(0x57F1EC,3);
+    bwrite(0x58D634+12,1);
+    bwrite(0x58D634+1,1);
+    bwrite(0x58CF44+8,1);
+    bwrite(0x58CE24+8,1);
+    spawn(109,P1,160,1888);
+    spawn(109,P2,480,1888);
+    for (var j=0;j<10;j++) spawn(109,P1,736+128*j,1888);
+    for (var i=0;i<6;i++) wing[i]=spawn(8,P1,1507,366+33*i+33*(i/3));
+    lead=spawn(8,P1,1492,465);
+    // Keep both camera bands and the dock visible from the start.
+    for (var y=336;y<=1104;y+=256) {
+        for (var x=720;x<=2000;x+=256) spawn(101,P1,x,y);
+    }
+}
+
+function slingshot() {
+    if (tick==6) {
+        wwrite(T.WR,RIGHT);
+        for (var i=0;i<6;i++) {
+            const u=wing[i];
+            T.east(u);
+            dwwrite(u+0x2C,1958*256);
+        }
+        T.east(lead);
+        debt=451;
+    }
+    if (tick==WEST) {
+        for (var i=0;i<6;i++) {
+            const u=wing[i];
+            T.east(u);
+            dwwrite(u+0x2C,1958*256);
+            T.fly(u,600);
+        }
+        T.fly(lead,600);
+    }
+    if (tick==WEST+24) refX=wread(lead+0x28);
+    if (tick>WEST && tick<RAID) {
+        var pinned=0;
+        for (var i=0;i<6;i++) {
+            const u=wing[i];
+            const x=wread(u+0x28);
+            const ex=dwread(u+0x2C);
+            const s=dwread(u+0x3C);
+            // Equalize the remaining subpixel distance before the final four free updates.
+            if (tick==WEST+76) dwwrite(u+0x2C,1531*256);
+            if (i==0) {
+                speed=s;
+                debt=0;
+                if (ex>1507*256) debt=(ex-1507*256+255)>>8;
+            }
+            if (fired[i]==0) {
+                if (x==1507 && ex>1507*256) {
+                    pinned++;
+                    if (s>top) top=s;
+                } else {
+                    if (start==0) start=tick;
+                    if (x>=1507 || ex>1507*256) drift++;
+                    if (x<1507 && s==dwread(u+0x34) && s==1707) away++;
+                    fired[i]=tick;
+                    SetDeaths(P8,SetTo,x,140+i);
+                    SetDeaths(P8,SetTo,tick,146+i);
+                }
+            }
+        }
+        if (pinned==6) spin++;
+    }
+    if (tick==RAID-1) {
+        leftmost=2048;
+        for (var k=0;k<6;k++) {
+            const wx=wread(wing[k]+0x28);
+            if (wx<leftmost) leftmost=wx;
+            if (wx>rightmost) rightmost=wx;
+        }
+        farControl=wread(lead+0x28);
+    }
+    if (tick==RAID) {
+        wwrite(T.WR,T.oldW);
+    }
+}
+
+const BOX = 0x6617C8 + 124*8;
+const SIZE = 0x662860 + 124*4;
+var oldBoxTL, oldBoxBR, oldSize, oldTL, oldBR;
+// Alternate the footprint height for tile and half-tile centers.
+// Stagger the upper rows to keep the silhouettes clear of the resource bar.
+function row(i) {
+    if (i==0) return 848;
+    if (i==3) return 880;
+    return 816+16*i;
+}
+function rankY(i) {
+    if (i==0) return 844;
+    if (i==1) return 832;
+    if (i==2) return 856;
+    if (i==3) return 870;
+    if (i==4) return 883;
+    return row(i);
+}
+function deploy() {
+    oldBoxTL=dwread(BOX); oldBoxBR=dwread(BOX+4); oldSize=dwread(SIZE);
+    dwwrite(BOX,12+12*65536);
+    dwwrite(BOX+4,11+11*65536);
+    for (var i=0;i<12;i++) {
+        dwwrite(SIZE,32+(32+32*((row(i)/16+1)%2))*65536);
+        fort[i]=spawn(124,P2,1968+32*(i%3),row(i));
+    }
+    dwwrite(BOX,oldBoxTL); dwwrite(BOX+4,oldBoxBR); dwwrite(SIZE,oldSize);
+    oldTL=dwread(T.BC-4);
+    oldBR=dwread(T.BC);
+    dwwrite(T.BC-4,5+5*65536);
+    dwwrite(T.BC,5+5*65536);
+    for (var j=0;j<12;j++) {
+        fleet[j]=spawn(12,P1,1440,rankY(j));
+        if (errors==0) T.east(fleet[j]);
+    }
+    dwwrite(T.BC-4,oldTL);
+    dwwrite(T.BC,oldBR);
+}
+
+// Integer X must be pinned, with the fine coordinate still beyond the wall.
+function watchWall() {
+    var n=0;
+    for (var i=0;i<12;i++) {
+        const u=fleet[i];
+        if (wread(u+0x28)==1507 && dwread(u+0x2C)>1850*256) n++;
+        if (tick==OPEN) {
+            SetDeaths(P8,SetTo,wread(u+0x28),100+i);
+            SetDeaths(P8,SetTo,dwread(u+0x2C)>>8,112+i);
+            if (bread(u+0x4D)==113 && dwread(u+0x5C)==fort[i]) locked++;
+        }
+    }
+    if (tick==OPEN) SetDeaths(P8,SetTo,n,210);
+    if (n==12) SetDeaths(P8,Add,1,211);
+}
+
+function landing() {
+    var sum=0;
+    least=2048;
+    minGap=2048;
+    for (var i=0;i<12;i++) {
+        const u=fleet[i];
+        const x=wread(u+0x28);
+        const gap=wread(fort[i]+0x28)-x;
+        if (gap<minGap) minGap=gap;
+        if (gap>maxGap) maxGap=gap;
+        const dx=x-1507;
+        if (dx>=380 && dx<=450) jumps++;
+        if (dx<least) least=dx;
+        sum+=dx;
+        if (dx>maxJump) maxJump=dx;
+        SetDeaths(P8,SetTo,wread(u+0x2A),72+i);
+        SetDeaths(P8,SetTo,bread(u+0x21),84+i);
+        if (bread(u+0x4D)==113 && dwread(u+0x5C)==fort[i]) kept++;
+        SetDeaths(P8,SetTo,x,124+i);
+        T.east(u);
+        bwrite(u+0x4A,64);
+        bwrite(u+0x4B,64);
+        dwwrite(u+0x38,0);
+        dwwrite(u+0x3C,0);
+        dwwrite(u+0x40,0);
+        dwwrite(u+0x44,0);
+        dwwrite(u+0x10,dwread(u+0x28));
+        dwwrite(u+0x18,dwread(u+0x28));
+        dwwrite(u+0x1C,dwread(fort[i]+0x28));
+    }
+    mean=sum/12;
+    setloc(L,1857,760,1990,1060);
+    if (Bring(P1,Exactly,12,12,L)) SetDeaths(P8,SetTo,1,212);
+    setloc(ORIGIN,1506,760,1508,1060);
+    if (Bring(P1,Exactly,0,12,ORIGIN)) SetDeaths(P8,SetTo,1,213);
+}
+
+function barrage() {
+    const now=dwread(0x64DEBC);
+    if (now>peak) peak=now;
+    if (now>prev) shots+=now-prev;
+    prev=now;
+    for (var i=0;i<12;i++) {
+        const u=fleet[i]; const v=fort[i];
+        const uy=wread(u+0x2A);
+        if (uy<816 || uy>1000) safe++;
+        if (paid[i]==0 && bread(u+0x21)!=64) heading++;
+        if (paid[i]==0 && (uy+2<row(i) || uy>row(i)+2)) lanes++;
+        if (paid[i]==0) bwrite(u+0x85,0);
+        if (paid[i]==0 && bread(u+0x4D)==113 && wread(u+0xA2)<100*256) {
+            paid[i]=tick;
+            paidCount++;
+        }
+        if (loss[i]==0 && (bread(v+0x4D)==0 || dwread(v+0x0C)==0)) {
+            loss[i]=tick;
+            if (paid[i]==0) errors++;
+            if (firstHit==0) firstHit=tick;
+            lastHit=tick;
+            fallen++;
+        }
+    }
+}
+
+function raid() {
+    if (tick==RAID-26) deploy();
+    if (errors!=0) return;
+    if (tick==RAID-18) {
+        for (var i=0;i<12;i++) {
+            const u=fleet[i]; const v=fort[i];
+            T.east(u);
+            SetDeaths(P8,SetTo,wread(v+0x28),12+i);
+            SetDeaths(P8,SetTo,wread(v+0x2A),24+i);
+            T.fly(u,2016);
+        }
+    }
+    if (tick==RAID-5) wwrite(T.BC,RIGHT);
+    if (tick>=RAID-5 && tick<OPEN) {
+        for (var j=0;j<12;j++){
+            const ship=fleet[j];
+            // Sample the previous engine update before refreshing steering.
+            if (tick==RAID+30) {
+                if (j<4) {
+                    SetDeaths(P8,SetTo,dwread(ship+0x3C),136+j);
+                    if (j<2) SetDeaths(P8,SetTo,bread(ship+0x23),98+j);
+                }
+            }
+            // The wall can clip horizontal velocity even at full engine speed.
+            if (tick>=RAID && tick<OPEN-32 && pushing[j]==0 &&
+                bread(ship+0x21)==64 && bread(ship+0x23)==64 &&
+                dwread(ship+0x3C)>0) {
+                pushing[j]=1;
+                SetDeaths(P8,Add,1,96);
+            }
+            var y=rankY(j);
+            if (tick==OPEN-1) y=row(j);
+            // Push east while charging. Brake against the wall for the final
+            // updates, keeping the hull on its firing bearing.
+            var target=2016+y*65536;
+            if (tick<OPEN-32) {
+                T.east(ship);
+                bwrite(ship+0x4A,64);
+                bwrite(ship+0x4B,64);
+                // Keep velocity and target on the original horizontal track.
+                wwrite(ship+0x5A,y);
+                // Maintain thrust when the engine drops speed on contact.
+                const cruise=dwread(ship+0x34);
+                dwwrite(ship+0x38,cruise);
+                dwwrite(ship+0x3C,cruise);
+                dwwrite(ship+0x40,cruise);
+                dwwrite(ship+0x44,0);
+                if (tick==RAID-5) dwwrite(ship+0x2C,(1720+32*(j%3))*256);
+            } else {
+                target=600+y*65536;
+                if (tick==OPEN-32) dwwrite(ship+0x2C,(1973+32*(j%3))*256);
+                if (tick==OPEN-3) dwwrite(ship+0x2C,(1902+32*(j%3))*256);
+                bwrite(ship+0x21,64);
+                bwrite(ship+0x22,0);
+                bwrite(ship+0x23,192);
+                bwrite(ship+0x4A,64);
+                bwrite(ship+0x4B,192);
+                dwwrite(ship+0x40,0-640);
+                dwwrite(ship+0x44,0);
+            }
+            dwwrite(ship+0x10,target);
+            dwwrite(ship+0x18,target);
+            dwwrite(ship+0x1C,target);
+            dwwrite(ship+0x30,y*256+128);
+        }
+    }
+    if (tick>=RAID && tick<=OPEN) {
+        for (var k=0;k<12;k++) {
+            const ship=fleet[k];
+            if (wread(ship+0x28)!=1507) formation++;
+            if (bread(ship+0x21)!=64) facing++;
+            if (dwread(ship+0x2C)<=T.WALL*256) lostCharge++;
+            if (wread(ship+0x2A)<816 || wread(ship+0x2A)>1000) safe++;
+            if (tick==RAID) {
+                const gun=fort[k];
+                if (dwread(ship+0x0C)!=0 && dwread(gun+0x0C)!=0 &&
+                    bread(ship+0x4D)!=0 && bread(gun+0x4D)!=0 &&
+                    wread(gun+0x28)==1968+32*(k%3) && wread(gun+0x2A)==row(k)) readyCount++;
+                SetDeaths(P8,SetTo,wread(ship+0x28),36+k);
+                SetDeaths(P8,SetTo,wread(ship+0x2A),48+k);
+                SetDeaths(P8,SetTo,bread(ship+0x21),60+k);
+            }
+            if (tick==OPEN) {
+                SetDeaths(P8,SetTo,wread(ship+0x2A),152+k);
+                SetDeaths(P8,SetTo,bread(ship+0x21),164+k);
+            }
+        }
+    }
+    // The order and its target are set before release. The firing routine runs after landing.
+    if (tick==OPEN-1) {
+        bwrite(0x58D634+1,0);
+        for (var i=0;i<12;i++) {
+            const u=fleet[i];
+            bwrite(u+0x55,180); // Hold regular lasers for the whole volley.
+            T.aim(u,fort[i]);
+            bwrite(u+0x85,3);
+        }
+    }
+    if (tick>=OPEN-30 && tick<=OPEN) watchWall();
+    if (tick==OPEN) {
+        supply=dwread(0x5821D4)/2;
+        used=dwread(0x582204)/2;
+        // Only the two-byte right extent changes on this tick.
+        T.release();
+    }
+    if (tick==OPEN+1) landing();
+
+    if (tick>OPEN) barrage();
+}
+
+function publish() {
+    SetDeaths(P8,SetTo,supply,0);
+    SetDeaths(P8,SetTo,used,1);
+    SetDeaths(P8,SetTo,leftmost,2);
+    SetDeaths(P8,SetTo,rightmost,3);
+    SetDeaths(P8,SetTo,farControl,4);
+    SetDeaths(P8,SetTo,safe,5);
+    SetDeaths(P8,SetTo,heading,6);
+    SetDeaths(P8,SetTo,lanes,7);
+    SetDeaths(P8,SetTo,lostCharge,97);
+    SetDeaths(P8,SetTo,readyCount,8);
+    SetDeaths(P8,SetTo,minGap,9);
+    SetDeaths(P8,SetTo,maxGap,10);
+    SetDeaths(P8,SetTo,END-lastHit,11);
+    SetDeaths(P8,SetTo,formation,224);
+    SetDeaths(P8,SetTo,facing,225);
+    SetDeaths(P8,SetTo,maxJump,226);
+    SetDeaths(P8,SetTo,lastHit-firstHit,227);
+    for (var j=0;j<12;j++){
+        SetDeaths(P8,SetTo,loss[j],176+j);
+        SetDeaths(P8,SetTo,paid[j],188+j);
+    }
+    SetDeaths(P8,SetTo,errors,201);
+    SetDeaths(P8,SetTo,spin,202);
+    SetDeaths(P8,SetTo,drift,203);
+    SetDeaths(P8,SetTo,top,204);
+    SetDeaths(P8,SetTo,start,205);
+    SetDeaths(P8,SetTo,away,206);
+    SetDeaths(P8,SetTo,refX,207);
+    SetDeaths(P8,SetTo,locked,208);
+    SetDeaths(P8,SetTo,kept,209);
+    SetDeaths(P8,SetTo,jumps,214);
+    SetDeaths(P8,SetTo,mean,215);
+    SetDeaths(P8,SetTo,least,216);
+    SetDeaths(P8,SetTo,paidCount,217);
+    SetDeaths(P8,SetTo,fallen,218);
+    SetDeaths(P8,SetTo,firstHit,219);
+    SetDeaths(P8,SetTo,lastHit,220);
+    SetDeaths(P8,SetTo,peak,221);
+    SetDeaths(P8,SetTo,shots,222);
+    if (T.clean() && dwread(BOX)==oldBoxTL && dwread(BOX+4)==oldBoxBR &&
+        dwread(SIZE)==oldSize && dwread(T.BC-4)==oldTL && dwread(T.BC)==oldBR)
+        SetDeaths(P8,SetTo,1,223);
+}
+
+function step() {
+    tick++;
+    SetDeaths(P8,SetTo,tick,200);
+    if (errors==0 && tick<=END) {
+        if (tick<=RAID) slingshot();
+        if (tick>=RAID-26) raid();
+    }
+    if (tick==RAID+1) RemoveUnit(8,P1);
+    if (tick==END) publish();
+    if (tick<RAID) setloc(L,1312,512,1312,512);
+    else setloc(L,1760,960,1760,960);
+    setcurpl(0);
+    CenterView(L);
+    if (tick<RAID) {
+        if (tick<WEST) hud.printAt(9,"\x0301  SLINGSHOT   \x04Six Wraiths on the wall   \x07One free to fly");
+        else if (away==0) hud.printfAt(9,"\x0302  FULL THRUST   \x04Wall 1507   \x030 px moved   \x07{} ticks",spin);
+        else hud.printfAt(9,"\x0303  RELEASE   \x04{} ships west at full speed   \x07{} ticks on the wall",away,spin);
+        hud.printfAt(10,"\x04Distance left to repay  \x03{} px     \x04Speed  \x07{}/256 px per tick",debt,speed);
+    } else {
+        if (tick<=OPEN) hud.printAt(9,"\x0304  ELASTIC JUMP   \x04Twelve battlecruisers   \x07Twelve targets");
+        else if (firstHit==0) hud.printfAt(9,"\x0305  SNAP   \x03+{} px in one tick   \x04{} target locks kept",mean,kept);
+        else hud.printfAt(9,"\x0306  IMPACT   \x04Yamato volley   \x07{} / 12 turrets destroyed",fallen);
+        if (tick>OPEN-31 && tick<=OPEN) hud.printfAt(10,"\x04Wall 1507   \x03Release in {} ticks   \x07Stand by",OPEN-tick);
+        else if (tick<=OPEN) hud.printAt(10,"\x04Across the gap   \x03Three columns of guns guard the dock.");
+        else if (fallen==12) hud.printfAt(10,"\x04First to last impact   \x03{} ticks   \x07All targets down",lastHit-firstHit);
+        else hud.printfAt(10,"\x07{} / 12 ships across   \x04Yamato charges  \x03{} / 12",jumps,paidCount);
+    }
+}

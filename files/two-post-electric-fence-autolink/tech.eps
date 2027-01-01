@@ -1,0 +1,118 @@
+// An electric fence between two Photon Cannons of a human player.
+//
+//   setup()             once: turns the cannon shot into a line that spares buildings
+//   linkPosts(a, b)     once per pair: the two posts start firing at each other
+//
+// Nothing runs after that. Each post keeps firing at its partner, and the shot runs along the ground
+// from post to post. Enemies on the line are hit, own units are not. When one post is destroyed, the
+// engine clears the target of the other one. Its order ends, it rests, and the fence is off.
+//
+// The posts must belong to a human player. The shot settings are global: every cannon and every Lurker
+// uses them, and all pairs share one distance.
+
+const GROUND_WEAPON = 0x6636B8;   // 1 byte per unit type
+const COMPUTER_IDLE = 0x662EA0;   // 1 byte per unit type
+const HUMAN_IDLE    = 0x662268;   // 1 byte per unit type
+const RETURN_IDLE   = 0x664898;   // 1 byte per unit type
+const TARGET_FLAGS  = 0x657998;   // 2 bytes per weapon
+const MAX_RANGE     = 0x657470;   // 4 bytes per weapon
+const COOLDOWN      = 0x656FB8;   // 1 byte per weapon
+const ATTACK_ANGLE  = 0x656990;   // 1 byte per weapon
+const SPRITE_IMAGE  = 0x666160;   // 2 bytes per sprite
+const IMAGE_SCRIPT  = 0x66EC48;   // 4 bytes per image
+
+const UID_POST      = 162;        // Photon Cannon
+const WPN_SPINES    = 109;        // Lurker spines: a shot that runs along the ground
+const SPR_SPINE     = 511;        // ground picture the shot leaves behind every second frame
+const IMG_LIGHTNING = 551;        // one bolt picture of Psionic Storm, six frames
+const SCRIPT_SPIKE  = 380;        // stock script: plays six frames forth and back, then ends
+
+const ORDER_ATTACK_FIXED = 11;    // attack the given target, never pick another one
+const ORDER_NOTHING      = 23;
+const NOT_BUILDINGS      = 0x0013;
+const OVERSHOOT          = 20;    // the shot travels this much farther than its range
+const FENCE_COOLDOWN     = 9;
+const FENCE_ANGLE        = 4;
+const NO_AUTO_TARGET     = 0xF7FFFFFF;
+
+const BYTE_COUNT = 6;
+const BYTE_AT = [
+    GROUND_WEAPON + UID_POST, COMPUTER_IDLE + UID_POST, HUMAN_IDLE + UID_POST, RETURN_IDLE + UID_POST,
+    COOLDOWN + WPN_SPINES, ATTACK_ANGLE + WPN_SPINES,
+];
+const BYTE_NEW = [
+    WPN_SPINES, ORDER_NOTHING, ORDER_NOTHING, ORDER_NOTHING, FENCE_COOLDOWN, FENCE_ANGLE,
+];
+const savedByte = EUDArray(BYTE_COUNT);
+var saved, savedFlags, savedRange, savedImage, savedScript;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUid(u)   { return wread(u + 0x64); }
+function getOrder(u) { return bread(u + 0x4D); }
+function getX(u)     { return wread(u + 0x28); }
+function getY(u)     { return wread(u + 0x2A); }
+
+function backupOriginals() {
+    if (saved != 0) return;
+    for (var i = 0; i < BYTE_COUNT; i++) savedByte[i] = bread(BYTE_AT[i]);
+    savedFlags  = wread(TARGET_FLAGS + WPN_SPINES * 2);
+    savedRange  = dwread(MAX_RANGE + WPN_SPINES * 4);
+    savedImage  = wread(SPRITE_IMAGE + SPR_SPINE * 2);
+    savedScript = dwread(IMAGE_SCRIPT + IMG_LIGHTNING * 4);
+    saved = 1;
+}
+
+function restoreAll() {
+    if (saved == 0) return;
+    for (var i = 0; i < BYTE_COUNT; i++) bwrite(BYTE_AT[i], savedByte[i]);
+    wwrite(TARGET_FLAGS + WPN_SPINES * 2, savedFlags);
+    dwwrite(MAX_RANGE + WPN_SPINES * 4, savedRange);
+    wwrite(SPRITE_IMAGE + SPR_SPINE * 2, savedImage);
+    dwwrite(IMAGE_SCRIPT + IMG_LIGHTNING * 4, savedScript);
+}
+
+function setup() {
+    backupOriginals();
+    for (var i = 0; i < BYTE_COUNT; i++) bwrite(BYTE_AT[i], BYTE_NEW[i]);
+    wwrite(TARGET_FLAGS + WPN_SPINES * 2, NOT_BUILDINGS);
+    // The ground picture becomes a lightning bolt that ends by itself after eleven frames.
+    wwrite(SPRITE_IMAGE + SPR_SPINE * 2, IMG_LIGHTNING);
+    dwwrite(IMAGE_SCRIPT + IMG_LIGHTNING * 4, SCRIPT_SPIKE);
+}
+
+// For comparison only: everything as in setup(), but the cannon keeps its own shot.
+function keepStockShot() {
+    bwrite(GROUND_WEAPON + UID_POST, savedByte[0]);
+}
+
+function usesFenceShot() {
+    if (bread(GROUND_WEAPON + UID_POST) == WPN_SPINES) return 1;
+    return 0;
+}
+
+function aimPost(u, partner, heading) {
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & NO_AUTO_TARGET);
+    bwrite(u + 0x21, heading);    // a cannon cannot turn, so it gets its heading here
+    dwwrite(u + 0x5C, partner);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_ATTACK_FIXED);
+}
+
+function linkPosts(a, b) {
+    if (isAlive(a) == 0 || isAlive(b) == 0) return 0;
+    const dx = getX(b) - getX(a);
+    const dy = getY(b) - getY(a);
+    // 256 headings, 0 = up, clockwise
+    var heading = (((atan2(dy, dx) + 90) * 256 + 180) / 360) & 255;
+    dwwrite(MAX_RANGE + WPN_SPINES * 4, sqrt(dx * dx + dy * dy) - OVERSHOOT);
+    aimPost(a, b, heading);
+    aimPost(b, a, (heading + 128) & 255);
+    return 1;
+}

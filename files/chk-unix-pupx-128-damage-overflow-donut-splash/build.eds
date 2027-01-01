@@ -1,0 +1,8 @@
+[main]
+input: chk-unix-pupx-128-damage-overflow-donut-splash-base.scx
+output: chk-unix-pupx-128-damage-overflow-donut-splash.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

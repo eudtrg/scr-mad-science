@@ -1,0 +1,8 @@
+[main]
+input: optical-flare-2byte-building-detector-lobotomy-and-bunker-myopia-base.scx
+output: optical-flare-2byte-building-detector-lobotomy-and-bunker-myopia.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

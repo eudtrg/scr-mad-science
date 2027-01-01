@@ -1,0 +1,8 @@
+[main]
+input: orders7-zerobrake-vulture-mine-carpet-base.scx
+output: orders7-zerobrake-vulture-mine-carpet.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

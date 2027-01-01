@@ -1,0 +1,404 @@
+// Two fleets of 24 Wraiths, the same order for both: fly right, to the red base.
+//   Both slide to the left, because their top speed is negative.
+//   Top   : two enemy Queens cast Ensnare. The whole fleet is over the base a few frames later and
+//           bombs it. Enemy Medics then clean the slime off, and the fleet slides away backwards.
+//   Bottom: nobody helps this fleet. It never gets there.
+//   [L] Restart
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_FIELD = $L("Location 3");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_L     = 0x4C;
+
+const TECH_DONE    = 0x58CF44;         // 24 bytes per player
+const TECH_DONE_BW = 0x58F140;         // 20 bytes per player, from Restoration on
+const TECH_ENSNARE = 17;
+const ENERGY       = 200;
+
+const UID_WRAITH = 8;
+const UID_TANK   = 30;                 // Siege Tank in Siege Mode
+const UID_MEDIC  = 34;
+const UID_QUEEN  = 45;
+const UID_REVEALER = 101;
+const UID_COMMAND  = 106;
+const UID_DEPOT    = 109;
+
+const ORD_MOVE        = 6;
+const ORD_ATTACK_MOVE = 14;
+const ORD_ENSNARE     = 146;
+const ORD_RESTORATION = 180;
+const INVINCIBLE = 0x04000000;
+
+const WEAPON_DAMAGE = 0x656EB0;        // 2 bytes per weapon
+const GROUND_WEAPON = 0x6636B8;        // 1 byte per unit type
+const BOMB_DAMAGE   = 40;
+const MAX_HP        = 0x662350;        // 4 bytes per unit type, 256 = 1 hit point
+const UNIT_SIZE     = 0x6617C8;        // 8 bytes per unit type: left, up, right, down
+const SMALL         = 0x00040004;
+
+const BACKWARDS = 512;                 // two pixels per frame
+const CAM_X = 1024;
+const CAM_Y = 930;
+const TOP_Y = 816;
+const LOW_Y = 944;
+const BASE_X = 1280;                   // Command Center of both bases
+
+const WING  = 12;                      // one Ensnare covers a wing: 4 columns, 3 rows
+const FLEET = WING * 2;                // both wings of a fleet
+const FROM_X = [890, 1024];            // middle of each wing at the start
+const GOAL_X = [1204, 1300];           // and over the base
+const STEP = 26;
+const EAST = 64;                       // a full turn is 256, north is 0
+
+const TANKS = 6;
+const TANK_X = [1190, 1190, 1190, 1144, 1144, 1144];
+const TANK_Y = [-46, -12, 22, -46, -12, 22];
+const LEAD = [26, 40];                 // each wing slides this far until the slime lands
+const MEDICS = 12;
+const QUEEN_X = [872, 1080];           // the first one hangs in the gap between the wings
+const QUEEN_Y = [780, 836];
+
+// Frames of the show
+const T_CAST   = 42;
+const T_MEDICS = 150;
+const T_CLEAN  = 200;                  // when the base is gone, but not before this
+const T_LATEST = 232;
+const PATIENCE = 40;                   // a Wraith that is still slimed after this gets another Medic
+
+const hud    = StringBuffer(1024);
+const ship   = EUDArray(FLEET * 2);    // 0 to 23 on top, 24 to 47 at the bottom
+const freed  = EUDArray(FLEET);
+const freeAt = EUDArray(FLEET);       // where it was cleaned
+const called = EUDArray(FLEET);       // when a Medic was sent
+const queen  = EUDArray(2);
+const wingAt = EUDArray(2);            // when the slime landed on each wing
+const wingN  = EUDArray(2);            // how many it caught
+const medic  = EUDArray(MEDICS);
+const base   = EUDArray((TANKS + 1) * 2);
+
+const spawnAt = 4;
+var pause;                             // after [L], until the old units are gone
+var tick, sTick, runs, errors, camLeft, prevL;
+var hitAt, slimed, slimedLow, most, there, thereAt, speedHit, speedFree, cleaned, cleanAt, back, bent, bentAt;
+var baseTop, baseLow, topX, lowX, topX0, lowX0, topSlid, lowSlid, landX, facing, topShips;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function send(u, order, x, y, target) {
+    if (T.isAlive(u) == 0) return;
+    dwwrite(u + 0x58, x + y * 65536);
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, order);
+}
+
+// Player 1: both fleets. Player 2: the top base. Player 3: Queens and Medics. Player 4: the bottom
+// base. The last two are no targets, so that the fleet stays with the base that it was sent to.
+function setSides() {
+    setcurpl(P1); SetAllianceStatus(P2, Enemy); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P2, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(P4); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Ally);
+}
+
+function beginRun() {
+    setloc(LOC_FIELD, 0, 448, 2048, 1216);
+    RemoveUnitAt(All, "(any unit)", LOC_FIELD, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_FIELD, P2);
+    RemoveUnitAt(All, "(any unit)", LOC_FIELD, P3);
+    RemoveUnitAt(All, "(any unit)", LOC_FIELD, P4);
+    foreach (i : EUDLoopRange(0, FLEET * 2)) ship[i] = 0;
+    foreach (i : EUDLoopRange(0, FLEET)) { freed[i] = 0; freeAt[i] = 0; called[i] = 0; }
+    foreach (i : EUDLoopRange(0, MEDICS)) medic[i] = 0;
+    foreach (i : EUDLoopRange(0, (TANKS + 1) * 2)) base[i] = 0;
+    foreach (q : EUDLoopRange(0, 2)) { queen[q] = 0; wingAt[q] = 0; wingN[q] = 0; }
+    runs += 1;
+    if (runs > 1) pause = 10;
+    sTick = 0; camLeft = 6;
+    hitAt = 0; slimed = 0; slimedLow = 0; most = 0; there = 0; thereAt = 0; speedHit = 0; speedFree = 0;
+    cleaned = 0; cleanAt = 0; topSlid = 0; lowSlid = 0; landX = 0; back = 0; bent = 0; bentAt = 0; facing = 0;
+    aimCamera();
+}
+
+function slotX(i) { return (i % 4) * STEP - STEP * 3 / 2; }
+function slotY(i) { return ((i % WING) / 4) * STEP - STEP; }
+
+// A new unit can inherit speed, direction and way from the one that had its place in memory before.
+// Every ship starts at rest, facing east, on its way to its own goal.
+function faceEast(u, goal) {
+    if (u == 0) return;
+    bwrite(u + 0x21, EAST);
+    bwrite(u + 0x23, EAST);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    bwrite(u + 0x4A, EAST);
+    bwrite(u + 0x4B, EAST);
+    bwrite(u + 0x54, 0);
+    dwwrite(u + 0x10, goal);
+    dwwrite(u + 0x14, 0);
+    dwwrite(u + 0x18, goal);
+    dwwrite(u + 0x1C, goal);
+}
+
+function spawnFleet(first, y, further) {
+    foreach (i : EUDLoopRange(0, FLEET)) {
+        var wing = i / WING;
+        var u = spawnU(UID_WRAITH, P1, FROM_X[wing] + slotX(i), y + slotY(i));
+        ship[first + i] = u;
+        faceEast(u, GOAL_X[wing] + further + slotX(i) + (y + slotY(i)) * 65536);
+        send(u, ORD_MOVE, GOAL_X[wing] + further + slotX(i), y + slotY(i), 0);
+    }
+}
+
+// Command Centers with 1000 hit points, so that the show fits into 15 seconds.
+function spawnBase(first, owner, y) {
+    base[first] = spawnU(UID_COMMAND, owner, BASE_X, y);
+    foreach (i : EUDLoopRange(0, TANKS)) base[first + 1 + i] = spawnU(UID_TANK, owner, TANK_X[i], y + TANK_Y[i]);
+}
+
+function spawnAll() {
+    spawnBase(0, P2, TOP_Y);
+    spawnBase(TANKS + 1, P4, LOW_Y);
+    spawnFleet(0, TOP_Y, 0);
+    spawnFleet(FLEET, LOW_Y, 600);
+    foreach (q : EUDLoopRange(0, 2)) {
+        queen[q] = spawnU(UID_QUEEN, P3, QUEEN_X[q], 664);
+        if (queen[q] != 0) wwrite(queen[q] + 0xA2, ENERGY * 256);
+        send(queen[q], ORD_MOVE, QUEEN_X[q], QUEEN_Y[q], 0);
+    }
+}
+
+function initStage() {
+    T.enable(BACKWARDS);
+    wwrite(WEAPON_DAMAGE + bread(GROUND_WEAPON + UID_WRAITH) * 2, BOMB_DAMAGE);
+    dwwrite(MAX_HP + UID_COMMAND * 4, 1000 * 256);
+    // Small, so that they fit into the formation when they are made.
+    dwwrite(UNIT_SIZE + UID_WRAITH * 8, SMALL);
+    dwwrite(UNIT_SIZE + UID_WRAITH * 8 + 4, SMALL);
+    bwrite(TECH_DONE + 24 * 2 + TECH_ENSNARE, 1);
+    bwrite(TECH_DONE_BW + 20 * 2, 1);
+    setSides();
+    foreach (k : EUDLoopRange(0, 5)) {
+        boxLoc(LOC_WORK, 224 + 400 * k, 352, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, 224 + 400 * k, 1376, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    foreach (n : EUDLoopRange(0, 4)) {
+        var d = spawnU(UID_DEPOT, P1 + n, 128 + 160 * n, 144);
+        if (d != 0) dwwrite(d + 0xDC, dwread(d + 0xDC) | INVINCIBLE);
+    }
+    beginRun();
+}
+
+// Flying units that share a small area push each other apart. With this field empty they do not.
+function holdFormation() {
+    foreach (i : EUDLoopRange(0, FLEET * 2)) {
+        if (T.isAlive(ship[i])) dwwrite(ship[i] + 0x14C, 0);
+    }
+}
+
+// One cast for each wing, at the place where its middle is going to be.
+function castEnsnare() {
+    foreach (q : EUDLoopRange(0, 2)) {
+        var sum = 0;
+        foreach (i : EUDLoopRange(0, WING)) sum += wread(ship[q * WING + i] + 0x28);
+        send(queen[q], ORD_ENSNARE, sum / WING - LEAD[q], TOP_Y, 0);
+    }
+}
+
+function spawnMedics() {
+    foreach (i : EUDLoopRange(0, MEDICS)) {
+        var u = spawnU(UID_MEDIC, P3, 1036 + (i % 6) * 24, 676 + (i / 6) * 24);
+        medic[i] = u;
+        if (u != 0) wwrite(u + 0xA2, ENERGY * 256);
+        send(u, ORD_MOVE, 1036 + (i % 6) * 24, TOP_Y - 28 + (i / 6) * 40, 0);
+    }
+}
+
+// Every Medic that has nothing to do takes the next slimed Wraith.
+function castRestoration() {
+    foreach (i : EUDLoopRange(0, MEDICS)) {
+        var m = medic[i];
+        if (T.isAlive(m) == 0) continue;
+        if (bread(m + 0x4D) == ORD_RESTORATION) continue;
+        foreach (k : EUDLoopRange(0, FLEET)) {
+            var v = ship[k];
+            if (T.isAlive(v) == 0) continue;
+            if (T.isEnsnared(v) == 0) continue;
+            if (called[k] != 0 && sTick < called[k] + PATIENCE) continue;
+            called[k] = sTick;
+            send(m, ORD_RESTORATION, wread(v + 0x28), wread(v + 0x2A), v);
+            EUDBreak();
+        }
+    }
+}
+
+// The moment a Wraith is clean, it gets the order from the beginning again: fly right.
+function watchTop() {
+    slimed = 0; there = 0; topShips = 0; cleaned = 0; back = 0;
+    var sum = 0;
+    foreach (i : EUDLoopRange(0, FLEET)) {
+        var u = ship[i];
+        if (T.isAlive(u) == 0) continue;
+        var x = wread(u + 0x28);
+        topShips += 1;
+        sum += x;
+        if (x >= 1100) there += 1;
+        if (T.isEnsnared(u)) {
+            slimed += 1;
+            if (speedHit == 0) speedHit = T.topSpeed(u);
+            if (freed[i] == 0) {
+                wingN[i / WING] += 1;
+                if (wingAt[i / WING] == 0) wingAt[i / WING] = sTick;
+            }
+            freed[i] = 1;
+        } else if (freed[i] != 0) {
+            cleaned += 1;
+            if (freed[i] == 2 && x + 60 < freeAt[i]) back += 1;
+            if (freed[i] == 1) {
+                freed[i] = 2;
+                freeAt[i] = x;
+                speedFree = T.topSpeed(u);
+                send(u, ORD_MOVE, 1900, wread(u + 0x2A), 0);
+            }
+        }
+    }
+    if (topShips != 0) topX = sum / topShips;
+    if (slimed > most) most = slimed;
+}
+
+function watchLow() {
+    slimedLow = 0;
+    var sum = 0;
+    var n = 0;
+    foreach (i : EUDLoopRange(FLEET, FLEET * 2)) {
+        var u = ship[i];
+        if (T.isAlive(u) == 0) continue;
+        n += 1;
+        sum += wread(u + 0x28);
+        if (T.isEnsnared(u)) slimedLow += 1;
+        var off = wread(u + 0x2A) + 1000 - LOW_Y - slotY(i - FLEET);
+        if (off < 1000) off = 2000 - off;
+        off -= 1000;
+        if (off > bent) { bent = off; if (bentAt == 0 && off > 2) bentAt = sTick; }
+    }
+    if (n != 0) lowX = sum / n;
+}
+
+function watchBases() {
+    baseTop = 0; baseLow = 0;
+    foreach (i : EUDLoopRange(0, TANKS + 1)) {
+        if (T.isAlive(base[i])) baseTop += 1; else base[i] = 0;
+        if (T.isAlive(base[TANKS + 1 + i])) baseLow += 1; else base[TANKS + 1 + i] = 0;
+    }
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) beginRun();
+    prevL = l;
+}
+
+function stepStage() {
+    tick  += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (pause != 0) { pause -= 1; return; }
+    sTick += 1;
+    if (sTick < spawnAt) return;
+    if (sTick == spawnAt) { spawnAll(); return; }
+    holdFormation();
+    watchTop();
+    watchLow();
+    watchBases();
+    if (sTick == spawnAt + 6) { topX0 = topX; lowX0 = lowX; }
+    if (sTick == T_CAST) castEnsnare();
+    if (hitAt == 0) {
+        if (slimed != 0) { hitAt = sTick; topSlid = topX0 - topX; facing = bread(ship[FLEET] + 0x21); }
+        return;
+    }
+    if (thereAt == 0 && there == topShips) { thereAt = sTick; landX = topX; }
+    if (sTick == hitAt + 10) {
+        foreach (i : EUDLoopRange(0, FLEET)) {
+            send(ship[i], ORD_ATTACK_MOVE, GOAL_X[i / WING] + slotX(i), TOP_Y + slotY(i), 0);
+        }
+    }
+    if (sTick > hitAt + 10 && sTick % 16 == 0) {
+        send(queen[0], ORD_MOVE, 1000, 560, 0);
+        send(queen[1], ORD_MOVE, 1080, 560, 0);
+    }
+    if (sTick == T_MEDICS) spawnMedics();
+    if ((sTick >= T_CLEAN && baseTop == 0) || sTick >= T_LATEST) castRestoration();
+    if (cleanAt == 0 && cleaned == topShips) cleanAt = sTick;
+    if (sTick == 180) lowSlid = lowX0 - lowX;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,      200);
+    SetDeaths(P8, SetTo, runs,      201);
+    SetDeaths(P8, SetTo, sTick,     202);
+    SetDeaths(P8, SetTo, topShips,  203);
+    SetDeaths(P8, SetTo, most,      204);
+    SetDeaths(P8, SetTo, slimedLow, 205);
+    SetDeaths(P8, SetTo, topSlid,   206);
+    SetDeaths(P8, SetTo, lowSlid,   207);
+    SetDeaths(P8, SetTo, hitAt,     208);
+    SetDeaths(P8, SetTo, thereAt,   209);
+    SetDeaths(P8, SetTo, speedHit,  210);
+    SetDeaths(P8, SetTo, landX,     212);
+    SetDeaths(P8, SetTo, baseTop,   213);
+    SetDeaths(P8, SetTo, baseLow,   214);
+    SetDeaths(P8, SetTo, cleaned,   215);
+    SetDeaths(P8, SetTo, cleanAt,   216);
+    SetDeaths(P8, SetTo, speedFree, 217);
+    SetDeaths(P8, SetTo, back,      218);
+    SetDeaths(P8, SetTo, errors,    219);
+    SetDeaths(P8, SetTo, topX,      220);
+    SetDeaths(P8, SetTo, lowX,      221);
+    SetDeaths(P8, SetTo, facing,    222);
+    SetDeaths(P8, SetTo, wingAt[0], 223);
+    SetDeaths(P8, SetTo, wingAt[1], 224);
+    SetDeaths(P8, SetTo, wingN[0],  225);
+    SetDeaths(P8, SetTo, wingN[1],  226);
+    SetDeaths(P8, SetTo, bent,      227);
+    SetDeaths(P8, SetTo, bentAt,    198);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 12) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x03Order for both: fly RIGHT   \x07Top: {}/24 ensnared   \x04Bottom: {}/24", slimed, slimedLow);
+    if (hitAt == 0)        hud.printAt(10, "\x04Negative top speed: both slide backwards        [L] Restart");
+    else if (cleaned == 0) hud.printAt(10, "\x07Ensnare flips the sign: full speed ahead        \x04[L] Restart");
+    else                   hud.printAt(10, "\x03Restoration cleans them: backwards again        \x04[L] Restart");
+    setcurpl(cp);
+}

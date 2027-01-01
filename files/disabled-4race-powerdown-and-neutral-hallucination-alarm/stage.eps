@@ -1,0 +1,469 @@
+// Peaceful Space Platform stage showcasing 4-race IsDisabled (bit 0x400) click audio
+// and bottom-console status text overflow on 5 full-HP structures with 0 enemies:
+//   Top Row    (#1..#3, P1)  : Zerg Hatchery (0), Terran Barracks (1), Protoss Gateway (2)
+//   Bottom Row (#4..#5, P12) : Mineral Field (4), Vespene Geyser (4)
+//
+// Controls ([J]/[K]/[L] synchronized via QueueGameCommand 0x0E):
+//   [J] Disabled ON : Set IsDisabled (0x400) on all 5 structures
+//   [K] Normal      : Clear IsDisabled (0x400) on all 5 structures
+//   [L] Reset       : Respawn all 5 structures cleanly in Disabled ON mode
+import tech as T;
+
+const WORK = $L("Location 1");
+const CAM  = $L("Location 2");
+
+// Camera centered at (1024, 1040):
+//   screen_x (640x480) = 320 + (world_x - 1024) = world_x - 704
+//   screen_y (640x480) = 192 + (world_y - 1040) = world_y - 848
+// Safe playfield video_y [42, 380] maps to screen_y [28, 253] -> world_y [876, 1101].
+//   #1 Hatchery      : ( 832,  944) -> screen (128,  96), video (192, 144)
+//   #2 Barracks      : (1024,  944) -> screen (320,  96), video (480, 144)
+//   #3 Gateway       : (1216,  944) -> screen (512,  96), video (768, 144)
+//   #4 Mineral Field : ( 928, 1040) -> screen (224, 192), video (336, 288)
+//   #5 Vespene Geyser: (1120, 1056) -> screen (416, 208), video (624, 312)
+const CAM_X = 1024;
+const CAM_Y = 1040;
+
+const HATCH_X  =  832;
+const HATCH_Y  =  944;
+const RAX_X    = 1024;
+const RAX_Y    =  944;
+const GATE_X   = 1216;
+const GATE_Y   =  944;
+const MIN_X    =  928;
+const MIN_Y    = 1040;
+const GEYSER_X = 1120;
+const GEYSER_Y = 1056;
+
+// Unit IDs
+const UID_LARVA    =  35;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_BARRACKS = 111;
+const UID_HATCHERY = 131;
+const UID_GATEWAY  = 160;
+const UID_MINERAL  = 176;
+const UID_GEYSER   = 188;
+
+const STATUS_INVINCIBLE = 0x04000000;
+
+// Logical addresses
+const FIRST_EMPTY = 0x628438;
+const CLIENT_SEL0 = 0x6284B8;
+const ALL_COUNTS  = 0x582324;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3); // 0: [J], 1: [K], 2: [L]
+const hud     = StringBuffer(1024);
+
+// Showcase actors
+var hatchPtr  = 0;
+var raxPtr    = 0;
+var gatePtr   = 0;
+var minPtr    = 0;
+var geyserPtr = 0;
+
+// Stage state & P8 Deaths telemetry (200..227)
+var tick          = 0;
+var ready         = 0;
+var roundNum      = 0;
+var disabledMode  = 1;
+var request       = 0;
+
+var aliveMask     = 0;
+var disabledMask  = 0;
+var completedMask = 0;
+var hallucMask    = 0;
+var fullHpMask    = 0;
+var idleSlotMask  = 0;
+
+var selCode       = 0; // 0=none, 1=Hatchery, 2=Barracks, 3=Gateway, 4=Mineral, 5=Geyser
+var seenMask      = 0;
+var seqStep       = 0;
+var enemyCount    = 0;
+var larvaCount    = 0;
+
+var raceHatch     = 99;
+var raceRax       = 99;
+var raceGate      = 99;
+var raceMin       = 99;
+var raceGeyser    = 99;
+var gfMin         = 0;
+var gfGeyser      = 0;
+var mineralAmt    = 0;
+var geyserAmt     = 0;
+var actualMinX    = 0;
+var actualMinY    = 0;
+var actualGeyX    = 0;
+var errors        = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(CAM, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(CAM);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(FIRST_EMPTY);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(FIRST_EMPTY) == u) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function applyAllDisabled() {
+    disabledMode = 1;
+    if (T.setBuildingDisabled(hatchPtr)  == 0) errors += 1;
+    if (T.setBuildingDisabled(raxPtr)    == 0) errors += 1;
+    if (T.setBuildingDisabled(gatePtr)   == 0) errors += 1;
+    if (T.setBuildingDisabled(minPtr)    == 0) errors += 1;
+    if (T.setBuildingDisabled(geyserPtr) == 0) errors += 1;
+}
+
+function clearAllDisabled() {
+    disabledMode = 0;
+    if (T.clearBuildingDisabled(hatchPtr)  == 0) errors += 1;
+    if (T.clearBuildingDisabled(raxPtr)    == 0) errors += 1;
+    if (T.clearBuildingDisabled(gatePtr)   == 0) errors += 1;
+    if (T.clearBuildingDisabled(minPtr)    == 0) errors += 1;
+    if (T.clearBuildingDisabled(geyserPtr) == 0) errors += 1;
+}
+
+// Synchronized key bridge for [J] Disabled ON (1), [K] Normal (2), [L] Reset (3)
+// via unused P7/P8 alliance bits in QueueGameCommand(0x0E).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + 0x4A + k) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearShowcase() {
+    RemoveUnit(UID_LARVA,    P1);
+    RemoveUnit(UID_HATCHERY, P1);
+    RemoveUnit(UID_BARRACKS, P1);
+    RemoveUnit(UID_GATEWAY,  P1);
+    RemoveUnit(UID_MINERAL,  P12);
+    RemoveUnit(UID_GEYSER,   P12);
+
+    hatchPtr  = 0;
+    raxPtr    = 0;
+    gatePtr   = 0;
+    minPtr    = 0;
+    geyserPtr = 0;
+}
+
+function spawnShowcase() {
+    ready = 0;
+    selCode = 0;
+    seenMask = 0;
+    seqStep = 0;
+
+    clearShowcase();
+
+    // Spawn Hatchery (ResourceDepot) BEFORE Mineral Field / Vespene Geyser
+    // so the 3-tile ResourceDepot placement exclusion does not reject Hatchery.
+    // Neutral Mineral Field & Vespene Geyser auto-assign to P12 on CreateUnit.
+    hatchPtr  = spawnChecked(UID_HATCHERY, P1, HATCH_X,  HATCH_Y);
+    raxPtr    = spawnChecked(UID_BARRACKS, P1, RAX_X,    RAX_Y);
+    gatePtr   = spawnChecked(UID_GATEWAY,  P1, GATE_X,   GATE_Y);
+    minPtr    = spawnChecked(UID_MINERAL,  P1, MIN_X,    MIN_Y);
+    geyserPtr = spawnChecked(UID_GEYSER,   P1, GEYSER_X, GEYSER_Y);
+
+    // Populate clean standard resource amounts on neutral Mineral Field & Vespene Geyser
+    if (T.isAliveUnit(minPtr) != 0)    wwrite(minPtr + 0xD0, 1500);
+    if (T.isAliveUnit(geyserPtr) != 0) wwrite(geyserPtr + 0xD0, 5000);
+
+    // Strip any initial Hatchery larvae immediately
+    RemoveUnit(UID_LARVA, P1);
+
+    // Arm 1-bit IsDisabled (0x400) directly on all 5 completed structures
+    applyAllDisabled();
+
+    aimCamera();
+    if (hatchPtr != 0 && raxPtr != 0 && gatePtr != 0 && minPtr != 0 && geyserPtr != 0) {
+        ready = 1;
+    }
+}
+
+function updateTelemetry() {
+    var aMask = 0;
+    var dMask = 0;
+    var cMask = 0;
+    var hMask = 0;
+    var fMask = 0;
+    var iMask = 0;
+
+    if (T.isAliveUnit(hatchPtr) != 0) {
+        aMask |= 1;
+        if (T.isBuildingDisabled(hatchPtr)  != 0) dMask |= 1;
+        if (T.isCompletedBuilding(hatchPtr) != 0) cMask |= 1;
+        if (T.isHallucinationFlag(hatchPtr) != 0) hMask |= 1;
+        if (T.isFullHp(hatchPtr)            != 0) fMask |= 1;
+        if (T.hasIdleStatusSlot(hatchPtr)   != 0) iMask |= 1;
+    }
+    if (T.isAliveUnit(raxPtr) != 0) {
+        aMask |= 2;
+        if (T.isBuildingDisabled(raxPtr)  != 0) dMask |= 2;
+        if (T.isCompletedBuilding(raxPtr) != 0) cMask |= 2;
+        if (T.isHallucinationFlag(raxPtr) != 0) hMask |= 2;
+        if (T.isFullHp(raxPtr)            != 0) fMask |= 2;
+        if (T.hasIdleStatusSlot(raxPtr)   != 0) iMask |= 2;
+    }
+    if (T.isAliveUnit(gatePtr) != 0) {
+        aMask |= 4;
+        if (T.isBuildingDisabled(gatePtr)  != 0) dMask |= 4;
+        if (T.isCompletedBuilding(gatePtr) != 0) cMask |= 4;
+        if (T.isHallucinationFlag(gatePtr) != 0) hMask |= 4;
+        if (T.isFullHp(gatePtr)            != 0) fMask |= 4;
+        if (T.hasIdleStatusSlot(gatePtr)   != 0) iMask |= 4;
+    }
+    if (T.isAliveUnit(minPtr) != 0) {
+        aMask |= 8;
+        if (T.isBuildingDisabled(minPtr)  != 0) dMask |= 8;
+        if (T.isCompletedBuilding(minPtr) != 0) cMask |= 8;
+        if (T.isHallucinationFlag(minPtr) != 0) hMask |= 8;
+        if (T.isFullHp(minPtr)            != 0) fMask |= 8;
+        if (T.hasIdleStatusSlot(minPtr)   != 0) iMask |= 8;
+        mineralAmt = wread(minPtr + 0xD0);
+        actualMinX = wread(minPtr + 0x28);
+        actualMinY = wread(minPtr + 0x2A);
+    } else {
+        mineralAmt = 0;
+        actualMinX = 0;
+        actualMinY = 0;
+    }
+    if (T.isAliveUnit(geyserPtr) != 0) {
+        aMask |= 16;
+        if (T.isBuildingDisabled(geyserPtr)  != 0) dMask |= 16;
+        if (T.isCompletedBuilding(geyserPtr) != 0) cMask |= 16;
+        if (T.isHallucinationFlag(geyserPtr) != 0) hMask |= 16;
+        if (T.isFullHp(geyserPtr)            != 0) fMask |= 16;
+        if (T.hasIdleStatusSlot(geyserPtr)   != 0) iMask |= 16;
+        geyserAmt  = wread(geyserPtr + 0xD0);
+        actualGeyX = wread(geyserPtr + 0x28);
+    } else {
+        geyserAmt  = 0;
+        actualGeyX = 0;
+    }
+
+    aliveMask     = aMask;
+    disabledMask  = dMask;
+    completedMask = cMask;
+    hallucMask    = hMask;
+    fullHpMask    = fMask;
+    idleSlotMask  = iMask;
+
+    // Hostile check: P2 allied with 1 offscreen anchor only, P3..P8 have 0 units
+    var hostiles = 0;
+    if (!Command(P2, Exactly, 1, "(any unit)")) hostiles += 1;
+    if (!Command(P3, Exactly, 0, "(any unit)")) hostiles += 1;
+    if (!Command(P4, Exactly, 0, "(any unit)")) hostiles += 1;
+    if (!Command(P5, Exactly, 0, "(any unit)")) hostiles += 1;
+    if (!Command(P6, Exactly, 0, "(any unit)")) hostiles += 1;
+    if (!Command(P7, Exactly, 0, "(any unit)")) hostiles += 1;
+    if (!Command(P8, Exactly, 0, "(any unit)")) hostiles += 1;
+    if (bread(ALLIES + 1) == 0) hostiles += 1;
+    enemyCount = hostiles;
+
+    larvaCount = dwread(ALL_COUNTS + UID_LARVA * 48);
+
+    // Local selection tracking (works for both P1 buildings and P12 neutral resources)
+    var sel0 = dwread(CLIENT_SEL0);
+    var code = 0;
+    if (sel0 != 0) {
+        if (sel0 == hatchPtr)       code = 1;
+        else if (sel0 == raxPtr)    code = 2;
+        else if (sel0 == gatePtr)   code = 3;
+        else if (sel0 == minPtr)    code = 4;
+        else if (sel0 == geyserPtr) code = 5;
+    }
+    selCode = code;
+
+    if (code == 1) {
+        seenMask |= 1;
+        if (seqStep == 0) seqStep = 1;
+    } else if (code == 2) {
+        seenMask |= 2;
+        if (seqStep == 1) seqStep = 2;
+    } else if (code == 3) {
+        seenMask |= 4;
+        if (seqStep == 2) seqStep = 3;
+    } else if (code == 4) {
+        seenMask |= 8;
+        if (seqStep == 3) seqStep = 4;
+    } else if (code == 5) {
+        seenMask |= 16;
+        if (seqStep == 4) seqStep = 5;
+    }
+}
+
+function initStage() {
+    for (var p = 0; p < 8; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+    RemoveUnit("(any unit)", P12);
+
+    // Peaceful showcase: P1 & P2 mutually allied, zero enemies anywhere
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+
+    // Permanent full bright vision over the Space Platform showcase
+    setBox(WORK,  768,  768, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024,  768, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280,  768, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK,  768, 1248, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 1248, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible anchors prevent victory/defeat across resets
+    var a1 = spawnRaw(UID_DEPOT, P1, 160, 160);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | STATUS_INVINCIBLE);
+    else errors += 1;
+    var a2 = spawnRaw(UID_DEPOT, P2, 288, 160);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | STATUS_INVINCIBLE);
+    else errors += 1;
+
+    // Readback GroupFlags & race index from units.dat for all 5 showcase types
+    raceHatch  = T.getUnitRaceIndex(UID_HATCHERY);
+    raceRax    = T.getUnitRaceIndex(UID_BARRACKS);
+    raceGate   = T.getUnitRaceIndex(UID_GATEWAY);
+    raceMin    = T.getUnitRaceIndex(UID_MINERAL);
+    raceGeyser = T.getUnitRaceIndex(UID_GEYSER);
+    gfMin      = T.getUnitGroupFlags(UID_MINERAL);
+    gfGeyser   = T.getUnitGroupFlags(UID_GEYSER);
+
+    roundNum = 1;
+    spawnShowcase();
+    updateTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+
+    // Keep Hatchery completely spotless with zero wandering larvae
+    RemoveUnit(UID_LARVA, P1);
+
+    readInput();
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            applyAllDisabled();
+        } else if (r == 2) {
+            clearAllDisabled();
+        } else {
+            roundNum += 1;
+            spawnShowcase();
+        }
+        updateTelemetry();
+        return;
+    }
+
+    updateTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,          200);
+    SetDeaths(P8, SetTo, ready,         201);
+    SetDeaths(P8, SetTo, roundNum,      202);
+    SetDeaths(P8, SetTo, disabledMode,  203);
+    SetDeaths(P8, SetTo, aliveMask,     204);
+    SetDeaths(P8, SetTo, disabledMask,  205);
+    SetDeaths(P8, SetTo, completedMask, 206);
+    SetDeaths(P8, SetTo, hallucMask,    207);
+    SetDeaths(P8, SetTo, fullHpMask,    208);
+    SetDeaths(P8, SetTo, idleSlotMask,  209);
+    SetDeaths(P8, SetTo, selCode,       210);
+    SetDeaths(P8, SetTo, seenMask,      211);
+    SetDeaths(P8, SetTo, seqStep,       212);
+    SetDeaths(P8, SetTo, enemyCount,    213);
+    SetDeaths(P8, SetTo, larvaCount,    214);
+    SetDeaths(P8, SetTo, raceHatch,     215);
+    SetDeaths(P8, SetTo, raceRax,       216);
+    SetDeaths(P8, SetTo, raceGate,      217);
+    SetDeaths(P8, SetTo, raceMin,       218);
+    SetDeaths(P8, SetTo, raceGeyser,    219);
+    SetDeaths(P8, SetTo, gfMin,         220);
+    SetDeaths(P8, SetTo, gfGeyser,      221);
+    SetDeaths(P8, SetTo, mineralAmt,    222);
+    SetDeaths(P8, SetTo, geyserAmt,     223);
+    SetDeaths(P8, SetTo, actualMinX,    224);
+    SetDeaths(P8, SetTo, actualMinY,    225);
+    SetDeaths(P8, SetTo, actualGeyX,    226);
+    SetDeaths(P8, SetTo, errors,        227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (disabledMode != 0) {
+        if (selCode == 1) {
+            hud.printAt(9, "\x03Mode: \x07Disabled ON\x04 | Zerg Hatchery  ->  Status: Disabled + Zerg Power-Down");
+        } else if (selCode == 2) {
+            hud.printAt(9, "\x03Mode: \x07Disabled ON\x04 | Terran Barracks  ->  Status: Disabled + Terran Power-Down");
+        } else if (selCode == 3) {
+            hud.printAt(9, "\x03Mode: \x07Disabled ON\x04 | Protoss Gateway  ->  Status: Unpowered + Protoss Power-Down");
+        } else if (selCode == 4) {
+            hud.printAt(9, "\x03Mode: \x07Disabled ON\x04 | Mineral Field  ->  Hallucination + Base Under Attack!");
+        } else if (selCode == 5) {
+            hud.printAt(9, "\x03Mode: \x07Disabled ON\x04 | Vespene Geyser  ->  Hallucination + Base Under Attack!");
+        } else {
+            hud.printAt(9, "\x03Mode: \x07Disabled ON\x04 | Enemies: 0  All HP 100%  |  Click Any Building Below");
+        }
+        hud.printAt(10, "\x07[J] Disabled ON   \x04[K] Normal   \x04[L] Reset   |   Click Each Structure");
+    } else {
+        hud.printAt(9, "\x03Mode: \x04Normal\x04 | All 5 Structures Powered & Quiet (Enemies: 0)");
+        hud.printAt(10, "\x04[J] Disabled ON   \x07[K] Normal   \x04[L] Reset   |   Click Each Structure");
+    }
+
+    setcurpl(cp);
+}

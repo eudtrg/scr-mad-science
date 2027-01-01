@@ -1,0 +1,8 @@
+[main]
+input: battlecr-lox-7battery-broadside-base.scx
+output: battlecr-lox-7battery-broadside.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

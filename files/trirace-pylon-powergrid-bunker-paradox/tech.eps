@@ -1,0 +1,165 @@
+// Reversible Tri-Race Pylon Power Grid DAT Patch:
+//   Links Terran (Barracks 111, Starport 114, Bunker 125) and Zerg (Hatchery 131) buildings
+//   into the Protoss Pylon Psi Power Grid while preventing unpowered/repowered animation faults:
+//     1) units.dat[44] (Group Flags, 0x6637A0): replace race bits (0x07) with Protoss (0x04),
+//        preserving Building (0x10) and Factory (0x20) bits.
+//     2) units.dat[22] (Advanced Flags, 0x664080): set RequiresPsi (0x00080000).
+//     3) images.dat[3] (Use Full Iscript, 0x66D4D8): set 0 on Barracks (266), Bunker (304),
+//        and Hatchery (70) before creation so Disable/Enable animation requests are safely
+//        ignored with zero missing-animation glitches on blackout or repower.
+//        Starport (319) keeps Use Full Iscript = 1 so its full Landing animation plays cleanly
+//        inside the Pylon psi field.
+
+const UNIT_GROUP_FLAGS = 0x6637A0; // units.dat Group Flags (1B x 228)
+const UNIT_ADV_FLAGS   = 0x664080; // units.dat Advanced Flags (4B x 228)
+const IMG_FULL_ISCRIPT = 0x66D4D8; // images.dat Use Full Iscript (1B x 999)
+
+const UID_BARRACKS = 111;
+const UID_STARPORT = 114;
+const UID_BUNKER   = 125;
+const UID_HATCHERY = 131;
+
+const IMG_HATCHERY = 70;
+const IMG_BARRACKS = 266;
+const IMG_BUNKER   = 304;
+
+const RACE_MASK    = 0x07;
+const RACE_PROTOSS = 0x04;
+const FLAG_REQ_PSI = 0x00080000;
+
+const FLAG_UNPOWERED = 0x00000400; // CUnit+0xDC unpowered bit
+const FLAG_GROUNDED  = 0x00000002; // CUnit+0xDC grounded building bit
+const FLAG_IN_BLD    = 0x00000020; // CUnit+0xDC inside building (Bunker) bit
+
+var saved  = 0;
+var active = 0;
+
+var origGrpBrr = 0x32;
+var origGrpStp = 0x32;
+var origGrpBnk = 0x12;
+var origGrpHat = 0x31;
+
+var origAdvBrr = 0;
+var origAdvStp = 0;
+var origAdvBnk = 0;
+var origAdvHat = 0;
+
+var origUfiHat = 1;
+var origUfiBrr = 1;
+var origUfiBnk = 1;
+
+function init() {
+    if (saved != 0) return;
+    origGrpBrr = bread(UNIT_GROUP_FLAGS + UID_BARRACKS);
+    origGrpStp = bread(UNIT_GROUP_FLAGS + UID_STARPORT);
+    origGrpBnk = bread(UNIT_GROUP_FLAGS + UID_BUNKER);
+    origGrpHat = bread(UNIT_GROUP_FLAGS + UID_HATCHERY);
+
+    origAdvBrr = dwread(UNIT_ADV_FLAGS + UID_BARRACKS * 4);
+    origAdvStp = dwread(UNIT_ADV_FLAGS + UID_STARPORT * 4);
+    origAdvBnk = dwread(UNIT_ADV_FLAGS + UID_BUNKER * 4);
+    origAdvHat = dwread(UNIT_ADV_FLAGS + UID_HATCHERY * 4);
+
+    origUfiHat = bread(IMG_FULL_ISCRIPT + IMG_HATCHERY);
+    origUfiBrr = bread(IMG_FULL_ISCRIPT + IMG_BARRACKS);
+    origUfiBnk = bread(IMG_FULL_ISCRIPT + IMG_BUNKER);
+
+    saved  = 1;
+    active = 0;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isUnpowered(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_UNPOWERED) != 0) return 1;
+    return 0;
+}
+
+function isGrounded(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_GROUNDED) != 0) return 1;
+    return 0;
+}
+
+function isInBuilding(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_BLD) != 0) return 1;
+    return 0;
+}
+
+function applyPowerGrid() {
+    if (saved == 0) init();
+
+    bwrite(UNIT_GROUP_FLAGS + UID_BARRACKS, (origGrpBrr & ~RACE_MASK) | RACE_PROTOSS);
+    bwrite(UNIT_GROUP_FLAGS + UID_STARPORT, (origGrpStp & ~RACE_MASK) | RACE_PROTOSS);
+    bwrite(UNIT_GROUP_FLAGS + UID_BUNKER,   (origGrpBnk & ~RACE_MASK) | RACE_PROTOSS);
+    bwrite(UNIT_GROUP_FLAGS + UID_HATCHERY, (origGrpHat & ~RACE_MASK) | RACE_PROTOSS);
+
+    dwwrite(UNIT_ADV_FLAGS + UID_BARRACKS * 4, origAdvBrr | FLAG_REQ_PSI);
+    dwwrite(UNIT_ADV_FLAGS + UID_STARPORT * 4, origAdvStp | FLAG_REQ_PSI);
+    dwwrite(UNIT_ADV_FLAGS + UID_BUNKER * 4,   origAdvBnk | FLAG_REQ_PSI);
+    dwwrite(UNIT_ADV_FLAGS + UID_HATCHERY * 4, origAdvHat | FLAG_REQ_PSI);
+
+    bwrite(IMG_FULL_ISCRIPT + IMG_HATCHERY, 0);
+    bwrite(IMG_FULL_ISCRIPT + IMG_BARRACKS, 0);
+    bwrite(IMG_FULL_ISCRIPT + IMG_BUNKER,   0);
+
+    active = 1;
+}
+
+function restoreStock() {
+    if (saved == 0) init();
+
+    bwrite(UNIT_GROUP_FLAGS + UID_BARRACKS, origGrpBrr);
+    bwrite(UNIT_GROUP_FLAGS + UID_STARPORT, origGrpStp);
+    bwrite(UNIT_GROUP_FLAGS + UID_BUNKER,   origGrpBnk);
+    bwrite(UNIT_GROUP_FLAGS + UID_HATCHERY, origGrpHat);
+
+    dwwrite(UNIT_ADV_FLAGS + UID_BARRACKS * 4, origAdvBrr);
+    dwwrite(UNIT_ADV_FLAGS + UID_STARPORT * 4, origAdvStp);
+    dwwrite(UNIT_ADV_FLAGS + UID_BUNKER * 4,   origAdvBnk);
+    dwwrite(UNIT_ADV_FLAGS + UID_HATCHERY * 4, origAdvHat);
+
+    bwrite(IMG_FULL_ISCRIPT + IMG_HATCHERY, origUfiHat);
+    bwrite(IMG_FULL_ISCRIPT + IMG_BARRACKS, origUfiBrr);
+    bwrite(IMG_FULL_ISCRIPT + IMG_BUNKER,   origUfiBnk);
+
+    active = 0;
+}
+
+function isApplied() {
+    if (saved == 0) return 0;
+    if (bread(UNIT_GROUP_FLAGS + UID_BARRACKS) != ((origGrpBrr & ~RACE_MASK) | RACE_PROTOSS)) return 0;
+    if (bread(UNIT_GROUP_FLAGS + UID_STARPORT) != ((origGrpStp & ~RACE_MASK) | RACE_PROTOSS)) return 0;
+    if (bread(UNIT_GROUP_FLAGS + UID_BUNKER)   != ((origGrpBnk & ~RACE_MASK) | RACE_PROTOSS)) return 0;
+    if (bread(UNIT_GROUP_FLAGS + UID_HATCHERY) != ((origGrpHat & ~RACE_MASK) | RACE_PROTOSS)) return 0;
+    if (dwread(UNIT_ADV_FLAGS + UID_BARRACKS * 4) != (origAdvBrr | FLAG_REQ_PSI)) return 0;
+    if (dwread(UNIT_ADV_FLAGS + UID_STARPORT * 4) != (origAdvStp | FLAG_REQ_PSI)) return 0;
+    if (dwread(UNIT_ADV_FLAGS + UID_BUNKER * 4)   != (origAdvBnk | FLAG_REQ_PSI)) return 0;
+    if (dwread(UNIT_ADV_FLAGS + UID_HATCHERY * 4) != (origAdvHat | FLAG_REQ_PSI)) return 0;
+    if (bread(IMG_FULL_ISCRIPT + IMG_HATCHERY) != 0) return 0;
+    if (bread(IMG_FULL_ISCRIPT + IMG_BARRACKS) != 0) return 0;
+    if (bread(IMG_FULL_ISCRIPT + IMG_BUNKER)   != 0) return 0;
+    return 1;
+}
+
+function isRestored() {
+    if (saved == 0) return 0;
+    if (bread(UNIT_GROUP_FLAGS + UID_BARRACKS) != origGrpBrr) return 0;
+    if (bread(UNIT_GROUP_FLAGS + UID_STARPORT) != origGrpStp) return 0;
+    if (bread(UNIT_GROUP_FLAGS + UID_BUNKER)   != origGrpBnk) return 0;
+    if (bread(UNIT_GROUP_FLAGS + UID_HATCHERY) != origGrpHat) return 0;
+    if (dwread(UNIT_ADV_FLAGS + UID_BARRACKS * 4) != origAdvBrr) return 0;
+    if (dwread(UNIT_ADV_FLAGS + UID_STARPORT * 4) != origAdvStp) return 0;
+    if (dwread(UNIT_ADV_FLAGS + UID_BUNKER * 4)   != origAdvBnk) return 0;
+    if (dwread(UNIT_ADV_FLAGS + UID_HATCHERY * 4) != origAdvHat) return 0;
+    if (bread(IMG_FULL_ISCRIPT + IMG_HATCHERY) != origUfiHat) return 0;
+    if (bread(IMG_FULL_ISCRIPT + IMG_BARRACKS) != origUfiBrr) return 0;
+    if (bread(IMG_FULL_ISCRIPT + IMG_BUNKER)   != origUfiBnk) return 0;
+    return 1;
+}

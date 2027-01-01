@@ -1,0 +1,8 @@
+[main]
+input: sc2-garrison-refinery-auto-mining-base.scx
+output: sc2-garrison-refinery-auto-mining.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

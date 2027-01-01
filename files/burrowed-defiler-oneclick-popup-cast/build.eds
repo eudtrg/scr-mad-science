@@ -1,0 +1,8 @@
+[main]
+input: burrowed-defiler-oneclick-popup-cast-base.scx
+output: burrowed-defiler-oneclick-popup-cast.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

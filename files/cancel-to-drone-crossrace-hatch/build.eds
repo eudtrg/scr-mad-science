@@ -1,0 +1,8 @@
+[main]
+input: cancel-to-drone-crossrace-hatch-base.scx
+output: cancel-to-drone-crossrace-hatch.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

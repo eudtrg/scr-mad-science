@@ -1,0 +1,8 @@
+[main]
+input: self-heartbeat-frozen-barrage-thaw-base.scx
+output: self-heartbeat-frozen-barrage-thaw.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

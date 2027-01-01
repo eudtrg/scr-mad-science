@@ -1,0 +1,230 @@
+// Two identical halves: a white Zealot on a red beacon and two blue Zealot illusions beside it.
+//   Left  : the illusions have the button, but the game still refuses the spell to illusions.
+//   Right : same clicks after that check is open. 2 -> 6 -> 18 -> 42.
+//   [K]   : open the check     [L] : reset
+// Every illusion after the first two of each half comes from the player's own clicks. The stage only
+// places the starting units and counts.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+
+const NEXT_UNIT  = 0x628438;
+const FIRST_UNIT = 0x628430;
+const SELECTED   = 0x6284B8;      // local selection, 12 pointers
+const VK_ARRAY   = 0x596A18;
+const TECH_DONE  = 0x58CF44;      // 24 bytes per player
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+
+const UID_ZEALOT   = 65;
+const UID_REVEALER = 101;
+const FULL_HP      = 100 * 256;
+
+// Screen (sx, sy) = world - (OX, OY). Right half = left half + 336.
+const OX = 720;
+const OY = 640;
+const MID_X  = 1040;
+const HALF_W = 336;
+const ORIG_X = 152;
+const ORIG_Y = 128;
+const PAIR_DX = 46;
+
+const first = EUDArray(4);
+const orig  = EUDArray(2);
+const hud   = StringBuffer(1024);
+
+var tick, sTick, runs, errors, camLeft, prevK, prevL, ready, clearing;
+var allowed, cntL, cntR, badCard, stockCard, maxL, hurt;
+var selN, selNew, selCard;
+var f6, f18, f42, fOpen;
+
+function boxLoc(x, y, r) {
+    setloc(LOC_WORK, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(OX + 320, OY + 192, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function befriend() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+}
+
+function spawnOriginal(x, y) {
+    boxLoc(x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, UID_ZEALOT, LOC_WORK, P3);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function spawnIllusion(x, y) {
+    boxLoc(x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnitWithProperties(1, UID_ZEALOT, LOC_WORK, P1, UnitProperty(hallucinated=True));
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    stockCard = T.getCard(u);
+    if (stockCard != T.CARD) wwrite(u + 0x94, T.CARD);
+    return u;
+}
+
+// Old illusions simply run out of time.
+function clearZealots() {
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == UID_ZEALOT && T.isAlive(u)) wwrite(u + 0x110, 1);
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+}
+
+function startRun() {
+    ready = 0; allowed = 0; maxL = 0; hurt = 0; sTick = 0; clearing = 0; camLeft = 4;
+    f6 = 0; f18 = 0; f42 = 0; fOpen = 0;
+    T.openCheck(0);
+    for (var s = 0; s < 2; s++) {
+        var hx = OX + HALF_W * s + ORIG_X;
+        orig[s] = spawnOriginal(hx, OY + ORIG_Y);
+        first[s * 2]     = spawnIllusion(hx - PAIR_DX, OY + ORIG_Y);
+        first[s * 2 + 1] = spawnIllusion(hx + PAIR_DX, OY + ORIG_Y);
+    }
+    runs += 1;
+    aimCamera();
+}
+
+function countAll() {
+    cntL = 0; cntR = 0; badCard = 0;
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == UID_ZEALOT) {
+            if (T.isIllusion(u)) {
+                if (wread(u + 0x28) < MID_X) cntL += 1;
+                else cntR += 1;
+                if (T.getCard(u) != T.CARD) badCard += 1;
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    if (cntL > maxL) maxL = cntL;
+}
+
+// How many illusions are selected, and how many of them were born from another illusion.
+function countSelected() {
+    selN = 0; selNew = 0; selCard = 0;
+    for (var i = 0; i < 12; i++) {
+        var u = dwread(SELECTED + i * 4);
+        if (u != 0) {
+            if (T.isIllusion(u)) {
+                selN += 1;
+                if (T.getCard(u) == T.CARD) selCard += 1;
+                if (u != first[0] && u != first[1] && u != first[2] && u != first[3]) selNew += 1;
+            }
+        }
+    }
+}
+
+function measure() {
+    countAll();
+    countSelected();
+    if (ready == 0) return;
+    for (var s = 0; s < 2; s++) {
+        if (T.isAlive(orig[s]) == 0) hurt = 1;
+        else if (dwread(orig[s] + 0x08) < FULL_HP) hurt = 1;
+    }
+    if (f6 == 0 && cntR >= 6) f6 = sTick;
+    if (f18 == 0 && cntR >= 18) f18 = sTick;
+    if (f42 == 0 && cntR >= 42) f42 = sTick;
+}
+
+function openNow() {
+    if (ready == 0 || allowed != 0) return;
+    allowed = 1;
+    fOpen = sTick;
+    T.openCheck(1);
+}
+
+function initStage() {
+    befriend();
+    bwrite(TECH_DONE + T.TECH_HALLU, 1);     // researched: being an illusion is the only obstacle left
+    for (var i = 0; i < 3; i++) {
+        var x = OX + 64 + 256 * i;
+        boxLoc(x, OY - 40, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(x, OY + 312, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    startRun();
+}
+
+function stepStage() {
+    tick += 1;
+    sTick += 1;
+    if (tick == 3) T.enable();
+    if (getuserplayerid() == 0) {
+        var k = 0;
+        var l = 0;
+        if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+        if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+        if (k != 0 && prevK == 0) openNow();
+        if (l != 0 && prevL == 0 && clearing == 0) { clearing = 1; ready = 0; clearZealots(); }
+        prevK = k;
+        prevL = l;
+    }
+    if (clearing != 0) {
+        clearing += 1;
+        if (clearing == 24) startRun();
+    }
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (ready == 0 && clearing == 0 && sTick >= 5 && tick >= 5) ready = 1;
+    measure();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,      200);
+    SetDeaths(P8, SetTo, runs,      201);
+    SetDeaths(P8, SetTo, ready,     202);
+    SetDeaths(P8, SetTo, sTick,     203);
+    SetDeaths(P8, SetTo, allowed,      204);
+    SetDeaths(P8, SetTo, cntL,      205);
+    SetDeaths(P8, SetTo, cntR,      206);
+    SetDeaths(P8, SetTo, maxL,      207);
+    SetDeaths(P8, SetTo, badCard,   208);
+    SetDeaths(P8, SetTo, stockCard, 209);
+    SetDeaths(P8, SetTo, selN,      210);
+    SetDeaths(P8, SetTo, selNew,    211);
+    SetDeaths(P8, SetTo, selCard,   212);
+    SetDeaths(P8, SetTo, hurt,      213);
+    SetDeaths(P8, SetTo, fOpen,     214);
+    SetDeaths(P8, SetTo, f6,        215);
+    SetDeaths(P8, SetTo, f18,       216);
+    SetDeaths(P8, SetTo, f42,       217);
+    SetDeaths(P8, SetTo, errors,    227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x03Illusions   \x04Left: {}   \x07Right: {}", cntL, cntR);
+    if (allowed == 0) hud.printAt(10, "\x04The button is there, the game refuses   \x07[K] Allow   \x04[L] Reset");
+    else hud.printAt(10, "\x07Allowed: each caster makes two more   \x04[L] Reset");
+    setcurpl(cp);
+}

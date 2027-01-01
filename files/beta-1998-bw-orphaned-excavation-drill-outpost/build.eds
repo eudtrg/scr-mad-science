@@ -1,0 +1,8 @@
+[main]
+input: beta-1998-bw-orphaned-excavation-drill-outpost-base.scx
+output: beta-1998-bw-orphaned-excavation-drill-outpost.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

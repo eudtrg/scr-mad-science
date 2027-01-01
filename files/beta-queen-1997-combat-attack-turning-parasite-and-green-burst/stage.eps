@@ -1,0 +1,801 @@
+// Bright Ice Snow Stage for 1997 Beta Combat Queen, 32-Dir Turning Parasite, & Unused Green Burst:
+//   - Crisp bright snow (ERA 6) with P1 Teal Queens vs P2 Orange mechanical/Protoss forces:
+//     zero infantry, zero blood decals, zero death screams -> studio-clean 1997 ZQuFir00.wav audio
+//     and unmistakable emerald-green hollow acid ring explosions (explo2.grp, img 425).
+//   - Queens hold fixed 6-8 tile long-range firing formations so 10-20 slow-gliding 4K winged
+//     Parasites streak visibly across the snow on every frame.
+//   - Three interactive scenes switched via synchronized [H] / [J] / [K] keys:
+//       [H] Stock vs 1997 Beta Queen (4.6s): 1.4s stock baseline (unarmed Queens deal 0 dmg, 0 shots) ->
+//           instant Beta restore -> 5 Teal Queens fire studio-clean ZQuFir00.wav volleys, 32-dir
+//           Parasite streams, and emerald-green hollow ring bursts across 7 tiles into 4 Siege Tanks + 1 Nexus.
+//       [J] Locked North (GfxTurns=0) vs 32-Dir Turning (GfxTurns=1) (5.0s):
+//           6 central Queens engage a 360-deg ring of Dragoons, Siege Tanks, Battlecruisers, and Scouts;
+//           first 2.5s GfxTurns=0 (15+ projectiles locked 12-o'clock North gliding sideways), then live flip
+//           GfxTurns=1 so every Parasite turns nose-first in 32 compass directions + green ring bursts.
+//       [K] Retail Spells Coexistence + 8-Queen Outer-Ring Siege Finale (4.9s):
+//           8 outer-ring Queens maintain 6-7 tile standoff while casting native Ensnare + Spawn Broodlings
+//           onto a central Tank/Dragoon/Scout garrison alongside converging 32-dir Parasite volleys.
+import tech as T;
+
+const WORK = $L("Location 1");
+const CAM  = $L("Location 2");
+
+// Viewport center: screen_x = wx - 704, screen_y = wy - 800.
+// Safe 960x384 crop band: video_y [42..380] -> screen_y [28..253] -> world_y [828..1053].
+const CAM_X = 1024;
+const CAM_Y = 992;
+
+// Unit IDs (all enemies strictly silent mechanical / Protoss -> zero screams, zero blood)
+const UID_TANK      = 5;
+const UID_BC        = 12;
+const UID_BROODLING = 40;
+const UID_QUEEN     = 45;
+const UID_DRAGOON   = 66;
+const UID_SCOUT     = 70;
+const UID_REVEALER  = 101;
+const UID_DEPOT     = 109;
+const UID_NEXUS     = 154;
+
+// Orders & flags
+const ORD_ATTACK    = 10;
+const ORD_HOLD      = 107;
+const ORD_BROODLING = 121;
+const ORD_ENSNARE   = 146;
+const INVINCIBLE    = 0x04000000;
+
+// Standard memory addresses
+const SC_TECH_RES        = 0x58CF44;           // SC Technologies Researched (0..23), P1: tech 13=Broodling, 17=Ensnare
+const ALLIES             = 0x58D634;           // Player Alliances (P1 row)
+const KEYS               = 0x596A18;           // Local virtual key state array
+const UNIT_HEAD_P1       = 0x6283F8;           // P1 active CUnit list head
+const NEXT_UNIT          = 0x628438;           // Next CUnit allocation pointer
+const SPRITE_POOL_ID_EPD = EPD(0x629D98 + 8);  // CSprite+0x08 (spriteId low 16b), stride 9 dwords
+const SPRITE_STRIDE_EPD  = 9;
+const SPRITE_POOL_COUNT  = 2500;
+
+// Scene IDs & phase timing
+const SCENE_HOOK  = 1; // [H] Stock 1.4s -> Beta 1997 combat Queen (7-tile volley into Tanks + Nexus)
+const SCENE_TURNS = 2; // [J] GfxTurns=0 (2.5s) -> GfxTurns=1 (2.5s) 360 mixed combat
+const SCENE_SIEGE = 3; // [K] Ensnare + Spawn Broodlings + 8-Queen 6-7 tile outer-ring encirclement
+const STOCK_HOLD_TICKS = 34; // ~1.42s
+const TURNS0_TICKS     = 60; // ~2.50s
+
+// Synchronized key virtual codes: [H]=0x48, [J]=0x4A, [K]=0x4B
+const KEY_VKS = [0x48, 0x4A, 0x4B];
+const INPUT   = Db(8);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Active actor pools
+const MAX_QUEENS  = 8;
+const MAX_ENEMIES = 12;
+
+const queens      = EUDArray(MAX_QUEENS);
+const queenHomeX  = EUDArray(MAX_QUEENS);
+const queenHomeY  = EUDArray(MAX_QUEENS);
+const enemies     = EUDArray(MAX_ENEMIES);
+const enemyIsAir  = EUDArray(MAX_ENEMIES);
+const enemyIsBldg = EUDArray(MAX_ENEMIES);
+const enemyPrevH  = EUDArray(MAX_ENEMIES);
+const enemyDead   = EUDArray(MAX_ENEMIES);
+
+// Scene 1 [H]: 5 Queens on west (wx 828..864) vs 4 Siege Tanks + 1 Nexus on east (wx 1048..1152)
+// 6.4-9.0 tile unobstructed white-snow flight corridor inside 8-tile edge-to-edge weapon range (256px).
+const S1_Q_CNT = 5;
+const S1_Q_X   = [828, 844, 864, 844, 828];
+const S1_Q_Y   = [876, 912, 944, 976, 1012];
+const S1_Q_TGT = [0, 1, 4, 2, 3];
+
+const S1_E_CNT = 5;
+// 0..3 Siege Tanks, 4 Protoss Nexus (4x3 tile aligned at 36*32=1152, 29.5*32=944)
+const S1_E_UID = [5, 5, 5, 5, 154];
+const S1_E_X   = [1060, 1048, 1048, 1060, 1152];
+const S1_E_Y   = [872,  916,  972,  1016, 944];
+
+// Scene 2 [J]: 6 central Queens vs 360-deg perimeter ring of 5 ground (3 Dragoons + 2 Tanks)
+//              + 5 air (2 Battlecruisers + 3 Scouts), all 6.0-7.5 tiles away inside safe viewport.
+const S2_Q_CNT = 6;
+const S2_Q_X   = [1002, 1046, 1062, 1046, 1002, 986];
+const S2_Q_Y   = [922,  922,  942,  962,  962,  942];
+const S2_Q_DIR = [216,  40,   64,   88,   168,  192];
+const S2_Q_TGT = [2,    3,    1,    5,    4,    0];
+
+const S2_E_CNT = 10;
+// 0..1 Battlecruisers (W/E), 2 Tank (NW), 3 Dragoon (NE), 4 Dragoon (SW), 5 Tank (SE),
+// 6..7 Scouts (NNW/NNE), 8 Dragoon (SSW), 9 Scout (SSE)
+const S2_E_UID = [12, 12,  5, 66, 66, 5,  70, 70, 66, 70];
+const S2_E_X   = [
+    796,  1252,
+    824,  1224, 824,  1224,
+    908,  1140, 908,  1140
+];
+const S2_E_Y   = [
+    942,  942,
+    868,  868,  1016, 1016,
+    860,  860,  1020, 1020
+];
+
+// Scene 3 [K]: 8 outer-ring Queens (wx 796..1252, wy 858..1008) maintaining 6-7 tile standoff
+//              around central garrison of 4 Siege Tanks + 4 Dragoons + 2 Scouts = 10 enemies.
+const S3_Q_CNT = 8;
+const S3_Q_X   = [796, 836, 916, 1132, 1212, 1252, 1212, 836];
+const S3_Q_Y   = [940, 872, 858, 858,  872,  940,  1008, 1008];
+const S3_Q_DIR = [64,  88,  104, 152,  168,  192,  216,  40];
+const S3_Q_TGT = [2,   3,   5,   4,    2,    3,    2,    3];
+
+const S3_E_CNT = 10;
+// 0..1 Siege Tanks (Spawn Broodlings targets), 2..5 Dragoons, 6..7 Siege Tanks, 8..9 Scouts (air)
+const S3_E_UID = [5, 5,  66, 66, 66, 66,  5, 5,  70, 70];
+const S3_E_X   = [
+    996,  1052,
+    976,  1072, 976,  1072,
+    1024, 1024,
+    1004, 1044
+];
+const S3_E_Y   = [
+    940,  940,
+    912,  912,  968,  968,
+    906,  974,
+    936,  944
+];
+
+const ENSNARE0_X = 1000;
+const ENSNARE0_Y = 940;
+const ENSNARE1_X = 1048;
+const ENSNARE1_Y = 940;
+
+// Stage state & telemetry (exported to P8 Deaths 200..227)
+var tick               = 0;
+var scene              = 0;
+var sceneAge           = 0;
+var ready              = 0;
+var request            = 0;
+var pendingScene       = 0;
+var betaOn             = 0;
+
+var queenCount         = 0;
+var queensAlive        = 0;
+var enemyTotal         = 0;
+var enemiesAlive       = 0;
+
+var stockDmg           = 0;
+var betaDmg            = 0;
+var gndKills           = 0;
+var airKills           = 0;
+var totalKills         = 0;
+
+var spr360Now          = 0;
+var spr360Peak         = 0;
+var spr360Ticks        = 0;
+var stockSpr360Peak    = 0;
+var turns0Spr360Ticks  = 0;
+var turns1Spr360Ticks  = 0;
+
+var spr365Now          = 0;
+var spr365Peak         = 0;
+var spr365Ticks        = 0;
+
+var broodlingsPeak     = 0;
+var ensnaredPeak       = 0;
+var spellsOrdered      = 0;
+var sceneSwitches      = 0;
+var errors             = 0;
+var maxQueenDrift      = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(CAM, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(CAM);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function setFacingHold(u, dir256) {
+    if (!T.isAlive(u)) return;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function issueAttack(u, target) {
+    if (!T.isAlive(u) || !T.isAlive(target)) return;
+    wwrite(u + 0x58, wread(target + 0x28));
+    wwrite(u + 0x5A, wread(target + 0x2A));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ATTACK);
+}
+
+function issueCastTarget(u, orderId, target) {
+    if (!T.isAlive(u) || !T.isAlive(target)) return;
+    wwrite(u + 0xA2, 200 * 256);
+    wwrite(u + 0x58, wread(target + 0x28));
+    wwrite(u + 0x5A, wread(target + 0x2A));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, orderId);
+}
+
+function issueCastPoint(u, orderId, tx, ty) {
+    if (!T.isAlive(u)) return;
+    wwrite(u + 0xA2, 200 * 256);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, orderId);
+}
+
+// Synchronized key relay via unused P7/P8 alliance bits ([H]=1, [J]=2, [K]=3).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + KEY_VKS[k]) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+// Single-pass CSprite pool scan tracking BOTH spr#360 (Parasite worms) & spr#365 (green acid rings).
+function pollBetaSprites() {
+    var c360 = 0;
+    var c365 = 0;
+    var epd = SPRITE_POOL_ID_EPD;
+    for (var s = 0; s < SPRITE_POOL_COUNT; s++) {
+        if (MemoryXEPD(epd, Exactly, T.SPR_PARASITE, 0xFFFF)) {
+            c360 += 1;
+        } else if (MemoryXEPD(epd, Exactly, T.SPR_IMPACT, 0xFFFF)) {
+            c365 += 1;
+        }
+        epd += SPRITE_STRIDE_EPD;
+    }
+
+    spr360Now = c360;
+    if (c360 > spr360Peak) spr360Peak = c360;
+    if (c360 > 0) {
+        spr360Ticks += 1;
+        if (betaOn != 0) {
+            if (T.turnsEnabled == 0) turns0Spr360Ticks += 1;
+            else turns1Spr360Ticks += 1;
+        }
+    }
+    if (betaOn == 0 && c360 > stockSpr360Peak) stockSpr360Peak = c360;
+
+    spr365Now = c365;
+    if (c365 > spr365Peak) spr365Peak = c365;
+    if (c365 > 0) spr365Ticks += 1;
+}
+
+// Count live Broodlings (uid 40) owned by P1 (spawned by Queen's native Spawn Broodlings spell).
+function pollBroodlings() {
+    var cnt = 0;
+    var u = dwread(UNIT_HEAD_P1);
+    var guard = 0;
+    while (u != 0 && guard < 128) {
+        guard += 1;
+        if (T.isAlive(u) != 0 && wread(u + 0x64) == UID_BROODLING) {
+            cnt += 1;
+        }
+        var nxt = dwread(u + 0x6C);
+        if (nxt == u) break;
+        u = nxt;
+    }
+    if (cnt > broodlingsPeak) broodlingsPeak = cnt;
+}
+
+function clearScene() {
+    RemoveUnit(UID_QUEEN,     P1);
+    RemoveUnit(UID_BROODLING, P1);
+    RemoveUnit(UID_TANK,      P2);
+    RemoveUnit(UID_BC,        P2);
+    RemoveUnit(UID_DRAGOON,   P2);
+    RemoveUnit(UID_SCOUT,     P2);
+    RemoveUnit(UID_NEXUS,     P2);
+
+    for (var i = 0; i < MAX_QUEENS; i++) {
+        queens[i]     = 0;
+        queenHomeX[i] = 0;
+        queenHomeY[i] = 0;
+    }
+    for (var e = 0; e < MAX_ENEMIES; e++) {
+        enemies[e]     = 0;
+        enemyIsAir[e]  = 0;
+        enemyIsBldg[e] = 0;
+        enemyPrevH[e]  = 0;
+        enemyDead[e]   = 0;
+    }
+
+    queenCount        = 0;
+    queensAlive       = 0;
+    enemyTotal        = 0;
+    enemiesAlive      = 0;
+    stockDmg          = 0;
+    betaDmg           = 0;
+    gndKills          = 0;
+    airKills          = 0;
+    totalKills        = 0;
+    spr360Now         = 0;
+    spr360Peak        = 0;
+    spr360Ticks       = 0;
+    stockSpr360Peak   = 0;
+    turns0Spr360Ticks = 0;
+    turns1Spr360Ticks = 0;
+    spr365Now         = 0;
+    spr365Peak        = 0;
+    spr365Ticks       = 0;
+    broodlingsPeak    = 0;
+    ensnaredPeak      = 0;
+    spellsOrdered     = 0;
+    maxQueenDrift     = 0;
+}
+
+function spawnQueenAt(slot, x, y, facing) {
+    var q = spawnUnit(UID_QUEEN, P1, x, y, 4);
+    queens[slot] = q;
+    if (q != 0) {
+        dwwrite(q + 0xDC, dwread(q + 0xDC) | INVINCIBLE);
+        wwrite(q + 0xA2, 200 * 256);
+        setFacingHold(q, facing);
+        queenHomeX[slot] = wread(q + 0x28);
+        queenHomeY[slot] = wread(q + 0x2A);
+    }
+    return q;
+}
+
+function registerEnemy(slot, uid, x, y, hpOverride, shOverride, facing) {
+    var isBldg = (uid == UID_NEXUS) ? 1 : 0;
+    var rad = (isBldg != 0) ? 64 : 4;
+    var u = spawnUnit(uid, P2, x, y, rad);
+    enemies[slot] = u;
+    if (u == 0) return;
+
+    if (hpOverride > 0) dwwrite(u + 0x08, hpOverride * 256);
+    if (shOverride >= 0) dwwrite(u + 0x60, shOverride * 256);
+
+    var isAir = (uid == UID_BC || uid == UID_SCOUT) ? 1 : 0;
+    enemyIsAir[slot]  = isAir;
+    enemyIsBldg[slot] = isBldg;
+    enemyPrevH[slot]  = (dwread(u + 0x08) + dwread(u + 0x60)) / 256;
+    enemyDead[slot]   = 0;
+
+    // Silence enemy weapon immediately so audio stays pure ZQuFir00.wav + explo2.grp.
+    bwrite(u + 0x55, 100);
+    bwrite(u + 0x56, 100);
+    var sub = dwread(u + 0x70);
+    if (sub != 0) {
+        bwrite(sub + 0x55, 100);
+        bwrite(sub + 0x56, 100);
+    }
+    if (isBldg == 0) {
+        setFacingHold(u, facing);
+    }
+}
+
+function beginScene(n) {
+    scene = n;
+    sceneAge = 0;
+    sceneSwitches += 1;
+    clearScene();
+    pendingScene = n;
+    aimCamera();
+}
+
+function buildPendingScene() {
+    var n = pendingScene;
+    pendingScene = 0;
+
+    if (n == SCENE_HOOK) {
+        // Scene 1 [H]: pure Stock baseline (unarmed Queens) -> Beta 1997 restore at tick 34.
+        T.restoreStock();
+        betaOn = 0;
+
+        queenCount = S1_Q_CNT;
+        for (var i = 0; i < S1_Q_CNT; i++) {
+            spawnQueenAt(i, S1_Q_X[i], S1_Q_Y[i], 64);
+        }
+
+        enemyTotal = S1_E_CNT;
+        for (var e = 0; e < S1_E_CNT; e++) {
+            var euid = S1_E_UID[e];
+            // Tanks survive hit 1 so ZQuFir00.wav plays completely clean, then die on hit 2;
+            // Nexus takes 3 hits so all 5 targets fall cleanly inside the 3.2s Beta showcase window.
+            if (euid == UID_NEXUS) registerEnemy(e, euid, S1_E_X[e], S1_E_Y[e], 55, 30, 192);
+            else registerEnemy(e, euid, S1_E_X[e], S1_E_Y[e], 55, -1, 192);
+        }
+    } else if (n == SCENE_TURNS) {
+        // Scene 2 [J]: Beta ON with GfxTurns=0 (first 2.5s) -> flip GfxTurns=1 live mid-battle!
+        T.applyBetaQueen(0);
+        betaOn = 1;
+
+        queenCount = S2_Q_CNT;
+        for (var i = 0; i < S2_Q_CNT; i++) {
+            var q = spawnQueenAt(i, S2_Q_X[i], S2_Q_Y[i], S2_Q_DIR[i]);
+            if (q != 0) {
+                var cd = (i * 2) % 14;
+                bwrite(q + 0x55, cd);
+                bwrite(q + 0x56, cd);
+            }
+        }
+
+        enemyTotal = S2_E_CNT;
+        for (var e = 0; e < S2_E_CNT; e++) {
+            var euid = S2_E_UID[e];
+            // First 6 perimeter targets sustain 3 hits (live across GfxTurns=0 -> GfxTurns=1 flip),
+            // then remaining 4 targets (Scouts + Dragoon) fall to 2 hits during GfxTurns=1 finale.
+            if (e < 6) {
+                if (euid == UID_BC) registerEnemy(e, euid, S2_E_X[e], S2_E_Y[e], 78, -1, 64);
+                else if (euid == UID_TANK) registerEnemy(e, euid, S2_E_X[e], S2_E_Y[e], 84, -1, 64);
+                else registerEnemy(e, euid, S2_E_X[e], S2_E_Y[e], 45, 40, 64);
+            } else {
+                registerEnemy(e, euid, S2_E_X[e], S2_E_Y[e], 35, 25, 64);
+            }
+        }
+
+        // Aim each central Queen outward toward its compass target immediately.
+        for (var i = 0; i < S2_Q_CNT; i++) {
+            var tgt = enemies[S2_Q_TGT[i]];
+            if (tgt != 0) T.orderQueenAttack(queens[i], tgt);
+        }
+    } else {
+        // Scene 3 [K]: Beta ON (GfxTurns=1) + native Ensnare & Spawn Broodlings + 8-Queen outer ring!
+        T.applyBetaQueen(1);
+        betaOn = 1;
+
+        queenCount = S3_Q_CNT;
+        for (var i = 0; i < S3_Q_CNT; i++) {
+            var q = spawnQueenAt(i, S3_Q_X[i], S3_Q_Y[i], S3_Q_DIR[i]);
+            if (q != 0) {
+                var cd = (i * 2) % 14;
+                bwrite(q + 0x55, cd);
+                bwrite(q + 0x56, cd);
+            }
+        }
+
+        enemyTotal = S3_E_CNT;
+        for (var e = 0; e < S3_E_CNT; e++) {
+            var euid = S3_E_UID[e];
+            if (e < 2) registerEnemy(e, euid, S3_E_X[e], S3_E_Y[e], 150, -1, 64);
+            else if (euid == UID_DRAGOON) registerEnemy(e, euid, S3_E_X[e], S3_E_Y[e], 65, 45, 64);
+            else if (euid == UID_TANK) registerEnemy(e, euid, S3_E_X[e], S3_E_Y[e], 105, -1, 64);
+            else registerEnemy(e, euid, S3_E_X[e], S3_E_Y[e], 65, 35, 64);
+        }
+
+        // Outer-ring spells (range 288px >= 178..200px standoff -> cast right from outer ring!):
+        // Q0 & Q5 cast Spawn Broodlings on the two central Siege Tanks;
+        // Q1 & Q4 cast Ensnare over the central garrison;
+        // Q2, Q3, Q6, Q7 immediately start firing converging 32-dir Parasite volleys!
+        if (T.isAlive(queens[0]) != 0 && T.isAlive(enemies[0]) != 0) issueCastTarget(queens[0], ORD_BROODLING, enemies[0]);
+        if (T.isAlive(queens[5]) != 0 && T.isAlive(enemies[1]) != 0) issueCastTarget(queens[5], ORD_BROODLING, enemies[1]);
+        if (T.isAlive(queens[1]) != 0) issueCastPoint(queens[1], ORD_ENSNARE, ENSNARE0_X, ENSNARE0_Y);
+        if (T.isAlive(queens[4]) != 0) issueCastPoint(queens[4], ORD_ENSNARE, ENSNARE1_X, ENSNARE1_Y);
+        spellsOrdered = 4;
+
+        if (T.isAlive(queens[2]) != 0 && T.isAlive(enemies[5]) != 0) T.orderQueenAttack(queens[2], enemies[5]);
+        if (T.isAlive(queens[3]) != 0 && T.isAlive(enemies[4]) != 0) T.orderQueenAttack(queens[3], enemies[4]);
+        if (T.isAlive(queens[6]) != 0 && T.isAlive(enemies[2]) != 0) T.orderQueenAttack(queens[6], enemies[2]);
+        if (T.isAlive(queens[7]) != 0 && T.isAlive(enemies[3]) != 0) T.orderQueenAttack(queens[7], enemies[3]);
+    }
+
+    aimCamera();
+}
+
+function findEnemyForQueen(qIdx, skipTanks) {
+    if (enemyTotal == 0) return 0;
+    var start = (qIdx * 3) % enemyTotal;
+    for (var step = 0; step < enemyTotal; step++) {
+        var idx = (start + step) % enemyTotal;
+        if (skipTanks != 0 && idx < 2) continue;
+        if (enemyDead[idx] == 0 && T.isAlive(enemies[idx]) != 0) {
+            return enemies[idx];
+        }
+    }
+    return 0;
+}
+
+function stepCombatAI() {
+    // Keep enemy units stationary and silent so ZQuFir00.wav and explo2.grp rings play cleanly.
+    for (var e = 0; e < enemyTotal; e++) {
+        var eu = enemies[e];
+        if (enemyDead[e] != 0 || T.isAlive(eu) == 0) continue;
+        if (enemyIsBldg[e] == 0 && bread(eu + 0x4D) != ORD_HOLD) {
+            bwrite(eu + 0x4D, ORD_HOLD);
+        }
+        bwrite(eu + 0x55, 100);
+        bwrite(eu + 0x56, 100);
+        var sub = dwread(eu + 0x70);
+        if (sub != 0) {
+            bwrite(sub + 0x55, 100);
+            bwrite(sub + 0x56, 100);
+        }
+    }
+
+    // Scene 1 [H] Stock Baseline: attempt ground attacks -> unarmed stock Queens deal 0 damage & fire 0 shots.
+    if (scene == SCENE_HOOK && betaOn == 0) {
+        if (sceneAge == 4 || sceneAge == 16 || sceneAge == 26) {
+            for (var i = 0; i < queenCount; i++) {
+                var tgt = enemies[S1_Q_TGT[i]];
+                if (tgt != 0 && T.isAlive(tgt) != 0) issueAttack(queens[i], tgt);
+            }
+        }
+        return;
+    }
+
+    // Scene 3 [K]: protect the 2 Spawn Broodlings Tank targets until the slow-gliding spell hits & spawns Broodlings.
+    var skipTanks = (scene == SCENE_SIEGE && sceneAge < 55 && broodlingsPeak < 4) ? 1 : 0;
+
+    for (var q = 0; q < queenCount; q++) {
+        var qu = queens[q];
+        if (T.isAlive(qu) == 0) continue;
+
+        // Immediately rescue any carrierless Queen if target death flipped it to order 69.
+        T.guardCarrierlessQueen(qu);
+
+        if (scene == SCENE_SIEGE) {
+            var qOrd = bread(qu + 0x4D);
+            if (qOrd == ORD_BROODLING || qOrd == ORD_ENSNARE) continue;
+        }
+
+        var curOrd = bread(qu + 0x4D);
+        var curTgt = dwread(qu + 0x5C);
+
+        // Keep Queen hovering in order 64 state 3 firing at live in-range targets.
+        if (curOrd != T.ORD_INTERCEPT || T.isAlive(curTgt) == 0) {
+            var nt = findEnemyForQueen(q, skipTanks);
+            if (nt == 0) nt = findEnemyForQueen(q, 0);
+            if (nt != 0) {
+                T.orderQueenAttack(qu, nt);
+            } else if (curOrd != ORD_HOLD) {
+                setFacingHold(qu, 64);
+            }
+        }
+    }
+}
+
+function sampleTelemetry() {
+    var qa = 0;
+    for (var i = 0; i < queenCount; i++) {
+        var qu = queens[i];
+        if (T.isAlive(qu) != 0) {
+            qa += 1;
+            var qx = wread(qu + 0x28);
+            var qy = wread(qu + 0x2A);
+            var hx = queenHomeX[i];
+            var hy = queenHomeY[i];
+            var dx = (qx >= hx) ? (qx - hx) : (hx - qx);
+            var dy = (qy >= hy) ? (qy - hy) : (hy - qy);
+            var drift = (dx >= dy) ? dx : dy;
+            if (drift > maxQueenDrift) maxQueenDrift = drift;
+        }
+    }
+    queensAlive = qa;
+
+    var ea = 0;
+    var ensNow = 0;
+    for (var e = 0; e < enemyTotal; e++) {
+        if (enemyDead[e] != 0) continue;
+        var eu = enemies[e];
+        if (T.isAlive(eu) == 0) {
+            var lost = enemyPrevH[e];
+            enemyPrevH[e] = 0;
+            enemyDead[e]  = 1;
+            totalKills += 1;
+            if (enemyIsAir[e] != 0) airKills += 1;
+            else gndKills += 1;
+            if (betaOn == 0) stockDmg += lost;
+            else betaDmg += lost;
+            continue;
+        }
+        ea += 1;
+        // CUnit+0x116 = Ensnare Timer (>0 when ensnared)
+        if (bread(eu + 0x116) > 0) ensNow += 1;
+
+        var curH = (dwread(eu + 0x08) + dwread(eu + 0x60)) / 256;
+        if (curH < enemyPrevH[e]) {
+            var diff = enemyPrevH[e] - curH;
+            enemyPrevH[e] = curH;
+            if (betaOn == 0) stockDmg += diff;
+            else betaDmg += diff;
+        }
+    }
+    enemiesAlive = ea;
+    if (ensNow > ensnaredPeak) ensnaredPeak = ensNow;
+}
+
+function initStage() {
+    T.init();
+    T.restoreStock();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+    // Research Spawn Broodlings (tech 13) & Ensnare (tech 17) for P1.
+    bwrite(SC_TECH_RES + 13, 1);
+    bwrite(SC_TECH_RES + 17, 1);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible Supply Depots prevent victory/defeat across scene resets.
+    var a1 = spawnUnit(UID_DEPOT, P1, 160, 160, 8);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | INVINCIBLE);
+    var a2 = spawnUnit(UID_DEPOT, P2, 288, 160, 8);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | INVINCIBLE);
+
+    // Off-stage Map Revealers grant full battlefield vision.
+    spawnUnit(UID_REVEALER, P1, 640,  960,  16);
+    spawnUnit(UID_REVEALER, P1, 1408, 960,  16);
+    spawnUnit(UID_REVEALER, P1, 1024, 672,  16);
+    spawnUnit(UID_REVEALER, P1, 1024, 1280, 16);
+
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+    pollBetaSprites();
+    pollBroodlings();
+    readInput();
+
+    if (tick == 2) {
+        beginScene(SCENE_HOOK);
+        ready = 1;
+    }
+    if (scene == 0) return;
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        beginScene(r);
+        return;
+    }
+
+    if (pendingScene != 0) {
+        buildPendingScene();
+        sampleTelemetry();
+        return;
+    }
+
+    sceneAge += 1;
+
+    // Scene 1 [H]: unlock 1997 Beta Combat Queen right after 1.42s unarmed stock window.
+    if (scene == SCENE_HOOK && betaOn == 0 && sceneAge == STOCK_HOLD_TICKS) {
+        T.applyBetaQueen(1);
+        betaOn = 1;
+        for (var i = 0; i < queenCount; i++) {
+            var qu = queens[i];
+            if (T.isAlive(qu) == 0) continue;
+            var cd = (i * 3) % 14;
+            bwrite(qu + 0x55, cd);
+            bwrite(qu + 0x56, cd);
+            var tgt = enemies[S1_Q_TGT[i]];
+            if (tgt == 0 || T.isAlive(tgt) == 0) tgt = findEnemyForQueen(i, 0);
+            if (tgt != 0) T.orderQueenAttack(qu, tgt);
+        }
+    }
+
+    // Scene 2 [J]: flip images.dat[516].GfxTurns from 0 -> 1 live mid-battle!
+    if (scene == SCENE_TURNS && T.turnsEnabled == 0 && sceneAge == TURNS0_TICKS) {
+        T.setParasiteTurns(1);
+    }
+
+    stepCombatAI();
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, scene,                201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, betaOn,               203);
+    SetDeaths(P8, SetTo, T.isBetaApplied(),    204);
+    SetDeaths(P8, SetTo, T.isStockRestored(),  205);
+    SetDeaths(P8, SetTo, T.getParasiteTurns(), 206);
+    SetDeaths(P8, SetTo, queensAlive,          207);
+    SetDeaths(P8, SetTo, enemiesAlive,         208);
+    SetDeaths(P8, SetTo, stockDmg,             209);
+    SetDeaths(P8, SetTo, betaDmg,              210);
+    SetDeaths(P8, SetTo, gndKills,             211);
+    SetDeaths(P8, SetTo, airKills,             212);
+    SetDeaths(P8, SetTo, totalKills,           213);
+    SetDeaths(P8, SetTo, spr360Peak,           214);
+    SetDeaths(P8, SetTo, spr360Ticks,          215);
+    SetDeaths(P8, SetTo, stockSpr360Peak,      216);
+    SetDeaths(P8, SetTo, turns0Spr360Ticks,    217);
+    SetDeaths(P8, SetTo, turns1Spr360Ticks,    218);
+    SetDeaths(P8, SetTo, spr365Peak,           219);
+    SetDeaths(P8, SetTo, spr365Ticks,          220);
+    SetDeaths(P8, SetTo, broodlingsPeak,       221);
+    SetDeaths(P8, SetTo, ensnaredPeak,         222);
+    SetDeaths(P8, SetTo, spellsOrdered,        223);
+    SetDeaths(P8, SetTo, sceneSwitches,        224);
+    SetDeaths(P8, SetTo, sceneAge,             225);
+    SetDeaths(P8, SetTo, errors,               226);
+    SetDeaths(P8, SetTo, maxQueenDrift,        227);
+}
+
+function drawHud() {
+    observe();
+    if (scene == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == SCENE_HOOK) {
+        if (betaOn == 0) {
+            hud.printfAt(9, "\x03Beta Queen: \x07Stock (Unarmed, No Attack) \x04| Kills: {}/5", totalKills);
+        } else {
+            hud.printfAt(9, "\x03Beta Queen: \x07Combat Attack + 32-Dir Parasite \x04| Kills: {}/5", totalKills);
+        }
+        hud.printAt(10, "\x07[H] Stock vs Beta   \x04[J] Turns 0 vs 32-Dir   \x04[K] Spells & Siege");
+    } else if (scene == SCENE_TURNS) {
+        if (T.turnsEnabled == 0) {
+            hud.printfAt(9, "\x03Beta Queen: \x07Stock Locked North (0-Dir) \x04| Mixed Kills: {}/10", totalKills);
+        } else {
+            hud.printfAt(9, "\x03Beta Queen: \x0732-Dir Turning Unlocked (Air + Ground) \x04| Mixed Kills: {}/10", totalKills);
+        }
+        hud.printAt(10, "\x04[H] Stock vs Beta   \x07[J] Turns 0 vs 32-Dir   \x04[K] Spells & Siege");
+    } else {
+        hud.printfAt(9, "\x03Beta Queen: \x07Ensnare + Broodlings + 8-Queen Siege \x04| Kills: {}/10", totalKills);
+        hud.printAt(10, "\x04[H] Stock vs Beta   \x04[J] Turns 0 vs 32-Dir   \x07[K] Spells & Siege");
+    }
+
+    setcurpl(cp);
+}

@@ -1,0 +1,403 @@
+// Pure table-patch library for Cross-Race Terran Add-On Docking (zero HUD, zero spawning, zero key polling).
+//
+// Core engine mechanism:
+//   1) Place Add-On order requirements (Order 36) are completely empty by default, performing
+//      zero parent race or parent unit-type validation during placement, construction (SecOrder 37,
+//      addon Order 44), and final docking (parent+0xC0 = addon, addon+0x80 = parent).
+//   2) Protoss Nexus (154), Protoss Gateway (160), and Zerg Hatchery (131) all share the exact
+//      4x3 placement footprint (128x96 px) with Terran Command Center and Factory, so Comsat Station
+//      (107), Nuclear Silo (108), and Machine Shop (120) snap at (+128, +32) px from the host top left
+//      and automatically generate the dual 4x3 + 2x2 green placement snap grid.
+//   3) Attaching native Build Add-On command-card buttons (stock Build Add-On action and condition callbacks)
+//      to Nexus, Gateway, and Hatchery via three independent unused button buffers, and redirecting
+//      addon unit requirement offsets (units.dat[43]) to the existing parent-free [NoAddon, NotBusy]
+//      entry (index 331), enables live functional cross-race add-on docking with clean full restore.
+//   4) Only the Machine Shop needs the Zerg bit for creep placement. Train order 38
+//      skips Zerg producers, so the Silo must retain its original group flags.
+
+const UID_NUKE        = 14;
+const UID_SCANNER     = 33;
+const UID_LARVA       = 35;
+const UID_DT          = 61;
+const UID_PROBE       = 64;
+const UID_ZEALOT      = 65;
+const UID_DRAGOON     = 66;
+const UID_HT          = 67;
+const UID_REVEALER    = 101;
+const UID_COMSAT      = 107;
+const UID_SILO        = 108;
+const UID_DEPOT       = 109;
+const UID_MSHOP       = 120;
+const UID_HATCHERY    = 131;
+const UID_NEXUS       = 154;
+const UID_PYLON       = 156;
+const UID_GATEWAY     = 160;
+
+const ORD_PLACE_ADDON   = 36;
+const SEC_BUILD_ADDON   = 37;
+const ORD_BUILD_ADDON   = 44;
+const ORD_INIT_CREEP    = 101;
+
+// Logical table addresses
+const S_BUTTON_BASE   = 0x5187E8; // s_button[uid] (12B: count, BUTTON*, linked)
+const BTN_BUF_NEXUS   = 0x516630; // Unused 10-slot hero buffer (200B; Nexus uses 7 entries = 140B)
+const BTN_BUF_GATEWAY = 0x5166F8; // Unused  9-slot hero buffer (180B; Gateway uses 9 entries = 180B)
+const BTN_BUF_HATCHERY = 0x516D08; // 9 entries x 20 bytes, including Machine Shop
+const CUR_BTNSET      = 0x68C14C; // Active command-card refresh register (2B)
+
+const UNIT_REQ_DAT    = 0x514178; // Unit requirement bytecode stream
+const UNIT_REQ_BASE   = 0x660A70; // units.dat[43] Dat Requirement Offset (2B x 228)
+const UNITS_GROUP     = 0x6637A0; // units.dat[44] (1B x 228)
+const BUILD_TIME_DAT  = 0x660428; // units.dat[42] Build Time (2B x 228)
+const PLR_AVAIL_BASE  = 0x57F27C; // Player Units available (1B x 228 x 12)
+
+const P1_UNIT_HEAD    = 0x6283F8;
+const P2_UNIT_HEAD    = 0x6283FC;
+const CLIENT_SEL_BASE = 0x6284B8; // 12-slot local selection group (4B x 12)
+
+// CUnit field offsets
+const OFF_HP          = 0x08;
+const OFF_SPRITE      = 0x0C;
+const OFF_X           = 0x28;
+const OFF_Y           = 0x2A;
+const OFF_OWNER       = 0x4C;
+const OFF_ORDER       = 0x4D;
+const OFF_UNIT_ID     = 0x64;
+const OFF_PLAYER_NEXT = 0x6C;
+const OFF_CONN_UNIT   = 0x80; // Addon -> Parent CUnit*
+const OFF_ENERGY      = 0xA2;
+const OFF_SEC_ORDER   = 0xA6;
+const OFF_ADDON_PTR   = 0xC0; // Parent -> Addon CUnit*
+const OFF_CREEP_TIMER = 0xCC; // Hatchery spread cooldown (1B, secondary order 102)
+const OFF_SILO_NUKE   = 0xD0; // Silo -> Armed Nuke CUnit*
+const OFF_SILO_READY  = 0xD4; // Silo -> hasNuke flag (1 when armed)
+const OFF_STATUS      = 0xDC;
+
+const STATUS_COMPLETED = 0x00000001;
+
+// Whitelisted command-card condition & action callbacks
+const COND_CAN_BUILD   = 0x00428E60;
+const COND_RALLY       = 0x00429520;
+const COND_CANCEL_TRN  = 0x00428530;
+const COND_CANCEL_ADD  = 0x00428920;
+
+const ACT_TRAIN        = 0x004234B0;
+const ACT_RALLY        = 0x004244A0;
+const ACT_BUILD_ADDON  = 0x00423D10;
+const ACT_CANCEL_TRN   = 0x00423490;
+const ACT_CANCEL_ADD   = 0x004232D0;
+
+const ICON_RALLY       = 286;
+const ICON_CANCEL      = 236;
+
+// Vanilla index 331 in 0x514178 holds [0xFF0C (HasNoAddon), 0xFF07 (NotBusy), 0xFFFF (End)]
+const REQ_ADDON_ANY_PARENT = 331;
+
+const FAST_ADDON_TIME  = 28; // ~1.17s at Fastest (24fps)
+const FAST_NUKE_TIME   = 24; // ~1.00s at Fastest
+const FAST_ZEALOT_TIME = 28; // ~1.17s at Fastest
+
+const HOST_COUNT = 3;
+const HOST_UIDS  = [UID_NEXUS, UID_GATEWAY, UID_HATCHERY]; // All 4x3 (128x96)
+
+const ADDON_COUNT = 3;
+const ADDON_UIDS  = [107, 108, 120]; // Comsat Station, Nuclear Silo, Machine Shop
+
+const TIME_COUNT = 5;
+const TIME_UIDS  = [107, 108, 120, 14, 65];
+const TIME_VALS  = [28, 28, 28, 24, 28];
+
+const bakBtnCount  = EUDArray(3);
+const bakBtnPtr    = EUDArray(3);
+const bakBtnLink   = EUDArray(3);
+const bakAddonReq  = EUDArray(3);
+const bakBuildTime = EUDArray(5);
+const bakPlrAvail  = EUDArray(5);
+
+var bakMshopGroup = 0;
+var bakSiloGroup  = 0;
+var saved       = 0;
+var patchActive = 0;
+
+function writeButtonEntry(addr, pos, icon, condFn, actFn, condVar, actVar, enaStr, reqStr) {
+    dwwrite(addr + 0x00, pos + icon * 65536);
+    dwwrite(addr + 0x04, condFn);
+    dwwrite(addr + 0x08, actFn);
+    dwwrite(addr + 0x0C, condVar + actVar * 65536);
+    dwwrite(addr + 0x10, enaStr + reqStr * 65536);
+}
+
+function preInitUnitReqTable() {
+    // Populate units.dat[43] (228 entries) once so lazy engine initialization never reverts overrides.
+    if (wread(UNIT_REQ_BASE) == 0xFFFF) {
+        var idx = 1;
+        var key = wread(UNIT_REQ_DAT + 2);
+        for (var guard = 0; guard < 256; guard++) {
+            if (key == 0xFFFF) break;
+            if (key < 228) wwrite(UNIT_REQ_BASE + key * 2, idx + 1);
+            var cur = key;
+            for (var inner = 0; inner < 64; inner++) {
+                if (cur == 0xFFFF) break;
+                idx += 1;
+                cur = wread(UNIT_REQ_DAT + idx * 2);
+            }
+            idx += 1;
+            key = wread(UNIT_REQ_DAT + idx * 2);
+        }
+        for (var u = 0; u < 228; u++) {
+            if (wread(UNIT_REQ_BASE + u * 2) == 0xFFFF) {
+                wwrite(UNIT_REQ_BASE + u * 2, 0);
+            }
+        }
+    }
+}
+
+function saveDefaults() {
+    if (saved != 0) return;
+    preInitUnitReqTable();
+    for (var i = 0; i < HOST_COUNT; i++) {
+        var huid = HOST_UIDS[i];
+        bakBtnCount[i] = dwread(S_BUTTON_BASE + huid * 12 + 0);
+        bakBtnPtr[i]   = dwread(S_BUTTON_BASE + huid * 12 + 4);
+        bakBtnLink[i]  = dwread(S_BUTTON_BASE + huid * 12 + 8);
+    }
+    for (var j = 0; j < ADDON_COUNT; j++) {
+        var auid = ADDON_UIDS[j];
+        bakAddonReq[j] = wread(UNIT_REQ_BASE + auid * 2);
+    }
+    for (var k = 0; k < TIME_COUNT; k++) {
+        var tuid = TIME_UIDS[k];
+        bakBuildTime[k] = wread(BUILD_TIME_DAT + tuid * 2);
+        bakPlrAvail[k]  = bread(PLR_AVAIL_BASE + tuid);
+    }
+    bakMshopGroup = bread(UNITS_GROUP + UID_MSHOP);
+    bakSiloGroup  = bread(UNITS_GROUP + UID_SILO);
+    saved = 1;
+}
+
+function buildHostCommandCards() {
+    // 1) Nexus (154) — 7 entries in 0x516630:
+    //    Slot 1: Probe | Slot 5: Machine Shop | Slot 6: Rally | Slot 7: Comsat | Slot 8: Nuclear Silo | Slot 9: Cancel
+    writeButtonEntry(BTN_BUF_NEXUS +   0, 1, UID_PROBE,   COND_CAN_BUILD,  ACT_TRAIN,       UID_PROBE,  UID_PROBE,  599, 0);
+    writeButtonEntry(BTN_BUF_NEXUS +  20, 5, UID_MSHOP,   COND_CAN_BUILD,  ACT_BUILD_ADDON, UID_MSHOP,  UID_MSHOP,  663, 0);
+    writeButtonEntry(BTN_BUF_NEXUS +  40, 6, ICON_RALLY,  COND_RALLY,      ACT_RALLY,       0,          0,          672, 0);
+    writeButtonEntry(BTN_BUF_NEXUS +  60, 7, UID_COMSAT,  COND_CAN_BUILD,  ACT_BUILD_ADDON, UID_COMSAT, UID_COMSAT, 658, 0);
+    writeButtonEntry(BTN_BUF_NEXUS +  80, 8, UID_SILO,    COND_CAN_BUILD,  ACT_BUILD_ADDON, UID_SILO,   UID_SILO,   659, 0);
+    writeButtonEntry(BTN_BUF_NEXUS + 100, 9, ICON_CANCEL, COND_CANCEL_TRN, ACT_CANCEL_TRN,  0,          254,        693, 0);
+    writeButtonEntry(BTN_BUF_NEXUS + 120, 9, ICON_CANCEL, COND_CANCEL_ADD, ACT_CANCEL_ADD,  0,          0,          694, 0);
+
+    // 2) Gateway (160) — 9 entries in 0x5166F8:
+    //    Slot 1..4: Zealot/Dragoon/HT/DT | Slot 5: Machine Shop | Slot 6: Rally | Slot 7: Comsat | Slot 8: Nuclear Silo | Slot 9: Cancel
+    writeButtonEntry(BTN_BUF_GATEWAY +   0, 1, UID_ZEALOT,  COND_CAN_BUILD,  ACT_TRAIN,       UID_ZEALOT,  UID_ZEALOT,  600,    0);
+    writeButtonEntry(BTN_BUF_GATEWAY +  20, 2, UID_DRAGOON, COND_CAN_BUILD,  ACT_TRAIN,       UID_DRAGOON, UID_DRAGOON, 601,  719);
+    writeButtonEntry(BTN_BUF_GATEWAY +  40, 3, UID_HT,      COND_CAN_BUILD,  ACT_TRAIN,       UID_HT,      UID_HT,      602,  720);
+    writeButtonEntry(BTN_BUF_GATEWAY +  60, 4, UID_DT,      COND_CAN_BUILD,  ACT_TRAIN,       UID_DT,      UID_DT,     1293, 1296);
+    writeButtonEntry(BTN_BUF_GATEWAY +  80, 5, UID_MSHOP,   COND_CAN_BUILD,  ACT_BUILD_ADDON, UID_MSHOP,   UID_MSHOP,   663,    0);
+    writeButtonEntry(BTN_BUF_GATEWAY + 100, 6, ICON_RALLY,  COND_RALLY,      ACT_RALLY,       0,           0,           672,    0);
+    writeButtonEntry(BTN_BUF_GATEWAY + 120, 7, UID_COMSAT,  COND_CAN_BUILD,  ACT_BUILD_ADDON, UID_COMSAT,  UID_COMSAT,  658,    0);
+    writeButtonEntry(BTN_BUF_GATEWAY + 140, 8, UID_SILO,    COND_CAN_BUILD,  ACT_BUILD_ADDON, UID_SILO,    UID_SILO,    659,    0);
+    writeButtonEntry(BTN_BUF_GATEWAY + 160, 9, ICON_CANCEL, COND_CANCEL_TRN, ACT_CANCEL_TRN,  0,           254,         693,    0);
+
+    // 3) Copy stock Hatchery callbacks verbatim, reserving slot 8 before any slot 9 entries.
+    var stockCount = bakBtnCount[2];
+    var stockPtr = bakBtnPtr[2];
+    var count = 0;
+    var shopAddr = 0;
+    if (stockCount <= 8 && stockPtr != 0) {
+        for (var i = 0; i < stockCount; i++) {
+            var src = stockPtr + i * 20;
+            var pos = wread(src);
+            if (pos == 8) continue;
+            if (pos == 9 && shopAddr == 0) {
+                shopAddr = BTN_BUF_HATCHERY + count * 20;
+                count += 1;
+            }
+            var dst = BTN_BUF_HATCHERY + count * 20;
+            for (var offset = 0; offset < 20; offset += 4) {
+                dwwrite(dst + offset, dwread(src + offset));
+            }
+            count += 1;
+        }
+    }
+    if (shopAddr == 0) {
+        shopAddr = BTN_BUF_HATCHERY + count * 20;
+        count += 1;
+    }
+    writeButtonEntry(shopAddr, 8, UID_MSHOP, COND_CAN_BUILD, ACT_BUILD_ADDON, UID_MSHOP, UID_MSHOP, 663, 0);
+    if (count < 9) {
+        writeButtonEntry(BTN_BUF_HATCHERY + count * 20, 9, ICON_CANCEL, COND_CANCEL_ADD, ACT_CANCEL_ADD, 0, 0, 694, 0);
+        count += 1;
+    }
+    return count;
+}
+
+function enableCrossRaceAddons() {
+    saveDefaults();
+    var hatchCount = buildHostCommandCards();
+
+    dwwrite(S_BUTTON_BASE + UID_NEXUS * 12 + 0,    7);
+    dwwrite(S_BUTTON_BASE + UID_NEXUS * 12 + 4,    BTN_BUF_NEXUS);
+    dwwrite(S_BUTTON_BASE + UID_NEXUS * 12 + 8,    0xFFFF);
+
+    dwwrite(S_BUTTON_BASE + UID_GATEWAY * 12 + 0,  9);
+    dwwrite(S_BUTTON_BASE + UID_GATEWAY * 12 + 4,  BTN_BUF_GATEWAY);
+    dwwrite(S_BUTTON_BASE + UID_GATEWAY * 12 + 8,  0xFFFF);
+
+    dwwrite(S_BUTTON_BASE + UID_HATCHERY * 12 + 0, hatchCount);
+    dwwrite(S_BUTTON_BASE + UID_HATCHERY * 12 + 4, BTN_BUF_HATCHERY);
+    dwwrite(S_BUTTON_BASE + UID_HATCHERY * 12 + 8, 0xFFFF);
+
+    bwrite(UNITS_GROUP + UID_MSHOP, bakMshopGroup | 1);
+
+    for (var j = 0; j < ADDON_COUNT; j++) {
+        var auid = ADDON_UIDS[j];
+        wwrite(UNIT_REQ_BASE + auid * 2, REQ_ADDON_ANY_PARENT);
+    }
+    for (var k = 0; k < TIME_COUNT; k++) {
+        var tuid = TIME_UIDS[k];
+        wwrite(BUILD_TIME_DAT + tuid * 2, TIME_VALS[k]);
+        bwrite(PLR_AVAIL_BASE + tuid, 1);
+    }
+
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    patchActive = 1;
+    return 1;
+}
+
+function maintainCrossRaceAddons() {
+    if (patchActive == 0) return;
+    for (var j = 0; j < ADDON_COUNT; j++) {
+        var auid = ADDON_UIDS[j];
+        if (wread(UNIT_REQ_BASE + auid * 2) != REQ_ADDON_ANY_PARENT) {
+            wwrite(UNIT_REQ_BASE + auid * 2, REQ_ADDON_ANY_PARENT);
+        }
+    }
+    for (var k = 0; k < TIME_COUNT; k++) {
+        var tuid = TIME_UIDS[k];
+        if (bread(PLR_AVAIL_BASE + tuid) != 1) {
+            bwrite(PLR_AVAIL_BASE + tuid, 1);
+        }
+    }
+}
+
+function disableCrossRaceAddons() {
+    if (saved == 0) return 0;
+    patchActive = 0;
+    bwrite(UNITS_GROUP + UID_MSHOP, bakMshopGroup);
+    for (var i = 0; i < HOST_COUNT; i++) {
+        var huid = HOST_UIDS[i];
+        dwwrite(S_BUTTON_BASE + huid * 12 + 0, bakBtnCount[i]);
+        dwwrite(S_BUTTON_BASE + huid * 12 + 4, bakBtnPtr[i]);
+        dwwrite(S_BUTTON_BASE + huid * 12 + 8, bakBtnLink[i]);
+    }
+    for (var j = 0; j < ADDON_COUNT; j++) {
+        var auid = ADDON_UIDS[j];
+        wwrite(UNIT_REQ_BASE + auid * 2, bakAddonReq[j]);
+    }
+    for (var k = 0; k < TIME_COUNT; k++) {
+        var tuid = TIME_UIDS[k];
+        wwrite(BUILD_TIME_DAT + tuid * 2, bakBuildTime[k]);
+        bwrite(PLR_AVAIL_BASE + tuid, bakPlrAvail[k]);
+    }
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+function isPatchReady() {
+    if (patchActive == 0) return 0;
+    if (bread(UNITS_GROUP + UID_MSHOP) != (bakMshopGroup | 1)) return 0;
+    if (bread(UNITS_GROUP + UID_SILO) != bakSiloGroup) return 0;
+    if (dwread(S_BUTTON_BASE + UID_NEXUS * 12 + 4) != BTN_BUF_NEXUS) return 0;
+    if (dwread(S_BUTTON_BASE + UID_GATEWAY * 12 + 4) != BTN_BUF_GATEWAY) return 0;
+    if (dwread(S_BUTTON_BASE + UID_HATCHERY * 12 + 4) != BTN_BUF_HATCHERY) return 0;
+    if (wread(UNIT_REQ_BASE + UID_COMSAT * 2) != REQ_ADDON_ANY_PARENT) return 0;
+    if (wread(UNIT_REQ_BASE + UID_SILO * 2) != REQ_ADDON_ANY_PARENT) return 0;
+    if (wread(UNIT_REQ_BASE + UID_MSHOP * 2) != REQ_ADDON_ANY_PARENT) return 0;
+    return 1;
+}
+
+function isVanillaRestored() {
+    if (saved == 0 || patchActive != 0) return 0;
+    if (bread(UNITS_GROUP + UID_MSHOP) != bakMshopGroup) return 0;
+    if (bread(UNITS_GROUP + UID_SILO) != bakSiloGroup) return 0;
+    for (var i = 0; i < HOST_COUNT; i++) {
+        var huid = HOST_UIDS[i];
+        if (dwread(S_BUTTON_BASE + huid * 12 + 0) != bakBtnCount[i]) return 0;
+        if (dwread(S_BUTTON_BASE + huid * 12 + 4) != bakBtnPtr[i]) return 0;
+        if (dwread(S_BUTTON_BASE + huid * 12 + 8) != bakBtnLink[i]) return 0;
+    }
+    for (var j = 0; j < ADDON_COUNT; j++) {
+        var auid = ADDON_UIDS[j];
+        if (wread(UNIT_REQ_BASE + auid * 2) != bakAddonReq[j]) return 0;
+    }
+    for (var k = 0; k < TIME_COUNT; k++) {
+        var tuid = TIME_UIDS[k];
+        if (wread(BUILD_TIME_DAT + tuid * 2) != bakBuildTime[k]) return 0;
+    }
+    return 1;
+}
+
+// --- Read-only unit inspection helpers ---
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + OFF_ORDER) == 0) return 0;
+    if (dwread(u + OFF_HP) == 0) return 0;
+    if (dwread(u + OFF_SPRITE) == 0) return 0;
+    return 1;
+}
+
+function isCompleted(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + OFF_STATUS) & STATUS_COMPLETED) != 0) return 1;
+    return 0;
+}
+
+function isDockedPair(parent, addon) {
+    if (!isAlive(parent) || !isCompleted(addon)) return 0;
+    if (dwread(parent + OFF_ADDON_PTR) != addon) return 0;
+    if (dwread(addon + OFF_CONN_UNIT) != parent) return 0;
+    return 1;
+}
+
+function isSiloArmed(silo) {
+    if (!isCompleted(silo)) return 0;
+    if (dwread(silo + OFF_SILO_READY) == 1) return 1;
+    return 0;
+}
+
+function getUnitId(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + OFF_UNIT_ID);
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + OFF_ORDER);
+}
+
+function getSecOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + OFF_SEC_ORDER);
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + OFF_X);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + OFF_Y);
+}
+
+function countSelectedBuildings() {
+    var cnt = 0;
+    for (var s = 0; s < 12; s++) {
+        var u = dwread(CLIENT_SEL_BASE + s * 4);
+        if (u != 0 && isAlive(u) && getUnitId(u) >= 106) {
+            cnt += 1;
+        }
+    }
+    return cnt;
+}

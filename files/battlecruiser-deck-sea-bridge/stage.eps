@@ -1,0 +1,471 @@
+// One strait, two equal crossings. The same squad, the same ships and the same enemy on both.
+//   Top    : the ships simply hover there. The squad stays on the shore.
+//   Bottom : the ships carry the road. The squad runs over their backs, fights from the decks,
+//            loses the middle ship and lands when a spare one fills the gap.
+//   [L] Restart
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_DST  = $L("Location 2");
+const LOC_FROM = $L("Location 3");
+const LOC_WALL = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const PLAYER_T  = 0x57EEE8;
+const GROUND_WEAPON = 0x6636B8;   // Units.dat - Ground Weapon
+const AIR_WEAPON    = 0x6616E0;   // Units.dat - Air Weapon
+const NO_WEAPON = 130;
+const KEY_L = 0x4C;
+
+const UID_MARINE  = 0;
+const UID_SHIP    = 12;
+const UID_HYDRA   = 38;
+const UID_SCOURGE = 47;
+const UID_REVEALER = 101;
+const UID_DEPOT   = 109;
+const UID_BUNKER  = 125;
+const UID_WALL    = 156;
+const IMG_WALL    = 189;
+const INVINCIBLE  = 0x04000000;
+
+const CAM_X = 960;
+const CAM_Y = 208;
+const LANE_Y = [96, 224];
+const SHORE_W = 800;              // the sea lies between these two
+const SHORE_E = 1120;
+
+const GRID_X = 576;               // center of the first wall block
+const GRID_Y = 32;
+const GRID_COLS = 13;
+const GRID_ROWS = 6;
+
+// Each lane has its own two players in the same two colors, so no shot reaches the other lane.
+const SQUAD_OF = [3, 0];          // P4 top, P1 bottom
+const FOE_OF   = [2, 1];          // P3 top, P2 bottom
+
+const SHIPS  = 5;
+const SLOT_X = 832;               // first ship, then every 64 pixels
+const MIDDLE = 7;                 // third ship of the bottom row
+const SHIP_SPEED = 2048;
+const SHIP_PUSH  = 420;
+const LAYER_DECK = 2;
+
+const SQUAD   = 24;
+const ROW_DY  = [-20, 0, 20];     // three abreast, inside the width of one ship block
+const COL_STEP = 19;
+const FIRST_X  = 695;             // soldiers right of this go first, the others follow column by column
+
+const FOES    = 5;
+const FOE_X   = [1138, 1138, 1164, 1164, 1188];
+const FOE_DY  = [-16, 14, -16, 14, 0];
+const FOE_HP  = 18;
+const BUNKER_DY = [-32, 32];
+const BUNKER_HP = 180;
+const SCOURGES  = 5;
+
+// The raid starts when the first group is winning, so the gap always opens behind it.
+const RAID_FOES  = 2;             // enemies left when the raid starts
+const RAID_LATE  = 125;           // latest start after the first order
+const FOLLOW_AT  = 8;             // frames after the raid started
+const FOLLOW_GAP = 12;            // between two columns
+const SPARE_WAIT = 16;
+
+const hud   = StringBuffer(1024);
+const squad = EUDArray(48);       // 0..23 top, 24..47 bottom
+const past  = EUDArray(48);
+const foe   = EUDArray(12);
+const ship  = EUDArray(10);       // 0..4 top, 5..9 bottom
+const base  = EUDArray(2);
+const scourge = EUDArray(SCOURGES);
+var spare;
+
+// 0 waiting for a restart, 1 ships arrive, 2 crossing, 3 road cut, 4 spare arrives, 5 open again, 6 won
+var phase, sTick, tick, errors, camLeft, restarts, prevL, clearWait;
+var flicker, moveIn, landed, raidAt, steadyFrom, goAt, cutAt, againAt, wonAt, sentFollow, sentScourge;
+var crossTop, crossBot, lost, crossAtCut, openAtCut, openBefore, blockedMaxX, waitMaxX, crossAfter;
+var deckNow, deckMax, topMaxX, foeTop, foeBot, aliveBot;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function protect(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function expose(u) {
+    if (T.isAlive(u)) dwwrite(u + 0xDC, dwread(u + 0xDC) & ~INVINCIBLE);
+}
+
+function faceEast(u) {
+    if (u == 0) return;
+    bwrite(u + 0x21, 64);
+    bwrite(u + 0x23, 64);
+}
+
+function flyTo(u, x, y) {
+    if (T.isAlive(u) == 0) return;
+    boxLoc(LOC_FROM, wread(u + 0x28), wread(u + 0x2A), 2);
+    boxLoc(LOC_DST, x, y, 4);
+    Order(UID_SHIP, P1, LOC_FROM, Move, LOC_DST);
+}
+
+// Both lanes always get the same order in the same frame.
+function charge(x0, x1) {
+    for (var l = 0; l < 2; l++) {
+        var y = LANE_Y[l];
+        setloc(LOC_FROM, x0, y - 60, x1, y + 60);
+        boxLoc(LOC_DST, 1200, y, 4);
+        Order(UID_MARINE, SQUAD_OF[l], LOC_FROM, Attack, LOC_DST);
+    }
+}
+
+// A soldier who steps ashore makes room for the next one.
+function spreadOut(u, lane) {
+    const n = landed % 18;
+    landed += 1;
+    boxLoc(LOC_FROM, wread(u + 0x28), wread(u + 0x2A), 2);
+    var y = 304 - 20 * (n / 3);
+    if (lane == 0) y -= 192;
+    boxLoc(LOC_DST, 1180 - 22 * (n % 3), y, 4);
+    Order(UID_MARINE, SQUAD_OF[lane], LOC_FROM, Attack, LOC_DST);
+}
+
+// Everyone who already landed turns on the bunker.
+function storm() {
+    for (var l = 0; l < 2; l++) {
+        setloc(LOC_FROM, SHORE_E, LANE_Y[l] - 60, 1312, LANE_Y[l] + 95);
+        boxLoc(LOC_DST, 1190, LANE_Y[l] + BUNKER_DY[l], 4);
+        Order(UID_MARINE, SQUAD_OF[l], LOC_FROM, Attack, LOC_DST);
+    }
+}
+
+// The bunker is gone: the whole squad moves in and leaves the shore free for the last ones.
+function occupy() {
+    var n = 0;
+    for (var i = SQUAD; i < 48; i++) {
+        var u = squad[i];
+        if (T.isAlive(u) == 0) continue;
+        boxLoc(LOC_FROM, wread(u + 0x28), wread(u + 0x2A), 2);
+        boxLoc(LOC_DST, 1284 - 24 * (n % 5), 212 + 24 * (n / 5), 4);
+        if (past[i] == 0) boxLoc(LOC_DST, 1160, LANE_Y[1], 4);
+        else n += 1;
+        Order(UID_MARINE, P1, LOC_FROM, Move, LOC_DST);
+    }
+}
+
+function buildWalls() {
+    T.prepareWallType(UID_WALL, IMG_WALL);
+    for (var r = 0; r < GRID_ROWS; r++) {
+        for (var c = 0; c < GRID_COLS; c++) {
+            var wall = 0;
+            if (r == 2 || r == 5 || c == 0 || c == GRID_COLS - 1) wall = 1;
+            if (c >= 4 && c <= 8) wall = 1;
+            if (wall == 0) continue;
+            var x = GRID_X + 64 * c;
+            var y = GRID_Y + 64 * r;
+            var u = spawnU(UID_WALL, P1, x, y);
+            if (u == 0) continue;
+            boxLoc(LOC_WORK, x, y, 16);
+            GiveUnits(1, UID_WALL, P1, LOC_WORK, P12);
+            if (T.addWall(u) == 0) errors += 1;
+        }
+    }
+}
+
+function makeShip(x, y) {
+    var u = spawnU(UID_SHIP, P1, x, y);
+    if (u == 0) return 0;
+    protect(u);
+    faceEast(u);
+    dwwrite(u + 0x34, SHIP_SPEED);
+    wwrite(u + 0x48, SHIP_PUSH);
+    return u;
+}
+
+function startShow() {
+    phase = 1; sTick = 0; landed = 0; raidAt = 0; moveIn = 0; flicker = 0; steadyFrom = 0; goAt = 0; cutAt = 0; againAt = 0; wonAt = 0;
+    sentFollow = 0; sentScourge = 0; crossTop = 0; crossBot = 0; lost = 0; crossAtCut = 0;
+    openAtCut = 0; openBefore = 0; blockedMaxX = 0; waitMaxX = 0; crossAfter = 0; deckMax = 0; topMaxX = 0;
+    for (var l = 0; l < 2; l++) {
+        var y = LANE_Y[l];
+        for (var i = 0; i < SQUAD; i++) {
+            var m = spawnU(UID_MARINE, SQUAD_OF[l], 780 - COL_STEP * (i / 3), y + ROW_DY[i % 3]);
+            faceEast(m);
+            squad[l * SQUAD + i] = m;
+            past[l * SQUAD + i] = 0;
+        }
+        base[l] = spawnU(UID_BUNKER, FOE_OF[l], 1248, y + BUNKER_DY[l]);
+        if (base[l] != 0) dwwrite(base[l] + 0x08, BUNKER_HP * 256);
+        protect(base[l]);                  // both bunkers count only after the last landing
+        for (var i = 0; i < FOES; i++) {
+            var h = spawnU(UID_HYDRA, FOE_OF[l], FOE_X[i], y + FOE_DY[i]);
+            if (h != 0) dwwrite(h + 0x08, FOE_HP * 256);
+            foe[l * FOES + i] = h;
+        }
+        for (var i = 0; i < SHIPS; i++) ship[l * SHIPS + i] = makeShip(500 + 80 * i, y);
+    }
+    spare = makeShip(960, 424);
+    // The only difference between the lanes: these ships open walls and are drawn below feet.
+    for (var i = 0; i < SHIPS; i++) {
+        T.addShip(ship[SHIPS + i]);
+        T.lowerShip(ship[SHIPS + i], LAYER_DECK);
+    }
+    T.addShip(spare);
+    T.lowerShip(spare, LAYER_DECK);
+}
+
+function clearShow() {
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P4);
+    RemoveUnit(UID_HYDRA, P3);
+    RemoveUnit(UID_BUNKER, P3);
+    RemoveUnit(UID_SHIP, P1);
+    RemoveUnit(UID_HYDRA, P2);
+    RemoveUnit(UID_SCOURGE, P2);
+    RemoveUnit(UID_BUNKER, P2);
+    T.clearShips();
+    phase = 0;
+    clearWait = 6;
+}
+
+function initStage() {
+    bwrite(PLAYER_T + 36, 2);
+    for (var a = 0; a < 4; a++) {
+        for (var b = 0; b < 4; b++) {
+            var friend = 1;
+            if ((a == 0 && b == 1) || (a == 1 && b == 0)) friend = 0;
+            if ((a == 2 && b == 3) || (a == 3 && b == 2)) friend = 0;
+            bwrite(T.ALLIANCE + a * 12 + b, friend);
+        }
+    }
+    bwrite(GROUND_WEAPON + UID_SHIP, NO_WEAPON);   // the ships only carry
+    bwrite(AIR_WEAPON + UID_SHIP, NO_WEAPON);
+    buildWalls();
+    for (var i = 0; i < 3; i++) {
+        boxLoc(LOC_WORK,  704 + 256 * i, 200, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, 2752 + 256 * i, 200, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    protect(spawnU(UID_DEPOT, P1, 256, 1000));
+    protect(spawnU(UID_DEPOT, P2, 448, 1000));
+    protect(spawnU(UID_DEPOT, P3, 640, 1000));
+    protect(spawnU(UID_DEPOT, P4, 832, 1000));
+    camLeft = 5;
+    aimCamera();
+    startShow();
+}
+
+function launchScourges() {
+    sentScourge = 1;
+    for (var i = 0; i < SCOURGES; i++) {
+        scourge[i] = spawnU(UID_SCOURGE, P2, 1336 + 30 * i, 160);
+        protect(scourge[i]);
+    }
+    expose(ship[MIDDLE]);
+    setloc(LOC_FROM, 1300, 100, 1536, 220);
+    boxLoc(LOC_DST, SLOT_X + 128, LANE_Y[1], 4);
+    Order(UID_SCOURGE, P2, LOC_FROM, Attack, LOC_DST);
+}
+
+function watchSquads() {
+    var alive = 0;
+    var deck = 0;
+    waitMaxX = 0;
+    for (var i = 0; i < 48; i++) {
+        var u = squad[i];
+        if (T.isAlive(u) == 0) continue;
+        var x = wread(u + 0x28);
+        if (i < SQUAD) {
+            if (x > topMaxX) topMaxX = x;
+            if (x >= SHORE_E && past[i] == 0) { past[i] = 1; crossTop += 1; spreadOut(u, 0); }
+            continue;
+        }
+        alive += 1;
+        if (x >= SHORE_W && x < SHORE_E) deck += 1;
+        if (x < SLOT_X + 128 && x > waitMaxX) waitMaxX = x;
+        if (x >= SHORE_E && past[i] == 0) {
+            past[i] = 1;
+            crossBot += 1;
+            spreadOut(u, 1);
+            if (againAt != 0) crossAfter += 1;
+        }
+    }
+    aliveBot = alive;
+    deckNow = deck;
+    if (deck > deckMax) deckMax = deck;
+    foeTop = 0;
+    foeBot = 0;
+    for (var i = 0; i < FOES; i++) {
+        if (T.isAlive(foe[i])) foeTop += 1;
+        if (T.isAlive(foe[FOES + i])) foeBot += 1;
+    }
+}
+
+function countSquad() {
+    var n = 0;
+    for (var i = SQUAD; i < 48; i++) if (T.isAlive(squad[i])) n += 1;
+    return n;
+}
+
+// A ship that still slides could leave its block for a moment. Nobody starts before it has settled.
+function isParked(u, x, y) {
+    if (T.isAlive(u) == 0) return 0;
+    if (T.absDiff(wread(u + 0x28), x) > 8 || T.absDiff(wread(u + 0x2A), y) > 8) return 0;
+    return 1;
+}
+
+function countParked() {
+    var n = 0;
+    for (var i = 0; i < SHIPS; i++) n += isParked(ship[SHIPS + i], SLOT_X + 64 * i, LANE_Y[1]);
+    return n;
+}
+
+function runShow() {
+    if (sTick == 4) {
+        for (var i = 0; i < SHIPS; i++) {
+            flyTo(ship[i], SLOT_X + 64 * i, LANE_Y[0]);
+            flyTo(ship[SHIPS + i], SLOT_X + 64 * i, LANE_Y[1]);
+        }
+    }
+    if (steadyFrom != 0 && sTick >= steadyFrom) {
+        for (var i = 0; i < SHIPS * 2; i++) T.holdSteady(ship[i]);
+        if (againAt != 0) T.holdSteady(spare);
+    }
+    openBefore = T.countOpen();
+    const aliveBefore = countSquad();
+    T.updateWalls(LOC_WALL, UID_MARINE, P1, UID_HYDRA, P2);
+    const open = T.countOpen();
+    if ((phase == 2 && T.isAlive(ship[MIDDLE])) || phase >= 5) {
+        if (open < SHIPS) flicker += 1;
+    }
+    watchSquads();
+
+    if (phase == 1) {
+        if (open == SHIPS && countParked() == SHIPS) {
+            phase = 2; goAt = sTick;
+            steadyFrom = sTick;
+            charge(FIRST_X, SHORE_E);
+        }
+        return;
+    }
+    if (phase == 2) {
+        if (sentScourge != 0 && sentFollow < 3 && sTick >= raidAt + FOLLOW_AT + FOLLOW_GAP * sentFollow) {
+            const front = 685 - COL_STEP * sentFollow;
+            charge(front - 6, front + 6);
+            sentFollow += 1;
+        }
+        if (sentScourge == 0 && (foeBot <= RAID_FOES || sTick >= goAt + RAID_LATE)) { raidAt = sTick; launchScourges(); }
+        if (T.isAlive(ship[MIDDLE]) == 0) {
+            phase = 3; cutAt = sTick;
+            openAtCut = open;
+            lost = aliveBefore - aliveBot;
+            crossAtCut = crossBot;
+        }
+        return;
+    }
+    if (phase == 3) {
+        if (sTick == cutAt + SPARE_WAIT) { phase = 4; flyTo(spare, SLOT_X + 128, LANE_Y[1]); }
+        return;
+    }
+    if (phase == 4) {
+        blockedMaxX = waitMaxX;
+        if (isParked(spare, SLOT_X + 128, LANE_Y[1]) && T.wallIsOpenAt(SLOT_X + 128, LANE_Y[1])) {
+            phase = 5; againAt = sTick;
+            T.holdSteady(spare);
+            charge(600, SHORE_E - 8);
+            storm();
+            expose(base[0]);
+            expose(base[1]);
+        }
+        return;
+    }
+    if (phase >= 5) {
+        if (moveIn == 0 && T.isAlive(base[1]) == 0) moveIn = sTick;
+        if (moveIn != 0 && ((sTick - moveIn) & 15) == 0) occupy();
+        if (phase == 5 && foeBot == 0 && T.isAlive(base[1]) == 0 && crossAfter != 0 && crossBot >= SQUAD / 2) { phase = 6; wonAt = sTick; }
+    }
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0 && phase != 0) { restarts += 1; clearShow(); }
+    prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    sTick += 1;
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    readKeys();
+    if (phase == 0) {
+        T.updateWalls(LOC_WALL, UID_MARINE, P1, UID_HYDRA, P2);
+        clearWait -= 1;
+        if (clearWait == 0) startShow();
+        return;
+    }
+    runShow();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,            200);
+    SetDeaths(P8, SetTo, phase,           201);
+    SetDeaths(P8, SetTo, sTick,           202);
+    SetDeaths(P8, SetTo, errors,          203);
+    SetDeaths(P8, SetTo, T.wallCount,     204);
+    SetDeaths(P8, SetTo, T.countHidden(), 205);
+    SetDeaths(P8, SetTo, T.countOpen(),   206);
+    SetDeaths(P8, SetTo, crossTop,        207);
+    SetDeaths(P8, SetTo, crossBot,        208);
+    SetDeaths(P8, SetTo, topMaxX,         209);
+    SetDeaths(P8, SetTo, deckMax,         210);
+    SetDeaths(P8, SetTo, goAt,            211);
+    SetDeaths(P8, SetTo, cutAt,           212);
+    SetDeaths(P8, SetTo, againAt,         213);
+    SetDeaths(P8, SetTo, wonAt,           214);
+    SetDeaths(P8, SetTo, lost,            215);
+    SetDeaths(P8, SetTo, openAtCut,       217);
+    SetDeaths(P8, SetTo, blockedMaxX,     218);
+    SetDeaths(P8, SetTo, crossAfter,      219);
+    SetDeaths(P8, SetTo, foeTop,          220);
+    SetDeaths(P8, SetTo, foeBot,          221);
+    SetDeaths(P8, SetTo, aliveBot,        222);
+    SetDeaths(P8, SetTo, restarts,        223);
+    SetDeaths(P8, SetTo, raidAt,          226);
+    SetDeaths(P8, SetTo, deckNow,         227);
+    SetDeaths(P8, SetTo, T.pendCount,     224);
+    SetDeaths(P8, SetTo, flicker,         216);
+    SetDeaths(P8, SetTo, bread(T.ELEVATION + UID_SHIP), 225);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x03Top: \x04ships only, {} crossed   \x07Bottom: \x04ships are the road, {} crossed", crossTop, crossBot);
+    if (phase <= 1)      hud.printAt(10, "\x04Five ships line up over the sea            [L] Restart");
+    else if (phase == 2) hud.printAt(10, "\x07The squad runs across the decks            \x04[L] Restart");
+    else if (phase <= 4) hud.printAt(10, "\x03Middle ship down: the road is cut          \x04[L] Restart");
+    else                 hud.printAt(10, "\x07A spare ship fills the gap: road open again   \x04[L] Restart");
+    setcurpl(cp);
+}

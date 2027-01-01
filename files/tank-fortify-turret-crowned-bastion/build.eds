@@ -1,0 +1,8 @@
+[main]
+input: tank-fortify-turret-crowned-bastion-base.scx
+output: tank-fortify-turret-crowned-bastion.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

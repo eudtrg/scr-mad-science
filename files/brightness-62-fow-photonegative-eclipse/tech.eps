@@ -1,0 +1,35 @@
+// Photonegative Fog-of-War Eclipse via 1-byte Game Brightness overflow (0x657A9C = 62).
+//
+// StarCraft writes per-tile fog levels from 0x657A9C (1B, default 31):
+//   - Unexplored tile : 0
+//   - Explored fog    : brightness >> 1
+//   - Active vision   : brightness
+// Because the 32x32 horizontal fog ramp table only spans indices [0..31], writing 62 (0x3E) flips:
+//   - Explored fog (62 >> 1 = 31) -> index 31 (100% transparent full daylight)
+//   - Unexplored   (0)            -> index 0  (100% pitch black)
+//   - Active vision (62)          -> out-of-bounds zero .bss -> 100% pitch-black eclipse hole
+
+const GAME_BRIGHTNESS    = 0x657A9C;
+const BRIGHTNESS_NORMAL  = 31;
+const BRIGHTNESS_ECLIPSE = 62;
+
+var savedBrightness = BRIGHTNESS_NORMAL;
+var hasSaved        = 0;
+
+function setBrightness(val) {
+    if (hasSaved == 0) {
+        savedBrightness = bread(GAME_BRIGHTNESS);
+        hasSaved = 1;
+    }
+    bwrite(GAME_BRIGHTNESS, val);
+    return 1;
+}
+
+function restoreBrightness() {
+    if (hasSaved != 0) {
+        bwrite(GAME_BRIGHTNESS, savedBrightness);
+    } else {
+        bwrite(GAME_BRIGHTNESS, BRIGHTNESS_NORMAL);
+    }
+    return 1;
+}

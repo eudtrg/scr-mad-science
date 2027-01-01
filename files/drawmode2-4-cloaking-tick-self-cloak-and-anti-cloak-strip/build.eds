@@ -1,0 +1,8 @@
+[main]
+input: drawmode2-4-cloaking-tick-self-cloak-and-anti-cloak-strip-base.scx
+output: drawmode2-4-cloaking-tick-self-cloak-and-anti-cloak-strip.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

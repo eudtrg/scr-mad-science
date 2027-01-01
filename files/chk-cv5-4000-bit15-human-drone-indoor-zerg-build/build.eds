@@ -1,0 +1,8 @@
+[main]
+input: chk-cv5-4000-bit15-human-drone-indoor-zerg-build-base.scx
+output: chk-cv5-4000-bit15-human-drone-indoor-zerg-build.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

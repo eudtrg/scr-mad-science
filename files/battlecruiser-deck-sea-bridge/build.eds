@@ -1,0 +1,8 @@
+[main]
+input: battlecruiser-deck-sea-bridge-base.scx
+output: battlecruiser-deck-sea-bridge.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

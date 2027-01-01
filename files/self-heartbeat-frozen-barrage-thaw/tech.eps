@@ -1,0 +1,218 @@
+// Frozen barrage: one image script entry per channel controls the release of waiting orbs.
+//
+// 1. Hang. A new shot does not fly until its picture script says "go". The orb picture borrows the
+//    script of a small flyer. In state 0 without a signal, movement and lifetime countdown wait.
+//    The verification script checks 88 shots after 210 frames without a signal.
+// 2. Heartbeat. The body adds a shadow whose script adds a child image on the same orb.
+//    Each child adds the next one before ending while the channel is armed for waiting.
+// 3. Signal. The next child created on a released channel reads the missile script and signals
+//    its own orb. The stage measures the first drop in shot count, not individual launch times.
+// 4. Homing. The orb reads weapon behavior at creation and again on signal to start tracking.
+// 5. Hit. The missile script on the orb deals the damage once, everything ends, the shot is returned.
+//
+// Two beat pictures exist (58 and 59), each with its own chain script, so there are two channels.
+// An orb belongs to the channel that was armed when it was fired. Nothing else about it differs.
+
+const F_SPRITE  = 0x6CA318;  // flingy: sprite          (2 bytes)
+const F_SPEED   = 0x6C9EF8;  // flingy: top speed       (4 bytes)
+const F_ACCEL   = 0x6C9C78;  // flingy: acceleration    (2 bytes)
+const F_TURN    = 0x6C9E20;  // flingy: turn rate       (1 byte)
+const F_MOVE    = 0x6C9858;  // flingy: movement mode   (1 byte)
+const S_IMAGE   = 0x666160;  // sprite: image           (2 bytes)
+const S_VISIBLE = 0x665C48;  // sprite: shown at birth  (1 byte)
+const I_SCRIPT  = 0x66EC48;  // image: script           (4 bytes)
+const I_DRAW    = 0x669E28;  // image: drawing style    (1 byte)
+
+const W_FLINGY   = 0x656CA8; // 4 bytes
+const W_BEHAVIOR = 0x656670; // 1
+const W_LIFE     = 0x657040; // 1
+const W_EFFECT   = 0x6566F8; // 1
+const W_SPLASH_A = 0x656888; // 2
+const W_SPLASH_B = 0x6570C8; // 2
+const W_SPLASH_C = 0x657780; // 2
+const W_DAMAGE   = 0x656EB0; // 2
+const W_COOLDOWN = 0x656FB8; // 1
+const W_ANGLE    = 0x656990; // 1
+const W_RANGE    = 0x657470; // 4
+const W_AHEAD    = 0x657910; // 1
+const W_LIFT     = 0x656C20; // 1
+
+const SHOTS_IN_AIR = 0x64DEBC;
+
+const WEAPON     = 66;       // the Dragoon's gun
+const FLINGY_ORB = 173;
+const SPRITE_ORB = 510;
+const IMAGE_ORB  = 547;
+const IMAGE_SEED = 224;      // the shadow that the body script adds
+
+const SCRIPT_BODY    = 68;
+const SCRIPT_MISSILE = 257;
+
+const CH_A = 1;
+const CH_B = 2;
+const BEAT_A  = 59;  const CHAIN_A = 2;    // script 2 : wait 2, add image 59, end
+const BEAT_B  = 58;  const CHAIN_B = 17;   // script 17: wait 2, add image 58, end
+const SIGNAL_FRAMES = 6;
+const DRAW_UNSEEN   = 3;     // drawn like a cloaked enemy at zero distortion: nothing to see
+
+const M_SAVE    = 0;
+const M_RESTORE = 1;
+const M_CHECK   = 2;
+
+const saved = EUDArray(32);
+var savedCount = 0;
+var cursor, leftA, leftB;
+
+function cell(mode, addr, size) {
+    var i = cursor;
+    cursor += 1;
+    if (mode == M_RESTORE) {
+        var v = saved[i];
+        if (size == 4) dwwrite(addr, v);
+        else if (size == 2) wwrite(addr, v);
+        else bwrite(addr, v);
+        return 1;
+    }
+    var now = 0;
+    if (size == 4) now = dwread(addr);
+    else if (size == 2) now = wread(addr);
+    else now = bread(addr);
+    if (mode == M_SAVE) { saved[i] = now; return 1; }
+    if (now == saved[i]) return 1;
+    return 0;
+}
+
+// One list drives backup, restore and the check, so the three can never drift apart.
+function visitAll(mode) {
+    cursor = 0;
+    var good = 0;
+    good += cell(mode, F_SPRITE + FLINGY_ORB * 2, 2);
+    good += cell(mode, F_SPEED + FLINGY_ORB * 4, 4);
+    good += cell(mode, F_ACCEL + FLINGY_ORB * 2, 2);
+    good += cell(mode, F_TURN + FLINGY_ORB, 1);
+    good += cell(mode, F_MOVE + FLINGY_ORB, 1);
+    good += cell(mode, S_IMAGE + SPRITE_ORB * 2, 2);
+    good += cell(mode, S_VISIBLE + SPRITE_ORB, 1);
+    good += cell(mode, I_SCRIPT + IMAGE_ORB * 4, 4);
+    good += cell(mode, I_SCRIPT + IMAGE_SEED * 4, 4);
+    good += cell(mode, I_SCRIPT + BEAT_A * 4, 4);
+    good += cell(mode, I_SCRIPT + BEAT_B * 4, 4);
+    good += cell(mode, I_DRAW + BEAT_A, 1);
+    good += cell(mode, I_DRAW + BEAT_B, 1);
+    good += cell(mode, I_DRAW + IMAGE_SEED, 1);
+    good += cell(mode, W_FLINGY + WEAPON * 4, 4);
+    good += cell(mode, W_BEHAVIOR + WEAPON, 1);
+    good += cell(mode, W_LIFE + WEAPON, 1);
+    good += cell(mode, W_EFFECT + WEAPON, 1);
+    good += cell(mode, W_SPLASH_A + WEAPON * 2, 2);
+    good += cell(mode, W_SPLASH_B + WEAPON * 2, 2);
+    good += cell(mode, W_SPLASH_C + WEAPON * 2, 2);
+    good += cell(mode, W_DAMAGE + WEAPON * 2, 2);
+    good += cell(mode, W_COOLDOWN + WEAPON, 1);
+    good += cell(mode, W_ANGLE + WEAPON, 1);
+    good += cell(mode, W_RANGE + WEAPON * 4, 4);
+    good += cell(mode, W_AHEAD + WEAPON, 1);
+    good += cell(mode, W_LIFT + WEAPON, 1);
+    if (good == cursor) return 1;
+    return 0;
+}
+
+function backup() {
+    if (savedCount != 0) return;
+    visitAll(M_SAVE);
+    savedCount = cursor;
+}
+
+// Only call this while no orb is in the air.
+function restoreAll() {
+    if (savedCount == 0) return;
+    visitAll(M_RESTORE);
+    leftA = 0;
+    leftB = 0;
+}
+
+function isRestored() {
+    if (savedCount == 0) return 0;
+    return visitAll(M_CHECK);
+}
+
+// Orbs fired from now on listen to this channel.
+function arm(channel) {
+    if (channel == CH_A) dwwrite(I_SCRIPT + IMAGE_SEED * 4, CHAIN_A);
+    else                 dwwrite(I_SCRIPT + IMAGE_SEED * 4, CHAIN_B);
+}
+
+// Height above the shooter where the next orb is hung, 0..255 px.
+function setLift(px) {
+    bwrite(W_LIFT + WEAPON, px);
+}
+
+function install(damage) {
+    backup();
+    wwrite(F_SPRITE + FLINGY_ORB * 2, SPRITE_ORB);
+    dwwrite(F_SPEED + FLINGY_ORB * 4, 2304);
+    wwrite(F_ACCEL + FLINGY_ORB * 2, 120);
+    bwrite(F_TURN + FLINGY_ORB, 24);
+    bwrite(F_MOVE + FLINGY_ORB, 1);
+    wwrite(S_IMAGE + SPRITE_ORB * 2, IMAGE_ORB);
+    bwrite(S_VISIBLE + SPRITE_ORB, 1);
+
+    dwwrite(I_SCRIPT + IMAGE_ORB * 4, SCRIPT_BODY);
+    dwwrite(I_SCRIPT + BEAT_A * 4, CHAIN_A);
+    dwwrite(I_SCRIPT + BEAT_B * 4, CHAIN_B);
+    bwrite(I_DRAW + BEAT_A, DRAW_UNSEEN);
+    bwrite(I_DRAW + BEAT_B, DRAW_UNSEEN);
+    bwrite(I_DRAW + IMAGE_SEED, DRAW_UNSEEN);
+    arm(CH_A);
+
+    dwwrite(W_FLINGY + WEAPON * 4, FLINGY_ORB);
+    bwrite(W_BEHAVIOR + WEAPON, 1);      // fly to the target's current position
+    bwrite(W_LIFE + WEAPON, 255);
+    bwrite(W_EFFECT + WEAPON, 3);        // splash that spares the shooter's side
+    wwrite(W_SPLASH_A + WEAPON * 2, 24);
+    wwrite(W_SPLASH_B + WEAPON * 2, 34);
+    wwrite(W_SPLASH_C + WEAPON * 2, 46);
+    wwrite(W_DAMAGE + WEAPON * 2, damage);
+    bwrite(W_COOLDOWN + WEAPON, 250);    // the stage decides when each shooter may fire
+    bwrite(W_ANGLE + WEAPON, 128);
+    dwwrite(W_RANGE + WEAPON * 4, 640);
+    bwrite(W_AHEAD + WEAPON, 0);
+    setLift(0);
+}
+
+// The signal: one table cell per channel.
+function wake(channels) {
+    if ((channels & CH_A) != 0) { dwwrite(I_SCRIPT + BEAT_A * 4, SCRIPT_MISSILE); leftA = SIGNAL_FRAMES; }
+    if ((channels & CH_B) != 0) { dwwrite(I_SCRIPT + BEAT_B * 4, SCRIPT_MISSILE); leftB = SIGNAL_FRAMES; }
+}
+
+// Call once per frame. The signal closes by itself, so orbs fired later hang again.
+function step() {
+    if (leftA > 0) {
+        leftA -= 1;
+        if (leftA == 0) dwwrite(I_SCRIPT + BEAT_A * 4, CHAIN_A);
+    }
+    if (leftB > 0) {
+        leftB -= 1;
+        if (leftB == 0) dwwrite(I_SCRIPT + BEAT_B * 4, CHAIN_B);
+    }
+}
+
+function signalOpen() {
+    var n = 0;
+    if (dwread(I_SCRIPT + BEAT_A * 4) == SCRIPT_MISSILE) n += 1;
+    if (dwread(I_SCRIPT + BEAT_B * 4) == SCRIPT_MISSILE) n += 2;
+    return n;
+}
+
+function shotsInAir() {
+    return dwread(SHOTS_IN_AIR);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}

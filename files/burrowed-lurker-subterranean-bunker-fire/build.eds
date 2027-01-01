@@ -1,0 +1,8 @@
+[main]
+input: burrowed-lurker-subterranean-bunker-fire-base.scx
+output: burrowed-lurker-subterranean-bunker-fire.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

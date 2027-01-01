@@ -1,0 +1,8 @@
+[main]
+input: dragbox-elevation-index0-priority-magnet-base.scx
+output: dragbox-elevation-index0-priority-magnet.scx
+
+[main.eps]
+
+[freeze]
+freeze : 0

@@ -1,0 +1,431 @@
+// Two-panel stage: the same flag run on open sand, twice, with the same orders on both sides.
+//   Left : ordinary Goliaths (the hero type with the same body). They touch the red flag, nothing happens.
+//   Right: Goliaths that may carry. The first takes the flag, falls, and the second brings it home.
+//   [L] Restart
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_DST  = $L("Location 2");
+const LOC_UNIT = $L("Location 3");
+const LOC_BASE = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_L     = 0x4C;
+
+const UID_MARINE      = 0;
+const UID_GOLIATH     = 3;
+const UID_HERO        = 17;     // same body as the Goliath, but a type of its own
+const UID_REVEALER    = 101;
+const UID_FLAG_BEACON = 198;
+
+const ORD_ATTACK_UNIT = 10;
+
+const CAM_X = 1040;
+const CAM_Y = 992;
+const SHIFT = 352;              // left panel = right panel moved 11 tiles to the west
+const LEFT  = 0;
+const RIGHT = 1;
+
+// Right panel positions. Blue base at the bottom left, red base at the top right.
+const RED_X    = 1296;
+const RED_Y    = 864;
+const BLUE_X   = 1136;
+const BLUE_Y   = 992;
+const LEAD_X   = 1216;          // first Goliath, start
+const LEAD_Y   = 1030;
+const NEXT_X   = 1100;          // second Goliath, start
+const NEXT_Y   = 906;
+const WAIT_X   = 1194;          // second Goliath, waits here for its turn
+const WAIT_Y   = 848;
+
+const GUARDS = 3;
+const GUARD_X = [1294, 1332, 1312];
+const GUARD_Y = [ 968,  974, 1004];
+const AMBUSH_X = 1308;          // the second Goliath advances here until the Marines are gone
+const AMBUSH_Y = 980;
+
+const START_AT    = 44;
+const HOIST_TIME  = 36;         // the first Goliath stands at the red flag
+const AMBUSH_LEAD = 5;          // the Marines open up this much before it leaves
+const GROUND_TIME = 44;         // the flag lies on the ground
+const RELAY_TIME  = 6;
+const STEP_LIMIT  = 170;
+const TOUCH       = 46;         // a standing flag is solid, a unit that is not a carrier stops beside it
+
+const LEAD_HITS  = 5;           // Marine hits that the first Goliath survives, minus one
+const MARINE_DMG = 6;
+const ARMOR_HERO = 3;
+const ARMOR_GOL  = 1;
+
+const PH_INTRO  = 0;
+const PH_RUN    = 1;
+const PH_HOIST  = 2;
+const PH_AMBUSH = 3;
+const PH_GROUND = 4;
+const PH_RELAY  = 5;
+const PH_FIGHT  = 6;
+const PH_HOME   = 7;
+const PH_DONE   = 8;
+
+const FLAG_BASE     = 0;
+const FLAG_CARRIED  = 1;
+const FLAG_GROUND   = 2;
+const FLAG_CAPTURED = 3;
+
+const hud   = StringBuffer(1024);
+const lead  = EUDArray(2);
+const second  = EUDArray(2);
+const red   = EUDArray(2);
+const blue  = EUDArray(2);
+const fallX = EUDArray(2);
+const fallY = EUDArray(2);
+const guard = EUDArray(GUARDS * 2);
+const TYPE  = [UID_HERO, UID_GOLIATH];
+
+var tick, sTick, runs, errors, camLeft, prevL, cleanup;
+var phase, phaseAt;
+var flagR, flagState, score, picks, leftCarried, leftFlagHome;
+var flagUpAt, pickAt, dropAt, relayAt, captureAt, dropX, dropY, guardsLeft;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function sideX(side, x) {
+    if (side == LEFT) return x - SHIFT;
+    return x;
+}
+
+function gap(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+function getX(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+// Player number that the body is painted for.
+function bodyColor(u) {
+    if (T.isAlive(u) == 0) return 99;
+    return bread(dwread(u + 0x0C) + 0x0A);
+}
+
+function isNear(u, x, y, r) {
+    if (T.isAlive(u) == 0) return 0;
+    if (gap(wread(u + 0x28), x) > r) return 0;
+    if (gap(wread(u + 0x2A), y) > r) return 0;
+    return 1;
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    if (wread(u + 0x64) == uid) return u;
+    // A two-part unit may hand back its turret first; follow the link to the body.
+    var body = dwread(u + 0x70);
+    if (body != 0) {
+        if (wread(body + 0x64) == uid) return body;
+    }
+    errors += 1;
+    return 0;
+}
+
+function setHp(u, hp) {
+    if (u != 0) dwwrite(u + 0x08, hp * 256);
+}
+
+function sendTo(u, x, y) {
+    if (T.isAlive(u) == 0) return;
+    boxLoc(LOC_UNIT, wread(u + 0x28), wread(u + 0x2A), 8);
+    boxLoc(LOC_DST, x, y, 4);
+    Order(wread(u + 0x64), P1, LOC_UNIT, Move, LOC_DST);
+}
+
+function fightTo(u, x, y) {
+    if (T.isAlive(u) == 0) return;
+    boxLoc(LOC_UNIT, wread(u + 0x28), wread(u + 0x2A), 8);
+    boxLoc(LOC_DST, x, y, 4);
+    Order(wread(u + 0x64), P1, LOC_UNIT, Attack, LOC_DST);
+}
+
+function shootAt(u, target) {
+    if (T.isAlive(u) == 0) return;
+    if (T.isAlive(target) == 0) return;
+    dwwrite(u + 0x58, dwread(target + 0x28));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_ATTACK_UNIT);
+}
+
+// Who may shoot whom. Both sides hold their fire while nothing is going on.
+function setFire(marines, goliaths) {
+    const cp = getcurpl();
+    setcurpl(0);
+    if (goliaths != 0) SetAllianceStatus(P2, Enemy);
+    else               SetAllianceStatus(P2, Ally);
+    setcurpl(1);
+    if (marines != 0)  SetAllianceStatus(P1, Enemy);
+    else               SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+}
+
+function flagAtRedBase(side) {
+    boxLoc(LOC_BASE, sideX(side, RED_X), RED_Y, 20);
+    if (Bring(P2, AtLeast, 1, T.UID_FLAG, LOC_BASE)) return 1;
+    return 0;
+}
+
+function setPhase(p) {
+    phase = p;
+    phaseAt = sTick;
+}
+
+function spawnTeams() {
+    for (var s = 0; s < 2; s++) {
+        lead[s] = spawnU(TYPE[s], P1, sideX(s, LEAD_X), LEAD_Y);
+        second[s] = spawnU(TYPE[s], P1, sideX(s, NEXT_X), NEXT_Y);
+        setHp(second[s], 125);
+        for (var i = 0; i < GUARDS; i++) {
+            var m = spawnU(UID_MARINE, P2, sideX(s, GUARD_X[i]), GUARD_Y[i]);
+            setHp(m, 10);
+            guard[s * GUARDS + i] = m;
+        }
+        fallX[s] = 0; fallY[s] = 0;
+    }
+    setHp(lead[LEFT],  LEAD_HITS * (MARINE_DMG - ARMOR_HERO));
+    setHp(lead[RIGHT], LEAD_HITS * (MARINE_DMG - ARMOR_GOL));
+}
+
+function beginRun() {
+    runs += 1;
+    sTick = 0; camLeft = 4; cleanup = 0;
+    flagR = 0; flagState = FLAG_BASE; score = 0; picks = 0; leftCarried = 0; leftFlagHome = 0;
+    flagUpAt = 0; pickAt = 0; dropAt = 0; relayAt = 0; captureAt = 0; dropX = 0; dropY = 0;
+    guardsLeft = GUARDS * 2;
+    setPhase(PH_INTRO);
+    setFire(0, 0);
+    spawnTeams();
+    aimCamera();
+}
+
+// A carrier that is removed drops its flag first, so a restart takes a few ticks.
+function stepCleanup() {
+    cleanup -= 1;
+    if (cleanup == 6) RemoveUnit(T.UID_FLAG, P2);
+    if (cleanup == 2) {
+        T.raiseFlag(red[LEFT]);
+        T.raiseFlag(red[RIGHT]);
+    }
+    if (cleanup == 0) beginRun();
+}
+
+function requestRestart() {
+    if (cleanup != 0) return;
+    RemoveUnit(UID_GOLIATH, P1);
+    RemoveUnit(UID_HERO, P1);
+    RemoveUnit(UID_MARINE, P2);
+    cleanup = 12;
+}
+
+function initStage() {
+    T.openFlagBases();
+    T.allowCarrier(UID_GOLIATH);
+    for (var k = 0; k < 2; k++) {
+        var x = 880 + 320 * k;
+        boxLoc(LOC_WORK, x,  720, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 1120, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    for (var s = 0; s < 2; s++) {
+        red[s]  = spawnU(UID_FLAG_BEACON, P2, sideX(s, RED_X),  RED_Y);
+        blue[s] = spawnU(UID_FLAG_BEACON, P1, sideX(s, BLUE_X), BLUE_Y);
+    }
+    beginRun();
+}
+
+// Only watched. Nothing here touches the flag.
+function watchFlag() {
+    var up = flagAtRedBase(LEFT);
+    leftFlagHome = up;
+    if (flagUpAt == 0 && up != 0 && flagAtRedBase(RIGHT)) flagUpAt = sTick;
+    if (T.heldFlag(lead[LEFT]) != 0 || T.heldFlag(second[LEFT]) != 0) leftCarried += 1;
+
+    var a = T.heldFlag(lead[RIGHT]);
+    var b = T.heldFlag(second[RIGHT]);
+    if (a != 0 || b != 0) {
+        if (flagState != FLAG_CARRIED) {
+            picks += 1;
+            if (picks == 1) { pickAt = sTick; flagR = a; }
+            else if (b == flagR) relayAt = sTick;
+        }
+        flagState = FLAG_CARRIED;
+        return;
+    }
+    if (flagState != FLAG_CARRIED && flagState != FLAG_GROUND) return;
+    if (T.isAlive(flagR)) {
+        if (flagState == FLAG_CARRIED) {
+            dropAt = sTick;
+            dropX = wread(flagR + 0x28);
+            dropY = wread(flagR + 0x2A);
+        }
+        flagState = FLAG_GROUND;
+    } else {
+        flagState = FLAG_CAPTURED;
+        captureAt = sTick;
+        if (isNear(second[RIGHT], BLUE_X, BLUE_Y, 72)) score = 1;
+        else errors += 1;
+    }
+}
+
+function countGuards() {
+    var n = 0;
+    for (var i = 0; i < GUARDS * 2; i++) n += T.isAlive(guard[i]);
+    guardsLeft = n;
+}
+
+function noteFalls() {
+    for (var s = 0; s < 2; s++) {
+        if (T.isAlive(lead[s]) == 0) continue;
+        fallX[s] = wread(lead[s] + 0x28);
+        fallY[s] = wread(lead[s] + 0x2A);
+    }
+}
+
+// One script for both panels. Every order goes out to both sides on the same tick.
+function runScript() {
+    const waited = sTick - phaseAt;
+    var s = 0;
+    if (phase == PH_INTRO) {
+        if (sTick < START_AT) return;
+        for (s = 0; s < 2; s++) {
+            sendTo(lead[s], sideX(s, RED_X), RED_Y);
+            sendTo(second[s], sideX(s, WAIT_X), WAIT_Y);
+        }
+        setPhase(PH_RUN);
+    } else if (phase == PH_RUN) {
+        if (isNear(lead[LEFT], RED_X - SHIFT, RED_Y, TOUCH) && isNear(lead[RIGHT], RED_X, RED_Y, TOUCH) && picks == 1) setPhase(PH_HOIST);
+        else if (waited > STEP_LIMIT) { errors += 1; setPhase(PH_HOIST); }
+    } else if (phase == PH_HOIST) {
+        if (waited == HOIST_TIME - AMBUSH_LEAD) {
+            setFire(1, 0);
+            for (s = 0; s < 2; s++) {
+                for (var i = 0; i < GUARDS; i++) shootAt(guard[s * GUARDS + i], lead[s]);
+            }
+        }
+        if (waited < HOIST_TIME) return;
+        for (s = 0; s < 2; s++) sendTo(lead[s], sideX(s, BLUE_X), BLUE_Y);
+        setPhase(PH_AMBUSH);
+    } else if (phase == PH_AMBUSH) {
+        if (T.isAlive(lead[LEFT]) != 0 || T.isAlive(lead[RIGHT]) != 0) {
+            if (waited <= STEP_LIMIT) return;
+            errors += 1;
+        }
+        setFire(0, 0);
+        setPhase(PH_GROUND);
+    } else if (phase == PH_GROUND) {
+        if (waited < GROUND_TIME) return;
+        setFire(1, 0);
+        for (s = 0; s < 2; s++) sendTo(second[s], fallX[s], fallY[s]);
+        setPhase(PH_RELAY);
+    } else if (phase == PH_RELAY) {
+        if (isNear(second[LEFT], fallX[LEFT], fallY[LEFT], TOUCH) && picks == 2) {
+            if (waited < RELAY_TIME) return;
+        } else {
+            if (waited <= STEP_LIMIT) return;
+            errors += 1;
+        }
+        setFire(1, 1);
+        for (s = 0; s < 2; s++) fightTo(second[s], sideX(s, AMBUSH_X), AMBUSH_Y);
+        setPhase(PH_FIGHT);
+    } else if (phase == PH_FIGHT) {
+        if (guardsLeft != 0 && waited <= STEP_LIMIT) return;
+        if (guardsLeft != 0) errors += 1;
+        for (s = 0; s < 2; s++) sendTo(second[s], sideX(s, BLUE_X), BLUE_Y);
+        setPhase(PH_HOME);
+    } else if (phase == PH_HOME) {
+        if (score == 1 && isNear(second[LEFT], BLUE_X - SHIFT, BLUE_Y, 60)) setPhase(PH_DONE);
+        else if (waited > STEP_LIMIT) { errors += 1; setPhase(PH_DONE); }
+    }
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) requestRestart();
+    prevL = l;
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (cleanup != 0) { stepCleanup(); return; }
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    noteFalls();
+    countGuards();
+    watchFlag();
+    T.paintFlag(lead[RIGHT]);
+    T.paintFlag(second[RIGHT]);
+    runScript();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,            200);
+    SetDeaths(P8, SetTo, runs,            201);
+    SetDeaths(P8, SetTo, sTick,           202);
+    SetDeaths(P8, SetTo, phase,           203);
+    SetDeaths(P8, SetTo, flagState,       204);
+    SetDeaths(P8, SetTo, score,           205);
+    SetDeaths(P8, SetTo, picks,           206);
+    SetDeaths(P8, SetTo, leftCarried,     207);
+    SetDeaths(P8, SetTo, leftFlagHome,    208);
+    SetDeaths(P8, SetTo, flagUpAt,        209);
+    SetDeaths(P8, SetTo, pickAt,          210);
+    SetDeaths(P8, SetTo, dropAt,          211);
+    SetDeaths(P8, SetTo, relayAt,         212);
+    SetDeaths(P8, SetTo, captureAt,       213);
+    SetDeaths(P8, SetTo, dropX,           214);
+    SetDeaths(P8, SetTo, dropY,           215);
+    SetDeaths(P8, SetTo, fallX[RIGHT],    216);
+    SetDeaths(P8, SetTo, fallY[RIGHT],    217);
+    SetDeaths(P8, SetTo, guardsLeft,      218);
+    SetDeaths(P8, SetTo, T.isAlive(lead[RIGHT]), 219);
+    SetDeaths(P8, SetTo, T.isAlive(second[RIGHT]), 220);
+    SetDeaths(P8, SetTo, T.isAlive(lead[LEFT]),  221);
+    SetDeaths(P8, SetTo, T.isAlive(second[LEFT]),  222);
+    SetDeaths(P8, SetTo, T.isCarrierType(UID_HERO), 223);
+    SetDeaths(P8, SetTo, T.isCarrierType(UID_GOLIATH), 224);
+    SetDeaths(P8, SetTo, getX(second[RIGHT]), 225);
+    SetDeaths(P8, SetTo, bodyColor(second[RIGHT]), 226);
+    SetDeaths(P8, SetTo, errors,          227);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03Normal Goliath                                          \x03Flag Goliath   \x04[L] Restart");
+    if (flagState == FLAG_BASE)
+        hud.printfAt(10, "\x04Flag not taken  Score 0                              \x04Flag at enemy base  Score {}", score);
+    else if (flagState == FLAG_CARRIED)
+        hud.printfAt(10, "\x04Flag not taken  Score 0                              \x07Flag on its back  Score {}", score);
+    else if (flagState == FLAG_GROUND)
+        hud.printfAt(10, "\x04Flag not taken  Score 0                              \x03Flag on the ground  Score {}", score);
+    else
+        hud.printfAt(10, "\x04Flag not taken  Score 0                              \x07Flag captured  Score {}", score);
+    setcurpl(cp);
+}

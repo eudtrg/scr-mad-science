@@ -1,0 +1,106 @@
+// Explored-fog sonar via the independent effect sprite-ID boundary (129 vs 130).
+//
+// Each frame the engine updates every independent effect sprite's visibility flags by checking
+// its sprite ID field:
+//   - spriteId <= 129 (0..129)   : checks the explored-fog bit (stays visible over gray fog)
+//   - 130 <= spriteId <= 385     : checks the active-vision bit (hidden under gray fog)
+//
+// Writing CSprite spriteId (< 228) modifies only the ID field without touching any attached
+// CImage graphics. Both 129 and 130 are below 228, so identical effect graphics flip between
+// live gray-fog sonar broadcast (129) and complete fog concealment (130) by a single ID step.
+
+const SPRITE_POOL_ID_EPD = EPD(0x629D98 + 8); // CSprite+0x08 (spriteId low 16 bits), stride 9 dwords
+const SPRITE_STRIDE_EPD  = 9;
+const SPRITE_POOL_COUNT  = 2500;
+
+const SPRITE_DAT_IMAGE   = 0x666160;          // sprites.dat Image Index (2 bytes per entry)
+const MAX_SPRITE_DAT     = 517;
+
+const SRC_AFTERIMAGE_ID  = 320;               // High Templar walking independent effect sprite ID
+const ID_EXPLORED_FOG    = 129;               // <= 129 -> explored-fog visibility path
+const ID_ACTIVE_VISION   = 130;               // 130..385 -> active-vision visibility path
+
+var savedSprIdx = 0;
+var savedImgId  = 0;
+var hasSavedImg = 0;
+
+var lastTaggedIdEpd = 0;
+
+// Optionally replace a source effect sprite's image with a clean pure-effect image (Init -> end).
+function setSourceEffectImage(srcSpriteId, imgId) {
+    if (srcSpriteId >= MAX_SPRITE_DAT || imgId >= 999) return 0;
+    if (hasSavedImg == 0) {
+        savedSprIdx = srcSpriteId;
+        savedImgId  = wread(SPRITE_DAT_IMAGE + srcSpriteId * 2);
+        hasSavedImg = 1;
+    }
+    wwrite(SPRITE_DAT_IMAGE + srcSpriteId * 2, imgId);
+    return 1;
+}
+
+function restoreSourceEffectImage() {
+    if (hasSavedImg != 0) {
+        wwrite(SPRITE_DAT_IMAGE + savedSprIdx * 2, savedImgId);
+        hasSavedImg = 0;
+    }
+    return 1;
+}
+
+// Fast 1-trigger-per-slot pool scan: re-tags every newly spawned 320 effect to 129 (explored fog).
+function retagNewToExploredFog() {
+    var count = 0;
+    var epd = SPRITE_POOL_ID_EPD;
+    for (var i = 0; i < SPRITE_POOL_COUNT; i++) {
+        if (MemoryXEPD(epd, Exactly, SRC_AFTERIMAGE_ID, 0xFFFF)) {
+            SetMemoryXEPD(epd, SetTo, ID_EXPLORED_FOG, 0xFFFF);
+            lastTaggedIdEpd = epd;
+            count += 1;
+        }
+        epd += SPRITE_STRIDE_EPD;
+    }
+    return count;
+}
+
+// Fast 1-trigger-per-slot pool scan: re-tags every newly spawned 320 effect to 130 (active vision).
+function retagNewToActiveVision() {
+    var count = 0;
+    var epd = SPRITE_POOL_ID_EPD;
+    for (var i = 0; i < SPRITE_POOL_COUNT; i++) {
+        if (MemoryXEPD(epd, Exactly, SRC_AFTERIMAGE_ID, 0xFFFF)) {
+            SetMemoryXEPD(epd, SetTo, ID_ACTIVE_VISION, 0xFFFF);
+            lastTaggedIdEpd = epd;
+            count += 1;
+        }
+        epd += SPRITE_STRIDE_EPD;
+    }
+    return count;
+}
+
+// Count any un-tagged 320 effects currently in the pool without modifying them.
+function countSourceEffects() {
+    var count = 0;
+    var epd = SPRITE_POOL_ID_EPD;
+    for (var i = 0; i < SPRITE_POOL_COUNT; i++) {
+        if (MemoryXEPD(epd, Exactly, SRC_AFTERIMAGE_ID, 0xFFFF)) {
+            count += 1;
+        }
+        epd += SPRITE_STRIDE_EPD;
+    }
+    return count;
+}
+
+// Verify that a previously tagged CSprite slot committed expectedId natively and has non-zero dims.
+function verifyTaggedSlot(idEpd, expectedId) {
+    if (idEpd == 0) return 0;
+    var sid = dwread_epd(idEpd) & 0xFFFF;
+    var dims = dwread_epd(idEpd + 2); // +0x10..+0x13: index(2B), width(1B), height(1B)
+    var w = (dims >> 16) & 0xFF;
+    var h = (dims >> 24) & 0xFF;
+    if (sid == expectedId && w > 0 && h > 0) return 1;
+    return 0;
+}
+
+function readSlotVisByte(idEpd) {
+    if (idEpd == 0) return 0;
+    return dwread_epd(idEpd + 1) & 0xFF; // +0x0C visibility byte
+}

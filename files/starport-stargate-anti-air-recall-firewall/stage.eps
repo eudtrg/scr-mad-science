@@ -1,0 +1,432 @@
+// Space Platform Mirror Firewall Stage: 6 Battlecruisers + 6 Carriers vs 2x3 Starport / Stargate Pad (EUD 0B).
+//
+// Zero game-rule memory writes. Pure standard triggers + read-only telemetry + 2-line English HUD.
+//
+// Geometry (Camera at world 1024, 1040 -> screen_x = world_x - 704, screen_y = world_y - 848):
+//   Left Half  (Deep Space, screen_x 0..320):
+//     Waiting Fleet settled in 12 distinct 48x48 air-repulse cells (cols 16..18, rows 18..21):
+//       Top 2 rows    (6 Battlecruisers): world_x = 792, 840, 888; world_y = 884, 922  (screen_y = 36, 74)
+//       Bottom 2 rows (6 Carriers):       world_x = 792, 840, 888; world_y = 996, 1038 (screen_y = 148, 190)
+//     Recall target = empty corridor world (864, 960) -> screen (160, 112), 45px clear of all sprites.
+//   Right Half (Space Platform Deck, screen_x 320..640):
+//     2x3 Building Pad (8x9 tiles = 256x288px):
+//       Col 0: world_x = 1120 (screen_x = 416), Col 1: world_x = 1248 (screen_x = 544)
+//       Row 0: world_y = 880  (screen_y = 32),  Row 1: world_y = 976  (screen_y = 128), Row 2: world_y = 1072 (screen_y = 224)
+//     Arbiter hovering at exact pad center: world (1184, 976) -> screen (480, 128), 200 energy.
+import tech as T;
+
+const LOC_WORK     = $L("Location 1");
+const LOC_DST      = $L("Location 2");
+
+const NEXT_UNIT    = 0x628438;
+const VK_ARRAY     = 0x596A18;
+const KEY_J        = 0x4A;
+const KEY_K        = 0x4B;
+const KEY_L        = 0x4C;
+
+const CAM_X        = 1024;
+const CAM_Y        = 1040;
+
+const ARBITER_X    = 1184; // screen (480, 128)
+const ARBITER_Y    = 976;
+
+const FLEET_COUNT  = 6;
+const PAD_COUNT    = 6;
+
+// Spawn non-overlapping, then glide into 12 distinct 48x48 air-repulse cells
+// (cols 16..18: x = 792, 840, 888; rows 18..21: y = 884, 922, 996, 1038)
+// leaving a wide 74px empty corridor around Recall target (864, 960) so clicking
+// Recall always hits open ground (never snaps to a unit) with zero idle drift.
+const BC_X         = [764, 840, 916, 764, 840, 916];
+const BC_Y         = [864, 864, 864, 924, 924, 924];
+const BC_DST_X     = [792, 840, 888, 792, 840, 888];
+const BC_DST_Y     = [884, 884, 884, 922, 922, 922];
+
+const CAR_X        = [764, 840, 916, 764, 840, 916];
+const CAR_Y        = [994, 994, 994, 1060, 1060, 1060];
+const CAR_DST_X    = [792, 840, 888, 792, 840, 888];
+const CAR_DST_Y    = [996, 996, 996, 1038, 1038, 1038];
+
+const PAD_X        = [1120, 1248, 1120, 1248, 1120, 1248];
+const PAD_Y        = [880,  880,  976,  976,  1072, 1072];
+
+// Hidden power Pylons positioned outside the visible stage (Scene 2 Stargate power)
+const PYLON_COUNT  = 5;
+const PYLON_X      = [1120, 1248, 1120, 1248, 1344];
+const PYLON_Y      = [800,  800,  1152, 1152, 976];
+
+const bcUnits      = EUDArray(6);
+const carUnits     = EUDArray(6);
+const padUnits     = EUDArray(6);
+const hud          = StringBuffer(1024);
+
+var arbiterUnit    = 0;
+
+var tick           = 0;
+var ready          = 0;
+var scene          = 1; // 1 = Starport Pad, 2 = Stargate Pad
+var nextScene      = 1;
+var roundNum       = 0;
+var pendingSwitch  = 0;
+
+var keyJPrev       = 0;
+var keyKPrev       = 0;
+var keyLPrev       = 0;
+
+// Telemetry exported to P8 Deaths 200..221
+var padBuildings    = 0;
+var padBCs          = 0;
+var padCarriers     = 0;
+var waitBCs         = 0;
+var waitCarriers    = 0;
+var bcAlive         = 0;
+var carAlive        = 0;
+var arbiterAlive    = 0;
+var arbiterSelected = 0;
+var arbiterEnergy   = 0;
+var arbiterOrder    = 0;
+var arbiterX        = 0;
+var arbiterY        = 0;
+var unpoweredCount  = 0;
+var recallTriggered = 0;
+var errors          = 0;
+var bcMinY          = 0;
+var carMaxY         = 0;
+var formed          = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, radius) {
+    boxLoc(LOC_WORK, x, y, radius);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearArenaUnits() {
+    RemoveUnit(T.UID_BATTLECRUISER, P1);
+    RemoveUnit(T.UID_CARRIER, P1);
+    RemoveUnit(T.UID_ARBITER, P1);
+    RemoveUnit(T.UID_STARPORT, P1);
+    RemoveUnit(T.UID_STARGATE, P1);
+
+    // Only remove arena Pylons so off-screen invincible anchor Pylons remain untouched
+    setloc(LOC_WORK, 640, 640, 1600, 1344);
+    RemoveUnitAt(All, T.UID_PYLON, LOC_WORK, P1);
+
+    for (var i = 0; i < FLEET_COUNT; i++) {
+        bcUnits[i] = 0;
+        carUnits[i] = 0;
+        padUnits[i] = 0;
+    }
+    arbiterUnit = 0;
+    ready = 0;
+    recallTriggered = 0;
+}
+
+function populateScene(targetScene) {
+    scene = targetScene;
+    var okBld = 0;
+    var okBC  = 0;
+    var okCar = 0;
+
+    // 1) Spawn Arbiter FIRST at exact pad center so Stargate's air-placement filter
+    //    cannot deflect the Arbiter during setup.
+    arbiterUnit = spawnUnit(T.UID_ARBITER, P1, ARBITER_X, ARBITER_Y, 2);
+    if (arbiterUnit != 0) {
+        boxLoc(LOC_WORK, ARBITER_X, ARBITER_Y, 48);
+        ModifyUnitEnergy(All, T.UID_ARBITER, P1, LOC_WORK, 100);
+    }
+
+    // 2) Spawn 2x3 Firewall Pad (6 Starports in Scene 1, 6 Stargates + hidden power Pylons in Scene 2)
+    var bldUid = T.UID_STARPORT;
+    if (scene == 2) {
+        bldUid = T.UID_STARGATE;
+        for (var p = 0; p < PYLON_COUNT; p++) {
+            spawnUnit(T.UID_PYLON, P1, PYLON_X[p], PYLON_Y[p], 8);
+        }
+    }
+
+    for (var b = 0; b < PAD_COUNT; b++) {
+        var bu = spawnUnit(bldUid, P1, PAD_X[b], PAD_Y[b], 8);
+        padUnits[b] = bu;
+        if (bu != 0) okBld += 1;
+    }
+
+    // 3) Spawn Left Waiting Fleet: Top 6 Battlecruisers + Bottom 6 Carriers
+    for (var i = 0; i < FLEET_COUNT; i++) {
+        var bcu = spawnUnit(T.UID_BATTLECRUISER, P1, BC_X[i], BC_Y[i], 2);
+        bcUnits[i] = bcu;
+        if (bcu != 0) okBC += 1;
+    }
+
+    for (var j = 0; j < FLEET_COUNT; j++) {
+        var cu = spawnUnit(T.UID_CARRIER, P1, CAR_X[j], CAR_Y[j], 2);
+        carUnits[j] = cu;
+        if (cu != 0) okCar += 1;
+    }
+
+    // Tighten all 12 ships into a crisp 3x2 Battlecruiser + 3x2 Carrier formation
+    // using pure vanilla Move orders so every ship sits 25+ px deep inside the Recall box.
+    for (var fi = 0; fi < FLEET_COUNT; fi++) {
+        boxLoc(LOC_WORK, BC_X[fi], BC_Y[fi], 10);
+        boxLoc(LOC_DST,  BC_DST_X[fi], BC_DST_Y[fi], 2);
+        Order(T.UID_BATTLECRUISER, P1, LOC_WORK, Move, LOC_DST);
+
+        boxLoc(LOC_WORK, CAR_X[fi], CAR_Y[fi], 10);
+        boxLoc(LOC_DST,  CAR_DST_X[fi], CAR_DST_Y[fi], 2);
+        Order(T.UID_CARRIER, P1, LOC_WORK, Move, LOC_DST);
+    }
+
+    aimCamera();
+    if (okBld == PAD_COUNT && okBC == FLEET_COUNT && okCar == FLEET_COUNT && arbiterUnit != 0 && errors == 0) {
+        ready = 1;
+    }
+}
+
+function pollKeyEdge(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2; // rising edge
+        return 1;                // held
+    }
+    return 0;
+}
+
+function requestScene(targetScene) {
+    nextScene = targetScene;
+    clearArenaUnits();
+    pendingSwitch = 3;
+}
+
+function sampleTelemetry() {
+    var bAlive = 0;
+    var bPad   = 0;
+    var bWait  = 0;
+    var minY   = 9999;
+    var minX   = 9999;
+    var maxX   = 0;
+
+    for (var i = 0; i < FLEET_COUNT; i++) {
+        var bcu = bcUnits[i];
+        if (T.isAlive(bcu)) {
+            bAlive += 1;
+            var bx = T.getX(bcu);
+            var by = T.getY(bcu);
+            if (by < minY) minY = by;
+            if (bx < minX) minX = bx;
+            if (bx > maxX) maxX = bx;
+            if (T.isOnPad(bcu)) bPad += 1;
+            else bWait += 1;
+        }
+    }
+    if (bAlive == 0) minY = 0;
+
+    var cAlive = 0;
+    var cPad   = 0;
+    var cWait  = 0;
+    var maxY   = 0;
+
+    for (var j = 0; j < FLEET_COUNT; j++) {
+        var cu = carUnits[j];
+        if (T.isAlive(cu)) {
+            cAlive += 1;
+            var cx = T.getX(cu);
+            var cy = T.getY(cu);
+            if (cy > maxY) maxY = cy;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (T.isOnPad(cu)) cPad += 1;
+            else cWait += 1;
+        }
+    }
+
+    var pAlive = 0;
+    var unpow  = 0;
+    for (var b = 0; b < PAD_COUNT; b++) {
+        var bu = padUnits[b];
+        if (T.isAlive(bu)) {
+            pAlive += 1;
+            if (T.isUnpowered(bu)) unpow += 1;
+        }
+    }
+
+    bcAlive        = bAlive;
+    padBCs         = bPad;
+    waitBCs        = bWait;
+    bcMinY         = minY;
+
+    carAlive       = cAlive;
+    padCarriers    = cPad;
+    waitCarriers   = cWait;
+    carMaxY        = maxY;
+
+    if (bWait == FLEET_COUNT && cWait == FLEET_COUNT && minX >= 780 && maxX <= 900 && minY >= 876 && maxY <= 1046) {
+        formed = 1;
+    } else {
+        formed = 0;
+    }
+
+    padBuildings   = pAlive;
+    unpoweredCount = unpow;
+
+    if (T.isAlive(arbiterUnit)) {
+        arbiterAlive    = 1;
+        arbiterSelected = T.isUnitSelected(arbiterUnit);
+        arbiterEnergy   = T.getEnergy(arbiterUnit);
+        arbiterOrder    = T.getOrder(arbiterUnit);
+        arbiterX        = T.getX(arbiterUnit);
+        arbiterY        = T.getY(arbiterUnit);
+        if (arbiterOrder == T.ORDER_RECALL || arbiterEnergy < 100) {
+            recallTriggered = 1;
+        }
+    } else {
+        arbiterAlive    = 0;
+        arbiterSelected = 0;
+        arbiterEnergy   = 0;
+        arbiterOrder    = 0;
+        arbiterX        = 0;
+        arbiterY        = 0;
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible anchor buildings prevent win/loss across scene switches
+    spawnUnit(T.UID_PYLON, P1, 160, 160, 16);
+    boxLoc(LOC_WORK, 160, 160, 48);
+    SetInvincibility(Enable, T.UID_PYLON, P1, LOC_WORK);
+
+    spawnUnit(T.UID_PYLON, P2, 288, 160, 16);
+    boxLoc(LOC_WORK, 288, 160, 48);
+    SetInvincibility(Enable, T.UID_PYLON, P2, LOC_WORK);
+
+    // Permanent vision across the entire stage (placed outside building pad)
+    boxLoc(LOC_WORK, 864,  608, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1184, 608, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 864,  1344, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1184, 1344, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+
+    roundNum = 1;
+    pendingSwitch = 0;
+    populateScene(1);
+    sampleTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+
+    var stJ = pollKeyEdge(KEY_J, keyJPrev);
+    if (stJ == 2) {
+        keyJPrev = 1;
+        requestScene(1);
+        sampleTelemetry();
+        return;
+    }
+    keyJPrev = stJ;
+
+    var stK = pollKeyEdge(KEY_K, keyKPrev);
+    if (stK == 2) {
+        keyKPrev = 1;
+        requestScene(2);
+        sampleTelemetry();
+        return;
+    }
+    keyKPrev = stK;
+
+    var stL = pollKeyEdge(KEY_L, keyLPrev);
+    if (stL == 2) {
+        keyLPrev = 1;
+        requestScene(scene);
+        sampleTelemetry();
+        return;
+    }
+    keyLPrev = stL;
+
+    if (pendingSwitch > 0) {
+        pendingSwitch -= 1;
+        if (pendingSwitch == 0) {
+            roundNum += 1;
+            populateScene(nextScene);
+        }
+        sampleTelemetry();
+        return;
+    }
+
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,            200);
+    SetDeaths(P8, SetTo, ready,           201);
+    SetDeaths(P8, SetTo, scene,           202);
+    SetDeaths(P8, SetTo, roundNum,        203);
+    SetDeaths(P8, SetTo, padBuildings,    204);
+    SetDeaths(P8, SetTo, padBCs,          205);
+    SetDeaths(P8, SetTo, padCarriers,     206);
+    SetDeaths(P8, SetTo, waitBCs,         207);
+    SetDeaths(P8, SetTo, waitCarriers,    208);
+    SetDeaths(P8, SetTo, bcAlive,         209);
+    SetDeaths(P8, SetTo, carAlive,        210);
+    SetDeaths(P8, SetTo, arbiterAlive,    211);
+    SetDeaths(P8, SetTo, arbiterSelected, 212);
+    SetDeaths(P8, SetTo, arbiterEnergy,   213);
+    SetDeaths(P8, SetTo, arbiterOrder,    214);
+    SetDeaths(P8, SetTo, arbiterX,        215);
+    SetDeaths(P8, SetTo, arbiterY,        216);
+    SetDeaths(P8, SetTo, unpoweredCount,  217);
+    SetDeaths(P8, SetTo, recallTriggered, 218);
+    SetDeaths(P8, SetTo, errors,          219);
+    SetDeaths(P8, SetTo, bcMinY,          220);
+    SetDeaths(P8, SetTo, carMaxY,         221);
+    SetDeaths(P8, SetTo, formed,          222);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 1) {
+        hud.printfAt(9, "\x03Starport Roof: \x07{}/6 Carriers\x04, {}/6 Battlecruisers | Waiting: {} BC, {} Carrier",
+            padCarriers, padBCs, waitBCs, waitCarriers);
+        hud.printAt(10, "\x07[J] Starport Pad   \x04[K] Stargate Pad   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Stargate Roof: \x07{}/6 Battlecruisers\x04, {}/6 Carriers | Waiting: {} BC, {} Carrier",
+            padBCs, padCarriers, waitBCs, waitCarriers);
+        hud.printAt(10, "\x04[J] Starport Pad   \x07[K] Stargate Pad   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

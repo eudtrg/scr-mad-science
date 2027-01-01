@@ -1,0 +1,8 @@
+[main]
+input: cv5-bit4-identical-flat-tile-ghost-cover-base.scx
+output: cv5-bit4-identical-flat-tile-ghost-cover.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

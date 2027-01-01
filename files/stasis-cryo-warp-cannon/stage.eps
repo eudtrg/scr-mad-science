@@ -1,0 +1,476 @@
+// One continuous scene on bright snow, same cannons, same nukes, same Arbiters on both sides.
+//   Left : stock rule. Stasis skips buildings, so the half-built cannons take the nuke.
+//   Right: the building bit is off while the field lands, so the cannons finish inside the ice.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+
+const NEXT_UNIT   = 0x628438;
+const PLAYER_T    = 0x57EEE8;
+const TECH_AVAIL  = 0x58CE24;
+const TECH_DONE   = 0x58CF44;
+const UPG_LEVEL   = 0x58D2B0;
+const MAX_HP      = 0x662350;
+const GROUND_WPN  = 0x6636B8;
+const WPN_COOL    = 0x656FB8;
+
+const UID_MARINE   = 0;
+const UID_GHOST    = 1;
+const UID_NUKE     = 14;
+const UID_PROBE    = 64;
+const UID_TEMPLAR  = 67;
+const UID_ARBITER  = 71;
+const UID_REVEALER = 101;
+const UID_CC       = 106;
+const UID_SILO     = 108;
+const UID_DEPOT    = 109;
+const UID_PYLON    = 156;
+
+const ORD_MOVE     = 6;
+const ORD_NOTHING  = 23;
+const ORD_BUILD    = 31;
+const ORD_TRAIN    = 38;
+const ORD_NUKE_WAIT   = 124;
+const ORD_NUKE_FLY    = 125;
+const ORD_NUKE_GROUND = 128;
+const ORD_NUKE_TRACK  = 129;
+const ORD_STORM    = 142;
+const ORD_STASIS   = 147;
+
+const TECH_STORM   = 19;
+const TECH_STASIS  = 22;
+const UPG_OCULAR   = 20;
+const FULL_ENERGY  = 200 * 256;
+
+const CAM_X  = 1024;
+const CAM_Y  = 928;
+const L_X    = 864;           // screen x 160
+const R_X    = 1184;          // screen x 480
+const SITE_Y = 864;           // screen y 128
+const PYLON_DX = 192;
+
+const WARP_FRAMES = 186;
+
+const T_PLACE   = 4;          // first cannon, then one more every PLACE_GAP ticks
+const PLACE_GAP = 5;
+const T_LEAVE   = 30;         // Probes clear out
+const T_ARB_IN  = 4;
+const T_CAST_L  = 40;
+const CAST_GAP  = 9;          // the left field has landed by then
+const T_DROP    = 40;         // earliest release of the nukes
+const ARB_Y     = 752;
+
+const N_MARINE  = 9;
+
+const OFF_X = [-32, 32, -32, 32];
+const OFF_Y = [-32, -32, 32, 32];
+
+const hud    = StringBuffer(1024);
+const probe  = EUDArray(8);   // 0..3 left, 4..7 right
+const can    = EUDArray(8);
+const last   = EUDArray(8);
+const arb    = EUDArray(2);
+const arbT   = EUDArray(2);
+const ghost  = EUDArray(2);
+const silo   = EUDArray(2);
+const nuke   = EUDArray(2);
+const hitT   = EUDArray(2);
+const templ  = EUDArray(3);
+const marine = EUDArray(N_MARINE);
+
+var tick, errors, ready;
+var iceL, iceR, openT, iceT, closeT, invR, timeAtIce, toughAtIce;
+var drops, zeroT, doneT, doneR, thawT, shotT, lossR;
+var impactT, leftBefore, leftGoneT, pylonR, leftAlive, rightAlive, foes, foesMax, stormN, endT;
+
+function box(x, y, r) { setloc(LOC_WORK, x - r, y - r, x + r, y + r); }
+
+function aimCamera() {
+    box(CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    box(x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function order(u, ord, x, y) {
+    if (T.isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function siteX(i) { if (i < 4) return L_X + OFF_X[i]; return R_X + OFF_X[i - 4]; }
+function siteY(i) { if (i < 4) return SITE_Y + OFF_Y[i]; return SITE_Y + OFF_Y[i - 4]; }
+
+function gone(u, owner) {
+    if (T.isAlive(u) == 0) return;
+    box(wread(u + 0x28), wread(u + 0x2A), 2);
+    RemoveUnitAt(1, wread(u + 0x64), LOC_WORK, owner);
+}
+
+// ---------------------------------------------------------------------------
+// Probes and cannons
+// ---------------------------------------------------------------------------
+function stepProbes() {
+    for (var i = 0; i < 8; i++) {
+        var p = probe[i];
+        var n = i & 3;
+        if (tick == T_PLACE + n * PLACE_GAP) {
+            wwrite(p + 0x98 + bread(p + 0xA4) * 2, T.UID_CANNON);
+            order(p, ORD_BUILD, siteX(i), siteY(i));
+        }
+        if (can[i] == 0 && T.isAlive(p)) {
+            var c = dwread(p + 0x5C);
+            if (c != 0) {
+                if (wread(c + 0x64) == T.UID_CANNON) can[i] = c;
+            }
+        }
+        if (tick == T_LEAVE) {
+            // The two outer Probes leave sideways, the two inner ones over the top.
+            if (i < 4 && n != 1 && n != 3)      order(p, ORD_MOVE, 640,  siteY(i));
+            else if (i >= 4 && n != 0 && n != 2) order(p, ORD_MOVE, 1408, siteY(i));
+            else                                 order(p, ORD_MOVE, siteX(i), 660);
+        }
+        if (tick == T_LEAVE + 44) gone(p, P1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Arbiters. The left one casts under the stock rule, the right one while the bit is off.
+// ---------------------------------------------------------------------------
+function stepArbiters() {
+    if (tick == T_ARB_IN) {
+        order(arb[0], ORD_MOVE, L_X, ARB_Y);
+        order(arb[1], ORD_MOVE, R_X, ARB_Y);
+    }
+    if (tick == T_CAST_L) order(arb[0], ORD_STASIS, L_X, SITE_Y);
+    for (var i = 0; i < 2; i++) {
+        if (arbT[i] == 0 && T.isAlive(arb[i])) {
+            if (wread(arb[i] + 0xA2) < 150 * 256) arbT[i] = tick;
+        }
+    }
+    if (arbT[0] != 0 && tick == arbT[0] + CAST_GAP) order(arb[1], ORD_STASIS, R_X, SITE_Y);
+    if (arbT[1] != 0 && openT == 0) { T.openForStasis(); openT = tick; }
+
+    var l = 0;
+    var r = 0;
+    for (var k = 0; k < 4; k++) {
+        if (T.isFrozen(can[k])) l += 1;
+        if (T.isFrozen(can[k + 4])) r += 1;
+    }
+    if (l > iceL) iceL = l;
+    if (r > iceR) iceR = r;
+    if (openT != 0 && closeT == 0) {
+        if (r == 4 || tick >= openT + 30) {
+            T.closeForStasis();
+            closeT = tick;
+            if (r == 4) iceT = tick;
+            for (var q = 4; q < 8; q++) {
+                if (T.isInvincible(can[q])) invR += 1;
+            }
+            timeAtIce  = T.warpLeft(can[4]);
+            toughAtIce = T.toughness(can[4]);
+            order(arb[0], ORD_MOVE, L_X, 480);
+            order(arb[1], ORD_MOVE, R_X, 480);
+        }
+    }
+    if (closeT != 0 && tick == closeT + 60) { gone(arb[0], P1); gone(arb[1], P1); }
+}
+
+function stepCannons() {
+    var la = 0;
+    var ra = 0;
+    var done = 0;
+    var awake = 0;
+    var zero = 0;
+    for (var i = 0; i < 8; i++) {
+        var c = can[i];
+        if (T.isCannon(c) == 0) {
+            if (i >= 4 && iceT != 0) lossR += 1;
+            continue;
+        }
+        if (i < 4) { la += 1; continue; }
+        ra += 1;
+        if (iceT == 0) continue;
+        var now = T.toughness(c);
+        if (thawT == 0) {
+            if (now < last[i]) drops += 1;
+            last[i] = now;
+        }
+        if (T.warpLeft(c) == 0) zero += 1;
+        if (T.isCompleted(c)) {
+            done += 1;
+            if (T.isFrozen(c) == 0) {
+                awake += 1;
+                if (shotT == 0 && bread(c + 0x55) != 0) shotT = tick;
+            }
+        }
+    }
+    leftAlive = la;
+    if (iceT != 0 && hitT[0] == 0) leftBefore = la;
+    if (leftBefore == 4 && la == 0 && leftGoneT == 0) leftGoneT = tick;
+    rightAlive = ra;
+    if (zero == 4 && zeroT == 0) zeroT = tick;
+    doneR = done;
+    if (done == 4 && doneT == 0) doneT = tick;
+    if (doneT != 0) {
+        if (tick == doneT + 2) {
+            for (var k = 4; k < 8; k++) T.thaw(can[k]);
+        }
+        if (awake == 4 && thawT == 0) thawT = tick;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Enemy nukes, storms and infantry
+// ---------------------------------------------------------------------------
+function armSilo(s) {
+    if (T.isAlive(s) == 0) return;
+    if (dwread(s + 0xD4) != 0) return;
+    if (bread(s + 0x4D) != ORD_NUKE_WAIT) { bwrite(s + 0x4D, ORD_NUKE_WAIT); bwrite(s + 0x4E, 0); }
+    var n = dwread(s + 0xEC);
+    if (n != 0) {
+        if (dwread(n + 0x0C) != 0 && wread(n + 0x64) == UID_NUKE) {
+            if (bread(s + 0x4E) == 1 && wread(n + 0xAC) > 1) wwrite(n + 0xAC, 1);
+            return;
+        }
+    }
+    if (bread(s + 0x4E) == 0 && bread(s + 0xA6) != ORD_TRAIN) {
+        wwrite(s + 0x98 + bread(s + 0xA4) * 2, UID_NUKE);
+        bwrite(s + 0xA6, ORD_TRAIN);
+    }
+}
+
+const nukeSent = EUDArray(2);
+const orbitT   = EUDArray(2);
+
+function stepNukes() {
+    if (nukeSent[0] == 0) {
+        armSilo(silo[0]);
+        armSilo(silo[1]);
+        if (dwread(silo[0] + 0xD4) == 0 || dwread(silo[1] + 0xD4) == 0) return;
+        nukeSent[0] = tick;
+        order(ghost[0], ORD_NUKE_GROUND, L_X, SITE_Y);
+        order(ghost[1], ORD_NUKE_GROUND, R_X, SITE_Y);
+    }
+    var hold = 0;
+    for (var i = 0; i < 2; i++) {
+        var g = ghost[i];
+        if (nuke[i] == 0 && T.isAlive(g)) {
+            if (bread(g + 0x4D) == ORD_NUKE_TRACK) {
+                var n = dwread(g + 0x80);
+                if (T.isAlive(n)) {
+                    if (wread(n + 0x64) == UID_NUKE) nuke[i] = n;
+                }
+            } else if (bread(g + 0x4D) == ORD_NUKE_GROUND) bwrite(g + 0x85, 0);
+        }
+        var m = nuke[i];
+        if (m == 0 || hitT[i] != 0) continue;
+        if (T.isAlive(m) == 0) { hitT[i] = tick; continue; }
+        if (wread(m + 0x64) != UID_NUKE) { hitT[i] = tick; continue; }
+        if (bread(m + 0x4D) != ORD_NUKE_FLY) continue;
+        var st = bread(m + 0x4E);
+        if (st == 1 && bread(m + 0x54) > 8) bwrite(m + 0x54, 8);
+        else if (st == 2 && bread(m + 0x54) > 0) bwrite(m + 0x54, 0);
+        else if (st == 4) {
+            if (orbitT[i] == 0) orbitT[i] = tick;
+            hold += 1;
+        }
+    }
+    // Both missiles start their dive on the same tick.
+    if (hold == 2 && tick >= T_DROP) {
+        bwrite(nuke[0] + 0x4F, bread(nuke[0] + 0x4F) | 2);
+        bwrite(nuke[1] + 0x4F, bread(nuke[1] + 0x4F) | 2);
+    }
+    if (impactT == 0 && hitT[0] != 0 && hitT[1] != 0) impactT = tick;
+}
+
+const T_TEMPL = 6;            // after the blast
+const T_ARMY  = 46;
+const T_STORM = 40;
+const STORM_GAP = 24;
+const T_WALK  = 104;          // out of energy, the Templars walk off
+const TEMPL_X = [1000, 960, 1040];
+const cast = EUDArray(3);
+
+function stepArmy() {
+    if (impactT == 0) return;
+    var a = tick - impactT;
+    if (a == T_ARMY) {
+        for (var i = 0; i < N_MARINE; i++) {
+            var x = 664;
+            if (i >= 5) x = 692;
+            marine[i] = spawnU(UID_MARINE, P2, x, 796 + (i % 5) * 34);
+            order(marine[i], ORD_MOVE, x + 280, 796 + (i % 5) * 34);
+        }
+    }
+    if (a == T_TEMPL) {
+        for (var k = 0; k < 3; k++) {
+            templ[k] = spawnU(UID_TEMPLAR, P2, TEMPL_X[k], 716);
+            if (templ[k] != 0) wwrite(templ[k] + 0xA2, FULL_ENERGY);
+            order(templ[k], ORD_MOVE, TEMPL_X[k], 776);
+        }
+    }
+    for (var q = 0; q < 3; q++) {
+        if (a == T_STORM + q * STORM_GAP) order(templ[q], ORD_STORM, R_X, SITE_Y);
+        if (cast[q] == 0 && T.isAlive(templ[q])) {
+            if (wread(templ[q] + 0xA2) < 150 * 256) { cast[q] = 1; stormN += 1; }
+        }
+        if (a == T_WALK) order(templ[q], ORD_MOVE, TEMPL_X[q], 660);
+        if (a == T_WALK + 40) gone(templ[q], P2);
+    }
+    var f = 0;
+    for (var m = 0; m < N_MARINE; m++) {
+        if (T.isAlive(marine[m])) f += 1;
+    }
+    for (var h = 0; h < 3; h++) {
+        if (T.isAlive(templ[h])) f += 1;
+    }
+    foes = f;
+    if (f > foesMax) foesMax = f;
+    if (foesMax != 0 && f == 0 && endT == 0) { endT = tick; T.restoreAll(); }
+}
+
+// ---------------------------------------------------------------------------
+function initStage() {
+    T.backup();
+    T.setWarpTime(WARP_FRAMES);
+    bwrite(PLAYER_T + 36, 2);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P2, SetTo, 5000, OreAndGas);
+    bwrite(TECH_AVAIL + TECH_STASIS, 1);
+    bwrite(TECH_DONE  + TECH_STASIS, 1);
+    bwrite(TECH_AVAIL + 24 + TECH_STORM, 1);
+    bwrite(TECH_DONE  + 24 + TECH_STORM, 1);
+    bwrite(UPG_LEVEL + 46 + UPG_OCULAR, 1);
+    dwwrite(MAX_HP + UID_MARINE * 4, 20 * 256);
+    bwrite(WPN_COOL + bread(GROUND_WPN + T.UID_CANNON), 8);
+
+    for (var i = 0; i < 3; i++) {
+        spawnU(UID_REVEALER, P1, 768 + 256 * i, 640);
+        spawnU(UID_REVEALER, P2, 768 + 256 * i, 640);
+    }
+    spawnU(UID_DEPOT, P1, 64, 224);
+    spawnU(UID_DEPOT, P2, 320, 224);
+    spawnU(UID_DEPOT, P2, 448, 224);
+    spawnU(UID_DEPOT, P2, 576, 224);
+    silo[0] = spawnU(UID_SILO, P2, 256, 128);
+    spawnU(UID_CC, P2, 160, 112);
+    silo[1] = spawnU(UID_SILO, P2, 576, 128);
+    spawnU(UID_CC, P2, 480, 112);
+
+    spawnU(UID_PYLON, P1, L_X - PYLON_DX, SITE_Y);
+    pylonR = spawnU(UID_PYLON, P1, R_X + PYLON_DX, SITE_Y);
+    for (var k = 0; k < 8; k++) {
+        var dx = 48;
+        if ((k & 1) == 0) dx = 0 - 48;
+        probe[k] = spawnU(UID_PROBE, P1, siteX(k) + dx, siteY(k));
+    }
+    arb[0] = spawnU(UID_ARBITER, P1, L_X, 660);
+    arb[1] = spawnU(UID_ARBITER, P1, R_X, 660);
+    wwrite(arb[0] + 0xA2, FULL_ENERGY);
+    wwrite(arb[1] + 0xA2, FULL_ENERGY);
+    ghost[0] = spawnU(UID_GHOST, P2, L_X, 564);
+    ghost[1] = spawnU(UID_GHOST, P2, R_X, 564);
+    order(ghost[0], ORD_NOTHING, L_X, 564);
+    order(ghost[1], ORD_NOTHING, R_X, 564);
+    aimCamera();
+    ready = 1;
+}
+
+function stepStage() {
+    tick += 1;
+    if (tick <= 4) aimCamera();
+    stepProbes();
+    stepArbiters();
+    stepCannons();
+    stepNukes();
+    stepArmy();
+    if (ghost[0] != 0) {
+        bwrite(ghost[0] + 0x55, 20); bwrite(ghost[0] + 0x56, 20);
+        bwrite(ghost[1] + 0x55, 20); bwrite(ghost[1] + 0x56, 20);
+    }
+}
+
+function built() {
+    var left = T.warpLeft(can[4]);
+    return (WARP_FRAMES - left) * 100 / WARP_FRAMES;
+}
+
+function note(n, v) { SetDeaths(P8, SetTo, v, n); }
+
+function observe() {
+    note(200, tick);
+    note(201, ready);
+    note(202, leftAlive);
+    note(203, rightAlive);
+    note(204, iceL);
+    note(205, iceR);
+    note(206, invR);
+    note(207, arbT[0]);
+    note(208, arbT[1]);
+    note(209, iceT);
+    note(210, T.isStock());
+    note(211, timeAtIce);
+    note(212, toughAtIce);
+    note(213, drops);
+    note(214, zeroT);
+    note(215, doneT);
+    note(216, doneR);
+    note(217, thawT);
+    note(218, shotT);
+    note(219, foes);
+    note(220, foesMax);
+    note(221, endT);
+    note(222, impactT);
+    note(223, stormN);
+    note(224, lossR);
+    note(225, errors);
+    note(226, last[4]);
+    var w = 0;
+    if (T.isCannon(can[4])) w = T.warpLeft(can[4]);
+    note(227, w);
+    note(190, nukeSent[0]);
+    note(191, orbitT[0]);
+    note(192, orbitT[1]);
+    note(193, hitT[0]);
+    note(194, hitT[1]);
+    note(195, leftBefore);
+    note(196, T.toughness(pylonR));
+    note(197, closeT - openT);
+    var lag = 0;
+    if (leftGoneT != 0) lag = leftGoneT - hitT[0];
+    note(198, lag);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03Left: \x04Stasis skips buildings   \x03Right: \x07Stasis holds the warp-in");
+    if (iceT == 0) {
+        hud.printAt(10, "\x048 Photon Cannons are warping in. Two nukes are on the way.");
+    } else if (impactT == 0) {
+        hud.printfAt(10, "\x04Frozen: left {}/4, \x07right {}/4\x04   Nukes incoming", iceL, iceR);
+    } else if (doneT == 0) {
+        hud.printfAt(10, "\x04Left alive: {}/4   \x07Right: {}/4 alive, HP+shield {}/200, built {}%", leftAlive, rightAlive, last[4], built());
+    } else {
+        hud.printfAt(10, "\x07Finished inside the ice, {}/4 alive.   \x04Enemies left: {}", rightAlive, foes);
+    }
+    setcurpl(cp);
+}

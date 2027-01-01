@@ -1,0 +1,8 @@
+[main]
+input: beta-archon-emshit-5layer-lightning-cage-base.scx
+output: beta-archon-emshit-5layer-lightning-cage.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

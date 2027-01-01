@@ -1,0 +1,8 @@
+[main]
+input: subunit-chain-mindcontrol-domino-base.scx
+output: subunit-chain-mindcontrol-domino.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

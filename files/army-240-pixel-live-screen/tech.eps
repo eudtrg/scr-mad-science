@@ -1,0 +1,226 @@
+// One permanent sprite stamp per team color. Owners 14..63 use the third
+// byte of odd players' counters. Only P2 and P4 own units in this map.
+// Keep the 50 stamps detached for the lifetime of the map, including replays.
+const PIXELS      = 50;
+const FIRST_OWNER = 14;
+const SEED_SPRITE = 367;
+
+const ARMY = P2;
+const ARMY_ID = 1;
+
+const SPRITES    = 0x629D98;
+const NEXT_UNIT  = 0x628438;
+const COLOR_CELL = 0x581D76;
+const DONE_UNITS = 0x584DE4;
+
+const UNIT_FLINGY   = 0x6644F8;    // 1 byte
+const FLINGY_SPRITE = 0x6CA318;    // 2 bytes
+const SPRITE_IMAGE  = 0x666160;    // 2 bytes
+const IMAGE_SCRIPT  = 0x66EC48;    // 4 bytes
+const BIRTH_IMAGE   = 0x6610B0;    // 4 bytes, birth animation of Zerg types
+
+const IMAGE_DRAW = 0x669E28;
+const BODY = 134;                  // archon.grp, outer cloud
+const CORE = 135;                  // archonT.grp, inner silhouette
+const CLOAKED = 3;                 // NonVisionCloaked
+const HALF_ALPHA = 6;              // VisionCloaked
+
+const VANISH = 250;                // stock script: wait 2 frames, end
+const ORDER_MORPH = 42;
+
+const LOC_FROM = $L("Location 1");
+const LOC_TO   = $L("Location 2");
+
+const stamp  = EUDArray(PIXELS);
+const sealed = EUDArray(PIXELS);
+const unitOf = EUDArray(PIXELS);
+const homeX  = EUDArray(PIXELS);
+const homeY  = EUDArray(PIXELS);
+const shown  = EUDArray(PIXELS);   // palette number last sent to each pixel
+
+var found = 0;
+var sealedCount = 0;
+var dyed = 0;
+var fails = 0;
+var spoiled = 0;
+var distinct = 0;
+var savedBody = 0;
+var savedCore = 0;
+var birthDrawActive = 0;
+
+function resetLegion() {
+    dyed = 0;
+    fails = 0;
+    spoiled = 0;
+    distinct = 0;
+}
+
+// Init 147 reaches imgol 135 and 136 only after the merge frames. Preserve
+// 148 on 135: it owns attack and gotorepeatattk for both air and ground.
+// Hide the outer cloud and keep a translucent core inside each colored ring.
+// Ring 136 keeps its stock Normal draw function (0) and iscript 149.
+function cloakBirth() {
+    if (birthDrawActive == 0) {
+        savedBody = bread(IMAGE_DRAW + BODY);
+        savedCore = bread(IMAGE_DRAW + CORE);
+        bwrite(IMAGE_DRAW + BODY, CLOAKED);
+        bwrite(IMAGE_DRAW + CORE, HALF_ALPHA);
+        birthDrawActive = 1;
+    }
+}
+
+function restoreDraw() {
+    if (birthDrawActive == 1) {
+        bwrite(IMAGE_DRAW + BODY, savedBody);
+        bwrite(IMAGE_DRAW + CORE, savedCore);
+        birthDrawActive = 0;
+    }
+}
+
+// ---------------------------------------------------------------- 1) color stamps
+// Call once at map start, while the seed sprites are still playing.
+function findStamps() {
+    for (var i = 0; i < 2500; i++) {
+        var sp = SPRITES + i * 36;
+        if (wread(sp + 0x08) == SEED_SPRITE) {
+            var own = bread(sp + 0x0A);
+            if (own >= FIRST_OWNER && own < FIRST_OWNER + PIXELS) {
+                if (stamp[own - FIRST_OWNER] == 0) found += 1;
+                stamp[own - FIRST_OWNER] = sp;
+            }
+        }
+    }
+}
+
+// Every seed lies alone on its tile row. With two neighbours it is inside the free list.
+// Finish this before the first unit is made, or the unit takes the slot.
+function sealStamps() {
+    for (var i = 0; i < PIXELS; i++) {
+        var sp = stamp[i];
+        if (sp != 0 && sealed[i] == 0) {
+            var before = dwread(sp);
+            var after  = dwread(sp + 0x04);
+            if (before != 0 && after != 0) {
+                dwwrite(before + 0x04, after);
+                dwwrite(after, before);
+                dwwrite(sp, 0);
+                dwwrite(sp + 0x04, 0);
+                sealed[i] = 1;
+                sealedCount += 1;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 2) bodies that end by themselves
+function imageOf(uid) {
+    var flingy = bread(UNIT_FLINGY + uid);
+    var sprite = wread(FLINGY_SPRITE + flingy * 2);
+    return wread(SPRITE_IMAGE + sprite * 2);
+}
+
+function makeEmpty(i, uid, x, y) {
+    homeX[i] = x;
+    homeY[i] = y;
+    unitOf[i] = 0;
+    var cell = IMAGE_SCRIPT + imageOf(uid) * 4;
+    var keep = dwread(cell);
+    dwwrite(cell, VANISH);
+    setloc(LOC_FROM, x - 4, y - 4, x + 4, y + 4);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_FROM, ARMY);
+    dwwrite(cell, keep);
+    if (dwread(NEXT_UNIT) == u) { fails += 1; return; }
+    unitOf[i] = u;
+}
+
+function allEmpty() {
+    for (var i = 0; i < PIXELS; i++) {
+        if (unitOf[i] != 0) {
+            if (dwread(unitOf[i] + 0x0C) != 0) return 0;
+        }
+    }
+    return 1;
+}
+
+// ---------------------------------------------------------------- 3) rebirth with the stamp
+function wearStamps() {
+    cloakBirth();
+    for (var i = 0; i < PIXELS; i++) {
+        var u = unitOf[i];
+        if (u != 0) {
+            var uid = wread(u + 0x64);
+            dwwrite(BIRTH_IMAGE + uid * 4, 0);
+            dwwrite(u + 0x0C, stamp[i]);
+            wwrite(u + 0x98, uid);
+            bwrite(u + 0xA4, 0);
+            bwrite(u + 0x4E, 2);
+            bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+            bwrite(u + 0x4D, ORDER_MORPH);
+        }
+    }
+}
+
+function wears(i) {
+    var u = unitOf[i];
+    if (u == 0) return 0;
+    if (bread(u + 0x4C) != ARMY_ID || bread(u + 0x4D) == 0) return 0;
+    var body = dwread(u + 0x0C);
+    if (body == 0 || body == stamp[i]) return 0;
+    if (bread(body + 0x0A) == FIRST_OWNER + i) return 1;
+    return 0;
+}
+
+// One frame later: the new body lies where the stamp was, so every unit is put in its place.
+function placeUnits(dir) {
+    for (var i = 0; i < PIXELS; i++) {
+        var u = unitOf[i];
+        if (u != 0) {
+            if (wears(i) == 1) {
+                var uid = wread(u + 0x64);
+                SetMemory(DONE_UNITS + uid * 48 + ARMY_ID * 4, Subtract, 1);   // counted twice
+                var ux = wread(u + 0x28);
+                var uy = wread(u + 0x2A);
+                setloc(LOC_FROM, ux - 2, uy - 2, ux + 2, uy + 2);
+                setloc(LOC_TO, homeX[i] - 4, homeY[i] - 4, homeX[i] + 4, homeY[i] + 4);
+                MoveUnit(1, uid, ARMY, LOC_FROM, LOC_TO);
+                bwrite(u + 0x21, dir);
+                bwrite(u + 0x23, dir);
+                dyed += 1;
+            } else fails += 1;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 5) picture
+function setPixel(i, palette) {
+    shown[i] = palette;
+    SetMemoryXEPD(EPD(COLOR_CELL - 2) + (FIRST_OWNER + i) * 2, SetTo, palette * 65536, 0xFF0000);
+}
+
+// Sample before repainting so even a single overwritten frame is recorded.
+// Count distinct values actually read from the 50 slots with an epoch table.
+const lastSeen = EUDArray(256);
+var epoch = 0;
+
+function sampleColors() {
+    var wrong = 0;
+    var colors = 0;
+    epoch += 1;
+    for (var i = 0; i < PIXELS; i++) {
+        var actual = bread(COLOR_CELL + 8 * (FIRST_OWNER + i));
+        if (actual != shown[i]) wrong += 1;
+        if (lastSeen[actual] != epoch) {
+            lastSeen[actual] = epoch;
+            colors += 1;
+        }
+    }
+    if (wrong > spoiled) spoiled = wrong;
+    distinct = colors;
+}
+
+function countWearing() {
+    var n = 0;
+    for (var i = 0; i < PIXELS; i++) n += wears(i);
+    return n;
+}

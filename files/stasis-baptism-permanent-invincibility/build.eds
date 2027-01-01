@@ -1,0 +1,8 @@
+[main]
+input: stasis-baptism-permanent-invincibility-base.scx
+output: stasis-baptism-permanent-invincibility.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

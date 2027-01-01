@@ -1,0 +1,69 @@
+// Live expansion-era timeslip core mechanism.
+//
+// Toggling the single-byte expansion flag (0x58F440, 1 = Brood War, 0 = 1998 Original)
+// immediately flips native engine rule branches in place without touching any unit,
+// weapon, or buttonset table:
+//   - Requirement opcode 0xFF24 (Brood War only): hides/restores Medic training and
+//     Hydralisk-to-Lurker morph buttons and blocks/allows their commands.
+//   - Hero range & seek-range bonuses: Alan Schezar loses +3 air missile range
+//     (8 -> 5 tiles) and Fenix Dragoon loses +2 weapon range (6 -> 4 tiles) in Original.
+//   - Missile smoke trail branch: Alan Schezar air missiles switch live between
+//     Charon blue smoke (Brood War) and classic grey smoke (Original).
+//
+// Writing 0xFFFF to the local UI command card cache (0x68C14C, write-only, never
+// read into shared logic) forces an immediate command-card rebuild without dropping
+// the player's current unit selection.
+
+const IS_EXPANSION  = 0x58F440;     // 1B shared flag: 1 = Brood War, 0 = Original
+const CUR_BTNSET    = 0x68C14C;     // 2B local UI buttonset cache (write-only invalidation)
+const BW_TECH_RES   = 0x58F140;     // Expansion technologies researched (20B/player, tech 24..43)
+
+const TECH_LURKER   = 32;           // Lurker Aspect
+
+var savedFlag = 1;
+var hasSaved  = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function saveExpansionFlag() {
+    if (hasSaved != 0) return 1;
+    savedFlag = (bread(IS_EXPANSION) != 0) ? 1 : 0;
+    hasSaved = 1;
+    return 1;
+}
+
+function getExpansionFlag() {
+    return (bread(IS_EXPANSION) != 0) ? 1 : 0;
+}
+
+function refreshCommandCard() {
+    wwrite(CUR_BTNSET, 0xFFFF);
+}
+
+function setExpansionEra(isBroodWar) {
+    saveExpansionFlag();
+    var flag = (isBroodWar != 0) ? 1 : 0;
+    bwrite(IS_EXPANSION, flag);
+    refreshCommandCard();
+    return flag;
+}
+
+function toggleExpansionEra() {
+    var nextFlag = 1 - getExpansionFlag();
+    return setExpansionEra(nextFlag);
+}
+
+function restoreExpansionFlag() {
+    if (hasSaved == 0) return 0;
+    return setExpansionEra(savedFlag);
+}
+
+function enableLurkerAspectFor(player) {
+    if (player >= 12) return 0;
+    bwrite(BW_TECH_RES + player * 20 + (TECH_LURKER - 24), 1);
+    return 1;
+}

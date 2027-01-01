@@ -1,0 +1,630 @@
+// Two-arena simultaneous minefield march on bright Desert sand split by a 1-tile black divider.
+//   Arena 1 (North, CAM_Y=600)  : [J] Vanilla          (clean desert, zero corpse carryover)
+//   Arena 2 (South, CAM_Y=1368) : [K] Flipped Polarity (clean desert, zero corpse carryover)
+//
+//   Top Lane    : Blue (P1) Heavy Ground — 2 Siege Tanks (upper row) + 2 Ultralisks (lower row)
+//   Bottom Lane : Blue (P1) Hover Squad  — 2 Vultures + 2 Archons (centered row) + 2 Probes
+//   Minefield   : 12 Red (P2) Spider Mines per lane (24 total), revealed by 2 Blue Observers
+//
+//   [J] Vanilla          : Top Heavy triggers mines and blows up | Bottom Hover crosses untouched
+//   [K] Flipped Polarity : Top Heavy crosses untouched           | Bottom Hover triggers mines and blows up
+//   [L] Reset            : Restart active mode cleanly
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const ORD_MOVE    = 6;
+const ORD_NOTHING = 23;
+const ORD_HOLD    = 107;
+
+// Two identical vertically separated arenas (screen_x = wx - OX, screen_y = wy - curOy).
+// Divider occupies sy 104..135 (video y 156..203) in both arenas.
+const CAM_X  = 1024;
+const CAM1_Y = 600;   // Arena 1 (North, Act 1 Vanilla) -> OY1 = 408, DIV_ROW_1=16 (wy 512..543)
+const CAM2_Y = 1368;  // Arena 2 (South, Act 2 Flipped) -> OY2 = 1176, DIV_ROW_2=40 (wy 1280..1311)
+const OX     = 704;
+const OY1    = 408;
+const OY2    = 1176;
+
+// 12 Red Spider Mines per lane (6 columns x 2 rows, 34 px column spacing, ending at sx 410).
+// Cross-lane separation:
+//   Top mines max sy=60 <-> Bottom units min sy=182 : dy=122 px (edge gap 99 px > 96 px scan radius)
+//   Top units max sy=68 <-> Bottom mines min sy=188 : dy=120 px (edge gap 97 px > 96 px scan radius)
+const MINE_COLS   = 6;
+const MINE_SX     = [240, 274, 308, 342, 376, 410];
+const TOP_MINE_SY = [36, 60];
+const BOT_MINE_SY = [190, 212];
+
+// Top lane Heavy Ground squad (4 units):
+//   Upper row (sy=36): 2 shorter Siege Tanks (y=20..51, clear below top resource bar)
+//   Lower row (sy=70): 2 taller Ultralisks (y=54..85, 3 px vertical clearance from Tanks, clear above divider sy=104)
+//   Finish X pulled well inside right edge (sx<=542 -> 97 px right margin).
+const TOP_CNT    = 4;
+const TOP_UID    = [T.UID_TANK, T.UID_TANK, T.UID_ULTRALISK, T.UID_ULTRALISK];
+const TOP_SX     = [108,  58, 112,  56];
+const TOP_SY     = [ 36,  36,  70,  70];
+const TOP_DST_SX = [542, 492, 542, 492];
+
+// Bottom lane Hover squad (6 units):
+//   Vultures lead (fast, sy=182/214), Archons ride dead-center (sy=196) so large Archon death blasts
+//   stay completely clear of both the black divider (sy<=135) and bottom crop line (sy=256 / video y=384),
+//   Probes trail cleanly at matching speed (sy=182/214).
+const BOT_CNT    = 6;
+const BOT_UID    = [T.UID_VULTURE, T.UID_VULTURE, T.UID_ARCHON, T.UID_ARCHON, T.UID_PROBE, T.UID_PROBE];
+const BOT_SX     = [118, 118,  84,  50,  22,  22];
+const BOT_SY     = [182, 214, 196, 196, 182, 214];
+const BOT_DST_SX = [548, 548, 516, 482, 448, 448];
+
+// Blue Observers centered cleanly between each lane and the black divider.
+const OBS_SX     = 325;
+const TOP_OBS_SY = 88;
+const BOT_OBS_SY = 156;
+
+const TOP_ARRIVE_SX = 470;
+const BOT_ARRIVE_SX = 440;
+
+// Unit handles & per-unit latched tracking
+const topUnits   = EUDArray(4);
+const topBaseDur = EUDArray(4);
+const topHitFlag = EUDArray(4);
+const topArrFlag = EUDArray(4);
+
+const botUnits   = EUDArray(6);
+const botBaseDur = EUDArray(6);
+const botHitFlag = EUDArray(6);
+const botArrFlag = EUDArray(6);
+
+const topMines   = EUDArray(12);
+const topMinePop = EUDArray(12);
+const topMineExp = EUDArray(12);
+
+const botMines   = EUDArray(12);
+const botMinePop = EUDArray(12);
+const botMineExp = EUDArray(12);
+
+var topObs = 0;
+var botObs = 0;
+
+const hud = StringBuffer(1024);
+
+var tick         = 0;
+var scene        = 1; // 1 = Vanilla (Arena 1 North), 2 = Flipped Polarity (Arena 2 South)
+var phase        = 0; // 0 = arming mines, 1 = marching, 2 = settled
+var sTick        = 0;
+var marchTick    = 0;
+var pendingScene = 0;
+var errors       = 0;
+var curCamY      = CAM1_Y;
+var curOy        = OY1;
+
+var keyJPrev = 0;
+var keyKPrev = 0;
+var keyLPrev = 0;
+
+// Live lane counts for HUD and phase completion
+var topMinesArmed = 0;
+var botMinesArmed = 0;
+var liveTopAlive  = 4;
+var liveBotAlive  = 6;
+var liveTopBlasts = 0;
+var liveBotBlasts = 0;
+
+// Latched Act 1 (Vanilla) telemetry
+var s1TopDamagedOrDead = 0;
+var s1TopDead          = 0;
+var s1TopMinesPopped   = 0;
+var s1TopMinesExploded = 0;
+var s1BotDamagedOrDead = 0;
+var s1BotMinesPopped   = 0;
+var s1BotMinesIntact   = 12;
+var s1BotArrived       = 0;
+
+// Latched Act 2 (Flipped) telemetry
+var s2TopDamagedOrDead = 0;
+var s2TopMinesPopped   = 0;
+var s2TopMinesIntact   = 12;
+var s2TopArrived       = 0;
+var s2BotDamagedOrDead = 0;
+var s2BotDead          = 0;
+var s2BotMinesPopped   = 0;
+var s2BotMinesExploded = 0;
+
+// Live readback of units.dat[10] bytes
+var curUltraByte   = 0;
+var curTankByte    = 0;
+var curVultureByte = 0;
+var curArchonByte  = 0;
+var curProbeByte   = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cy) {
+    boxLoc(LOC_WORK, CAM_X, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function setMutualAlliance(status) {
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, status);
+    setcurpl(P2); SetAllianceStatus(P1, status);
+    setcurpl(cp);
+}
+
+function pollKeyEdge(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2;
+        return 1;
+    }
+    return 0;
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    if (wread(u + 0x64) == uid) return u;
+    // Siege Tank may allocate turret subunit first; follow subunit link to body.
+    var body = dwread(u + 0x70);
+    if (body != 0 && wread(body + 0x64) == uid) return body;
+    errors += 1;
+    return 0;
+}
+
+function setFacingEast(u) {
+    if (u == 0) return;
+    bwrite(u + 0x21, 64);
+    if (wread(u + 0x64) == T.UID_TANK) {
+        var tur = dwread(u + 0x70);
+        if (tur != 0) bwrite(tur + 0x21, 64);
+    }
+}
+
+function setOrd(u, ord, tx, ty, tgt) {
+    if (!T.isAlive(u)) return;
+    bwrite(u + 0x4D, ord);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) & 0xFD);
+    bwrite(u + 0x85, 0);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, tgt);
+}
+
+function suppressFire(u) {
+    if (!T.isAlive(u)) return;
+    bwrite(u + 0x55, 12);
+    if (wread(u + 0x64) == T.UID_TANK) {
+        var tur = dwread(u + 0x70);
+        if (tur != 0) {
+            bwrite(tur + 0x55, 12);
+            bwrite(tur + 0x21, 64);
+        }
+    }
+}
+
+function clearArenaUnits() {
+    RemoveUnit(T.UID_ULTRALISK, P1);
+    RemoveUnit(T.UID_TANK,      P1);
+    RemoveUnit(T.UID_VULTURE,   P1);
+    RemoveUnit(T.UID_ARCHON,    P1);
+    RemoveUnit(T.UID_PROBE,     P1);
+    RemoveUnit(T.UID_OBSERVER,  P1);
+    RemoveUnit(T.UID_MINE,      P2);
+    for (var i = 0; i < TOP_CNT; i++) topUnits[i] = 0;
+    for (var j = 0; j < BOT_CNT; j++) botUnits[j] = 0;
+    for (var k = 0; k < 12; k++) {
+        topMines[k] = 0;
+        botMines[k] = 0;
+    }
+    topObs = 0;
+    botObs = 0;
+}
+
+function startScene(targetScene) {
+    clearArenaUnits();
+    scene = targetScene;
+    phase = 0;
+    sTick = 0;
+    marchTick = 0;
+    topMinesArmed = 0;
+    botMinesArmed = 0;
+    liveTopAlive  = TOP_CNT;
+    liveBotAlive  = BOT_CNT;
+    liveTopBlasts = 0;
+    liveBotBlasts = 0;
+
+    if (scene == 1) {
+        curCamY = CAM1_Y;
+        curOy   = OY1;
+        T.restoreVanilla();
+        s1TopDamagedOrDead = 0;
+        s1TopDead          = 0;
+        s1TopMinesPopped   = 0;
+        s1TopMinesExploded = 0;
+        s1BotDamagedOrDead = 0;
+        s1BotMinesPopped   = 0;
+        s1BotMinesIntact   = 12;
+        s1BotArrived       = 0;
+    } else {
+        curCamY = CAM2_Y;
+        curOy   = OY2;
+        T.enableFlippedPolarity();
+        s2TopDamagedOrDead = 0;
+        s2TopMinesPopped   = 0;
+        s2TopMinesIntact   = 12;
+        s2TopArrived       = 0;
+        s2BotDamagedOrDead = 0;
+        s2BotDead          = 0;
+        s2BotMinesPopped   = 0;
+        s2BotMinesExploded = 0;
+    }
+
+    // Keep P1/P2 allied during the brief <1s mine-arming window so no premature shots or pops occur.
+    setMutualAlliance(Ally);
+
+    // Spawn 12 Red Spider Mines per lane in clean 6x2 grids
+    for (var r = 0; r < 2; r++) {
+        for (var c = 0; c < MINE_COLS; c++) {
+            var idx = r * MINE_COLS + c;
+            topMines[idx] = spawnU(T.UID_MINE, P2, OX + MINE_SX[c], curOy + TOP_MINE_SY[r]);
+            topMinePop[idx] = 0;
+            topMineExp[idx] = 0;
+
+            botMines[idx] = spawnU(T.UID_MINE, P2, OX + MINE_SX[c], curOy + BOT_MINE_SY[r]);
+            botMinePop[idx] = 0;
+            botMineExp[idx] = 0;
+        }
+    }
+
+    // Spawn 2 Blue Observers centered above/below the divider to clearly reveal all 24 burrowed mines
+    topObs = spawnU(T.UID_OBSERVER, P1, OX + OBS_SX, curOy + TOP_OBS_SY);
+    botObs = spawnU(T.UID_OBSERVER, P1, OX + OBS_SX, curOy + BOT_OBS_SY);
+    if (topObs != 0) {
+        dwwrite(topObs + 0xDC, dwread(topObs + 0xDC) | T.STATUS_INVINCIBLE);
+        setFacingEast(topObs);
+        setOrd(topObs, ORD_HOLD, OX + OBS_SX, curOy + TOP_OBS_SY, 0);
+    }
+    if (botObs != 0) {
+        dwwrite(botObs + 0xDC, dwread(botObs + 0xDC) | T.STATUS_INVINCIBLE);
+        setFacingEast(botObs);
+        setOrd(botObs, ORD_HOLD, OX + OBS_SX, curOy + BOT_OBS_SY, 0);
+    }
+
+    // Spawn Top Lane Heavy Ground squad facing East
+    for (var i = 0; i < TOP_CNT; i++) {
+        var u = spawnU(TOP_UID[i], P1, OX + TOP_SX[i], curOy + TOP_SY[i]);
+        topUnits[i]   = u;
+        topBaseDur[i] = T.getDurability(u);
+        topHitFlag[i] = 0;
+        topArrFlag[i] = 0;
+        setFacingEast(u);
+        setOrd(u, ORD_NOTHING, OX + TOP_SX[i], curOy + TOP_SY[i], 0);
+        suppressFire(u);
+    }
+
+    // Spawn Bottom Lane Hover squad facing East
+    for (var j = 0; j < BOT_CNT; j++) {
+        var v = spawnU(BOT_UID[j], P1, OX + BOT_SX[j], curOy + BOT_SY[j]);
+        botUnits[j]   = v;
+        botBaseDur[j] = T.getDurability(v);
+        botHitFlag[j] = 0;
+        botArrFlag[j] = 0;
+        setFacingEast(v);
+        setOrd(v, ORD_NOTHING, OX + BOT_SX[j], curOy + BOT_SY[j], 0);
+        suppressFire(v);
+    }
+
+    aimCamera(curCamY);
+}
+
+function launchMarch() {
+    setMutualAlliance(Enemy);
+    phase = 1;
+    marchTick = sTick;
+
+    for (var i = 0; i < TOP_CNT; i++) {
+        var u = topUnits[i];
+        if (T.isAliveOfType(u, TOP_UID[i])) {
+            setOrd(u, ORD_MOVE, OX + TOP_DST_SX[i], curOy + TOP_SY[i], 0);
+            suppressFire(u);
+        }
+    }
+    for (var j = 0; j < BOT_CNT; j++) {
+        var v = botUnits[j];
+        if (T.isAliveOfType(v, BOT_UID[j])) {
+            setOrd(v, ORD_MOVE, OX + BOT_DST_SX[j], curOy + BOT_SY[j], 0);
+            suppressFire(v);
+        }
+    }
+}
+
+function sampleTelemetry() {
+    curUltraByte   = T.getUnits10Byte(T.UID_ULTRALISK);
+    curTankByte    = T.getUnits10Byte(T.UID_TANK);
+    curVultureByte = T.getUnits10Byte(T.UID_VULTURE);
+    curArchonByte  = T.getUnits10Byte(T.UID_ARCHON);
+    curProbeByte   = T.getUnits10Byte(T.UID_PROBE);
+
+    // Top lane mines
+    var tArm = 0;
+    var tPop = 0;
+    var tExp = 0;
+    var tInt = 0;
+    for (var i = 0; i < 12; i++) {
+        var m = topMines[i];
+        if (T.isAliveOfType(m, T.UID_MINE)) {
+            var st = T.getOrderState(m);
+            // Compress the initial 60-frame arming delay to 8 frames so mines burrow crisply in <1s
+            if (phase == 0 && st == 1 && bread(m + 0x55) > 8) bwrite(m + 0x55, 8);
+            if (st >= 3) tArm += 1;
+            if (st >= 4) topMinePop[i] = 1;
+            if (st >= 6) topMineExp[i] = 1;
+            if (topMinePop[i] == 0) tInt += 1;
+        } else {
+            if (topMinePop[i] != 0) topMineExp[i] = 1;
+        }
+        if (topMinePop[i] != 0) tPop += 1;
+        if (topMineExp[i] != 0) tExp += 1;
+    }
+
+    // Bottom lane mines
+    var bArm = 0;
+    var bPop = 0;
+    var bExp = 0;
+    var bInt = 0;
+    for (var j = 0; j < 12; j++) {
+        var mb = botMines[j];
+        if (T.isAliveOfType(mb, T.UID_MINE)) {
+            var stb = T.getOrderState(mb);
+            if (phase == 0 && stb == 1 && bread(mb + 0x55) > 8) bwrite(mb + 0x55, 8);
+            if (stb >= 3) bArm += 1;
+            if (stb >= 4) botMinePop[j] = 1;
+            if (stb >= 6) botMineExp[j] = 1;
+            if (botMinePop[j] == 0) bInt += 1;
+        } else {
+            if (botMinePop[j] != 0) botMineExp[j] = 1;
+        }
+        if (botMinePop[j] != 0) bPop += 1;
+        if (botMineExp[j] != 0) bExp += 1;
+    }
+
+    topMinesArmed = tArm;
+    botMinesArmed = bArm;
+    liveTopBlasts = tExp;
+    liveBotBlasts = bExp;
+
+    // Top lane Heavy Ground units
+    var tAlive = 0;
+    var tHit   = 0;
+    var tArr   = 0;
+    for (var ti = 0; ti < TOP_CNT; ti++) {
+        var u = topUnits[ti];
+        if (T.isAliveOfType(u, TOP_UID[ti])) {
+            tAlive += 1;
+            if (T.getDurability(u) < topBaseDur[ti]) topHitFlag[ti] = 1;
+            if (T.getX(u) >= OX + TOP_ARRIVE_SX) topArrFlag[ti] = 1;
+        } else {
+            topHitFlag[ti] = 1;
+        }
+        if (topHitFlag[ti] != 0) tHit += 1;
+        if (topArrFlag[ti] != 0) tArr += 1;
+    }
+
+    // Bottom lane Hover units
+    var bAlive = 0;
+    var bHit   = 0;
+    var bArr   = 0;
+    for (var bi = 0; bi < BOT_CNT; bi++) {
+        var v = botUnits[bi];
+        if (T.isAliveOfType(v, BOT_UID[bi])) {
+            bAlive += 1;
+            if (T.getDurability(v) < botBaseDur[bi]) botHitFlag[bi] = 1;
+            if (T.getX(v) >= OX + BOT_ARRIVE_SX) botArrFlag[bi] = 1;
+        } else {
+            botHitFlag[bi] = 1;
+        }
+        if (botHitFlag[bi] != 0) bHit += 1;
+        if (botArrFlag[bi] != 0) bArr += 1;
+    }
+
+    liveTopAlive = tAlive;
+    liveBotAlive = bAlive;
+
+    if (scene == 1) {
+        s1TopDamagedOrDead = tHit;
+        s1TopDead          = TOP_CNT - tAlive;
+        s1TopMinesPopped   = tPop;
+        s1TopMinesExploded = tExp;
+        s1BotDamagedOrDead = bHit;
+        s1BotMinesPopped   = bPop;
+        s1BotMinesIntact   = bInt;
+        s1BotArrived       = bArr;
+    } else {
+        s2TopDamagedOrDead = tHit;
+        s2TopMinesPopped   = tPop;
+        s2TopMinesIntact   = tInt;
+        s2TopArrived       = tArr;
+        s2BotDamagedOrDead = bHit;
+        s2BotDead          = BOT_CNT - bAlive;
+        s2BotMinesPopped   = bPop;
+        s2BotMinesExploded = bExp;
+    }
+}
+
+function addRevealer(x, y) {
+    boxLoc(LOC_WORK, x, y, 16);
+    CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    CreateUnit(1, T.UID_REVEALER, LOC_WORK, P2);
+}
+
+function initStage() {
+    T.backupOriginals();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible keep-alive depots (prevent defeat across scene resets)
+    var d1 = spawnU(T.UID_DEPOT, P1, 160, 160);
+    var d2 = spawnU(T.UID_DEPOT, P1, 256, 160);
+    var d3 = spawnU(T.UID_DEPOT, P2, 160, 288);
+    if (d1 != 0) dwwrite(d1 + 0xDC, dwread(d1 + 0xDC) | T.STATUS_INVINCIBLE);
+    if (d2 != 0) dwwrite(d2 + 0xDC, dwread(d2 + 0xDC) | T.STATUS_INVINCIBLE);
+    if (d3 != 0) dwwrite(d3 + 0xDC, dwread(d3 + 0xDC) | T.STATUS_INVINCIBLE);
+
+    // Map Revealers placed outside both North (Arena 1) and South (Arena 2) viewports
+    addRevealer(768,  260); addRevealer(1024,  260); addRevealer(1280,  260);
+    addRevealer(768,  920); addRevealer(1024,  920); addRevealer(1280,  920);
+    addRevealer(768, 1020); addRevealer(1024, 1020); addRevealer(1280, 1020);
+    addRevealer(768, 1680); addRevealer(1024, 1680); addRevealer(1280, 1680);
+
+    pendingScene = 0;
+    startScene(1);
+    sampleTelemetry();
+}
+
+function queueScene(n) {
+    pendingScene = n;
+    clearArenaUnits();
+    phase = 0;
+}
+
+function stepStage() {
+    tick += 1;
+    sTick += 1;
+
+    var stJ = pollKeyEdge(KEY_J, keyJPrev);
+    var stK = pollKeyEdge(KEY_K, keyKPrev);
+    var stL = pollKeyEdge(KEY_L, keyLPrev);
+    keyJPrev = stJ != 0 ? 1 : 0;
+    keyKPrev = stK != 0 ? 1 : 0;
+    keyLPrev = stL != 0 ? 1 : 0;
+
+    if (stJ == 2) { queueScene(1); return; }
+    if (stK == 2) { queueScene(2); return; }
+    if (stL == 2) { queueScene(scene); return; }
+
+    if (pendingScene != 0) {
+        var nextS = pendingScene + 0;
+        pendingScene = 0;
+        startScene(nextS);
+        sampleTelemetry();
+        return;
+    }
+
+    sampleTelemetry();
+
+    // Suppress friendly weapon fire and freeze arrived units cleanly facing East (zero turnback shots)
+    for (var i = 0; i < TOP_CNT; i++) {
+        var u = topUnits[i];
+        if (T.isAliveOfType(u, TOP_UID[i])) {
+            suppressFire(u);
+            if (phase >= 1 && T.getX(u) >= OX + TOP_ARRIVE_SX && T.getOrder(u) != ORD_MOVE) {
+                setOrd(u, ORD_NOTHING, T.getX(u), T.getY(u), 0);
+                setFacingEast(u);
+            }
+        }
+    }
+    for (var j = 0; j < BOT_CNT; j++) {
+        var v = botUnits[j];
+        if (T.isAliveOfType(v, BOT_UID[j])) {
+            suppressFire(v);
+            if (phase >= 1 && T.getX(v) >= OX + BOT_ARRIVE_SX && T.getOrder(v) != ORD_MOVE) {
+                setOrd(v, ORD_NOTHING, T.getX(v), T.getY(v), 0);
+                setFacingEast(v);
+            }
+        }
+    }
+
+    // Launch both lanes simultaneously the instant all 24 Spider Mines finish burrowing
+    if (phase == 0 && topMinesArmed == 12 && botMinesArmed == 12) {
+        launchMarch();
+        return;
+    }
+
+    // Mark scene settled once the immune lane has fully crossed and explosions have finished
+    if (phase == 1) {
+        var elapsed = sTick - marchTick;
+        if (scene == 1) {
+            if (s1BotArrived == BOT_CNT && elapsed >= 112) {
+                phase = 2;
+            }
+        } else {
+            if (s2TopArrived == TOP_CNT && elapsed >= 112) {
+                phase = 2;
+            }
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, scene,              201);
+    SetDeaths(P8, SetTo, phase,              202);
+    SetDeaths(P8, SetTo, topMinesArmed,      203);
+    SetDeaths(P8, SetTo, botMinesArmed,      204);
+    SetDeaths(P8, SetTo, s1TopDamagedOrDead, 205);
+    SetDeaths(P8, SetTo, s1TopDead,          206);
+    SetDeaths(P8, SetTo, s1TopMinesPopped,   207);
+    SetDeaths(P8, SetTo, s1TopMinesExploded, 208);
+    SetDeaths(P8, SetTo, s1BotDamagedOrDead, 209);
+    SetDeaths(P8, SetTo, s1BotMinesPopped,   210);
+    SetDeaths(P8, SetTo, s1BotMinesIntact,   211);
+    SetDeaths(P8, SetTo, s1BotArrived,       212);
+    SetDeaths(P8, SetTo, s2TopDamagedOrDead, 213);
+    SetDeaths(P8, SetTo, s2TopMinesPopped,   214);
+    SetDeaths(P8, SetTo, s2TopMinesIntact,   215);
+    SetDeaths(P8, SetTo, s2TopArrived,       216);
+    SetDeaths(P8, SetTo, s2BotDamagedOrDead, 217);
+    SetDeaths(P8, SetTo, s2BotDead,          218);
+    SetDeaths(P8, SetTo, s2BotMinesPopped,   219);
+    SetDeaths(P8, SetTo, s2BotMinesExploded, 220);
+    SetDeaths(P8, SetTo, curUltraByte,       221);
+    SetDeaths(P8, SetTo, curTankByte,        222);
+    SetDeaths(P8, SetTo, curVultureByte,     223);
+    SetDeaths(P8, SetTo, curArchonByte,      224);
+    SetDeaths(P8, SetTo, curProbeByte,       225);
+    SetDeaths(P8, SetTo, sTick,              226);
+    SetDeaths(P8, SetTo, errors,             227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 1) {
+        if (phase == 0) {
+            hud.printAt(9, "\x03Vanilla: \x04Top Heavy vs Bottom Hover   |   Arming mines...");
+        } else {
+            hud.printfAt(9, "\x03Vanilla: \x04Top Heavy {}/4 ({} blasts)   |   \x07Bot Hover {}/6 ({} blasts)",
+                liveTopAlive, liveTopBlasts, liveBotAlive, liveBotBlasts);
+        }
+        hud.printAt(10, "\x07[J] Vanilla   \x04[K] Flipped Polarity   \x04[L] Reset");
+    } else {
+        if (phase == 0) {
+            hud.printAt(9, "\x07Flipped: \x04Top Heavy vs Bottom Hover   |   Arming mines...");
+        } else {
+            hud.printfAt(9, "\x07Flipped: \x07Top Heavy {}/4 ({} blasts)   |   \x04Bot Hover {}/6 ({} blasts)",
+                liveTopAlive, liveTopBlasts, liveBotAlive, liveBotBlasts);
+        }
+        hud.printAt(10, "\x04[J] Vanilla   \x07[K] Flipped Polarity   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

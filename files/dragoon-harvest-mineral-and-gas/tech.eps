@@ -1,0 +1,276 @@
+// Pure technique module: Non-worker Dragoon (uid 66) dual Mineral + Vespene Gas
+// harvester preserving full 4-legged walking animation, glowing carry chunks,
+// Assimilator entry/exit, and autonomous Phase Disruptor fire while hauling.
+//
+// Engine mechanism:
+//   1) A raw Dragoon (image 122) cannot natively run harvest carry orders because
+//      image 122 has no special overlay table (null deref on carry chunk attach)
+//      and its iscript (153) has no Working animation slot (anim 15).
+//   2) Instead of overwriting Dragoon's iscript with Probe's static frame-0 script
+//      (which would freeze its four legs), we pair the Dragoon base (uid 66) with
+//      a dedicated subunit body (uid 4 slot) carrying Dragoon's real sprite (122)
+//      and iscript (153) plus Phase Disruptor (weapon 66).
+//   3) Base uid 66 keeps Dragoon's identity (name, portrait, wireframe, HP/shields,
+//      voices, selection circle via sprite 191, BattleReactions bit so subunit
+//      movement sync triggers anim 11 Walking / anim 12 Idle natively) while using
+//      an overlay-equipped base image (260, centered special overlay) running
+//      Probe iscript 156 (real Protoss mining sparks in anim 15).
+//   4) Setting PermanentCloak on base uid 66 with draw_if_cloaked=0 on base image
+//      260 (and shadow 138) hides ONLY the base carrier image (0 pixels, 0
+//      refraction), while setting draw_func=1 (NormalNoHallucination) on Dragoon
+//      body (122), OreChunk (397/398), and GasOrb (399/400) keeps the walking
+//      Dragoon and its elevated (elevation 5 > 4) mineral/gas chunks 100% solid
+//      and opaque. Assimilator entry/exit natively hides and restores both base
+//      and subunit together.
+
+const UID_SUBUNIT_BODY = 4;   // Repurposed subunit slot for 4-legged Dragoon body
+const UID_PROBE        = 64;  // Stock Probe (command card button array source)
+const UID_DRAGOON      = 66;  // Selectable Protoss Dragoon harvester
+
+const FLINGY_PROBE     = 42;  // Smooth ground speed (1280, move_control 0)
+const FLINGY_SUBUNIT   = 76;  // Subunit flingy (move_control 0, sprite 233)
+
+const SPR_DRAGOON_BASE = 191; // Keeps Dragoon's medium selection circle & HP bar
+const SPR_SUBUNIT_BODY = 233; // Subunit sprite redirected to Dragoon image 122
+
+const IMG_DRAGOON      = 122; // protoss\dragoon.grp (4-legged walker, iscript 153)
+const IMG_DRAGOON_SHAD = 123; // protoss\pdrShad.grp
+const IMG_PROBE_SHAD   = 138; // Probe shadow spawned by iscript 156 Init
+const IMG_CARRIER_BASE = 260; // Centered 1-frame special overlay carrier
+const IMG_ORE_CHUNK_1  = 397; // neutral\OreChunk.grp (full mineral chunk)
+const IMG_ORE_CHUNK_2  = 398; // neutral\OreChunk.grp (low mineral chunk)
+const IMG_GAS_ORB_1    = 399; // neutral\GasOrb.grp   (full Protoss gas orb)
+const IMG_GAS_ORB_2    = 400; // neutral\GasOrb.grp   (depleted Protoss gas orb)
+
+const ISC_PROBE        = 156; // Playfram 0 + Protoss mining beam (anim 15)
+
+const WPN_PHASE_DISR   = 66;  // Phase Disruptor
+const WPN_NONE         = 130;
+
+const ORD_STAY_IN_RNG  = 21;  // Base attack order when subunit owns weapons
+const RCLICK_HARVEST   = 4;   // Right-click Mineral/Assimilator -> Harvest
+
+const FLAG_WORKER      = 0x00000008;
+const FLAG_PERM_CLOAK  = 0x00400000;
+
+const DRAW_NORMAL_NOH  = 1;   // Immune to cloak shader override; renders solid
+
+// DAT & button table logical addresses
+const UNITS_FLINGY      = 0x6644F8; // units.dat[0]  1B x 228
+const UNITS_SUBUNIT1    = 0x6607C0; // units.dat[1]  2B x 228
+const UNITS_ELEVATION   = 0x663150; // units.dat[9]  1B x 228
+const UNITS_ATK_ORDER   = 0x663320; // units.dat[15] 1B x 228
+const UNITS_GND_WPN     = 0x6636B8; // units.dat[17] 1B x 228
+const UNITS_AIR_WPN     = 0x6616E0; // units.dat[19] 1B x 228
+const UNITS_FLAGS       = 0x664080; // units.dat[22] 4B x 228
+const UNITS_ACQ_RANGE   = 0x662DB8; // units.dat[23] 1B x 228
+const UNITS_RCLICK      = 0x662098; // units.dat[28] 1B x 228
+
+const FLINGY_SPRITE     = 0x6CA318; // flingy.dat[0] 2B x 209
+const FLINGY_TURN       = 0x6C9E20; // flingy.dat[4] 1B x 209
+
+const SPRITES_IMAGE     = 0x666160; // sprites.dat[0] 2B x 517
+
+const IMAGES_CLOAK_DRAW = 0x667718; // images.dat[4] 1B x 999
+const IMAGES_DRAW_FUNC  = 0x669E28; // images.dat[5] 1B x 999
+const IMAGES_ISCRIPT    = 0x66EC48; // images.dat[7] 4B x 999
+
+const S_BUTTON_BASE     = 0x5187E8; // s_button[uid] 12B {count, ptr, linked}
+const CUR_BTNSET        = 0x68C14C;
+
+var saved  = 0;
+var active = 0;
+
+// Saved stock values for clean restoration
+var bakDrgFlingy    = 0;
+var bakDrgSubunit   = 0;
+var bakDrgElev      = 0;
+var bakDrgAtkOrd    = 0;
+var bakDrgGndWpn    = 0;
+var bakDrgAirWpn    = 0;
+var bakDrgFlags     = 0;
+var bakDrgRclick    = 0;
+var bakDrgBtnCnt    = 0;
+var bakDrgBtnPtr    = 0;
+
+var bakSubGndWpn    = 0;
+var bakSubAirWpn    = 0;
+var bakSubAcqRng    = 0;
+var bakSubElev      = 0;
+
+var bakFlProbeSpr   = 0;
+var bakFlSubTurn    = 0;
+var bakSprDrgImg    = 0;
+var bakSprSubImg    = 0;
+
+var bakImgBaseCloak = 0;
+var bakImgBaseIsc   = 0;
+var bakImgPShadClk  = 0;
+var bakImgDrgCloak  = 0;
+var bakImgDrgDraw   = 0;
+var bakImgDShadClk  = 0;
+var bakImgOre1Draw  = 0;
+var bakImgOre2Draw  = 0;
+var bakImgGas1Draw  = 0;
+var bakImgGas2Draw  = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function saveStockTables() {
+    if (saved != 0) return 1;
+
+    bakDrgFlingy    = bread(UNITS_FLINGY + UID_DRAGOON);
+    bakDrgSubunit   = wread(UNITS_SUBUNIT1 + UID_DRAGOON * 2);
+    bakDrgElev      = bread(UNITS_ELEVATION + UID_DRAGOON);
+    bakDrgAtkOrd    = bread(UNITS_ATK_ORDER + UID_DRAGOON);
+    bakDrgGndWpn    = bread(UNITS_GND_WPN + UID_DRAGOON);
+    bakDrgAirWpn    = bread(UNITS_AIR_WPN + UID_DRAGOON);
+    bakDrgFlags     = dwread(UNITS_FLAGS + UID_DRAGOON * 4);
+    bakDrgRclick    = bread(UNITS_RCLICK + UID_DRAGOON);
+    bakDrgBtnCnt    = dwread(S_BUTTON_BASE + UID_DRAGOON * 12 + 0);
+    bakDrgBtnPtr    = dwread(S_BUTTON_BASE + UID_DRAGOON * 12 + 4);
+
+    bakSubGndWpn    = bread(UNITS_GND_WPN + UID_SUBUNIT_BODY);
+    bakSubAirWpn    = bread(UNITS_AIR_WPN + UID_SUBUNIT_BODY);
+    bakSubAcqRng    = bread(UNITS_ACQ_RANGE + UID_SUBUNIT_BODY);
+    bakSubElev      = bread(UNITS_ELEVATION + UID_SUBUNIT_BODY);
+
+    bakFlProbeSpr   = wread(FLINGY_SPRITE + FLINGY_PROBE * 2);
+    bakFlSubTurn    = bread(FLINGY_TURN + FLINGY_SUBUNIT);
+    bakSprDrgImg    = wread(SPRITES_IMAGE + SPR_DRAGOON_BASE * 2);
+    bakSprSubImg    = wread(SPRITES_IMAGE + SPR_SUBUNIT_BODY * 2);
+
+    bakImgBaseCloak = bread(IMAGES_CLOAK_DRAW + IMG_CARRIER_BASE);
+    bakImgBaseIsc   = dwread(IMAGES_ISCRIPT + IMG_CARRIER_BASE * 4);
+    bakImgPShadClk  = bread(IMAGES_CLOAK_DRAW + IMG_PROBE_SHAD);
+    bakImgDrgCloak  = bread(IMAGES_CLOAK_DRAW + IMG_DRAGOON);
+    bakImgDrgDraw   = bread(IMAGES_DRAW_FUNC + IMG_DRAGOON);
+    bakImgDShadClk  = bread(IMAGES_CLOAK_DRAW + IMG_DRAGOON_SHAD);
+    bakImgOre1Draw  = bread(IMAGES_DRAW_FUNC + IMG_ORE_CHUNK_1);
+    bakImgOre2Draw  = bread(IMAGES_DRAW_FUNC + IMG_ORE_CHUNK_2);
+    bakImgGas1Draw  = bread(IMAGES_DRAW_FUNC + IMG_GAS_ORB_1);
+    bakImgGas2Draw  = bread(IMAGES_DRAW_FUNC + IMG_GAS_ORB_2);
+
+    saved = 1;
+    return 1;
+}
+
+// One-time global table setup before spawning Dragoon harvesters.
+function enableDragoonHarvester() {
+    saveStockTables();
+
+    // 1) Base Dragoon (uid 66): Worker + Harvest right-click + centered special-overlay
+    //    carrier sprite at elevation 5 (so mineral/gas chunks render cleanly above Dragoon).
+    bwrite(UNITS_FLINGY + UID_DRAGOON, FLINGY_PROBE);
+    wwrite(UNITS_SUBUNIT1 + UID_DRAGOON * 2, UID_SUBUNIT_BODY);
+    bwrite(UNITS_ELEVATION + UID_DRAGOON, 5);
+    bwrite(UNITS_ATK_ORDER + UID_DRAGOON, ORD_STAY_IN_RNG);
+    bwrite(UNITS_GND_WPN + UID_DRAGOON, WPN_NONE);
+    bwrite(UNITS_AIR_WPN + UID_DRAGOON, WPN_NONE);
+    dwwrite(UNITS_FLAGS + UID_DRAGOON * 4, bakDrgFlags | FLAG_WORKER | FLAG_PERM_CLOAK);
+    bwrite(UNITS_RCLICK + UID_DRAGOON, RCLICK_HARVEST);
+
+    // First 5 Probe buttons: Move, Stop, Attack, Gather, Return Cargo (no Build menus)
+    dwwrite(S_BUTTON_BASE + UID_DRAGOON * 12 + 0, 5);
+    dwwrite(S_BUTTON_BASE + UID_DRAGOON * 12 + 4, dwread(S_BUTTON_BASE + UID_PROBE * 12 + 4));
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+
+    // 2) Subunit body (uid 4): 4-legged walking Dragoon graphics + Phase Disruptor
+    bwrite(UNITS_GND_WPN + UID_SUBUNIT_BODY, WPN_PHASE_DISR);
+    bwrite(UNITS_AIR_WPN + UID_SUBUNIT_BODY, WPN_PHASE_DISR);
+    bwrite(UNITS_ACQ_RANGE + UID_SUBUNIT_BODY, 6);
+    bwrite(UNITS_ELEVATION + UID_SUBUNIT_BODY, 4);
+
+    // 3) Sprite / flingy wiring:
+    //    - Probe flingy 42 -> Dragoon sprite 191 (preserves Dragoon's selection circle)
+    //      -> carrier image 260 (1-frame centered special overlay + Probe mining iscript 156)
+    //    - Subunit flingy 76 -> subunit sprite 233 -> genuine Dragoon image 122 (iscript 153)
+    wwrite(FLINGY_SPRITE + FLINGY_PROBE * 2, SPR_DRAGOON_BASE);
+    bwrite(FLINGY_TURN + FLINGY_SUBUNIT, 40);
+    wwrite(SPRITES_IMAGE + SPR_DRAGOON_BASE * 2, IMG_CARRIER_BASE);
+    wwrite(SPRITES_IMAGE + SPR_SUBUNIT_BODY * 2, IMG_DRAGOON);
+
+    // 4) Cloak-skip visibility separation:
+    //    - Carrier image 260 & shadow 138 hide completely (0 pixels, 0 refraction)
+    //    - Dragoon body 122, shadow 123, OreChunk 397/398, GasOrb 399/400 render 100% solid
+    bwrite(IMAGES_CLOAK_DRAW + IMG_CARRIER_BASE, 0);
+    dwwrite(IMAGES_ISCRIPT + IMG_CARRIER_BASE * 4, ISC_PROBE);
+    bwrite(IMAGES_CLOAK_DRAW + IMG_PROBE_SHAD, 0);
+
+    bwrite(IMAGES_CLOAK_DRAW + IMG_DRAGOON, 1);
+    bwrite(IMAGES_DRAW_FUNC + IMG_DRAGOON, DRAW_NORMAL_NOH);
+    bwrite(IMAGES_CLOAK_DRAW + IMG_DRAGOON_SHAD, 1);
+
+    bwrite(IMAGES_DRAW_FUNC + IMG_ORE_CHUNK_1, DRAW_NORMAL_NOH);
+    bwrite(IMAGES_DRAW_FUNC + IMG_ORE_CHUNK_2, DRAW_NORMAL_NOH);
+    bwrite(IMAGES_DRAW_FUNC + IMG_GAS_ORB_1, DRAW_NORMAL_NOH);
+    bwrite(IMAGES_DRAW_FUNC + IMG_GAS_ORB_2, DRAW_NORMAL_NOH);
+
+    active = 1;
+    return 1;
+}
+
+function restoreStockTables() {
+    if (saved == 0) return 0;
+
+    bwrite(UNITS_FLINGY + UID_DRAGOON, bakDrgFlingy);
+    wwrite(UNITS_SUBUNIT1 + UID_DRAGOON * 2, bakDrgSubunit);
+    bwrite(UNITS_ELEVATION + UID_DRAGOON, bakDrgElev);
+    bwrite(UNITS_ATK_ORDER + UID_DRAGOON, bakDrgAtkOrd);
+    bwrite(UNITS_GND_WPN + UID_DRAGOON, bakDrgGndWpn);
+    bwrite(UNITS_AIR_WPN + UID_DRAGOON, bakDrgAirWpn);
+    dwwrite(UNITS_FLAGS + UID_DRAGOON * 4, bakDrgFlags);
+    bwrite(UNITS_RCLICK + UID_DRAGOON, bakDrgRclick);
+    dwwrite(S_BUTTON_BASE + UID_DRAGOON * 12 + 0, bakDrgBtnCnt);
+    dwwrite(S_BUTTON_BASE + UID_DRAGOON * 12 + 4, bakDrgBtnPtr);
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+
+    bwrite(UNITS_GND_WPN + UID_SUBUNIT_BODY, bakSubGndWpn);
+    bwrite(UNITS_AIR_WPN + UID_SUBUNIT_BODY, bakSubAirWpn);
+    bwrite(UNITS_ACQ_RANGE + UID_SUBUNIT_BODY, bakSubAcqRng);
+    bwrite(UNITS_ELEVATION + UID_SUBUNIT_BODY, bakSubElev);
+
+    wwrite(FLINGY_SPRITE + FLINGY_PROBE * 2, bakFlProbeSpr);
+    bwrite(FLINGY_TURN + FLINGY_SUBUNIT, bakFlSubTurn);
+    wwrite(SPRITES_IMAGE + SPR_DRAGOON_BASE * 2, bakSprDrgImg);
+    wwrite(SPRITES_IMAGE + SPR_SUBUNIT_BODY * 2, bakSprSubImg);
+
+    bwrite(IMAGES_CLOAK_DRAW + IMG_CARRIER_BASE, bakImgBaseCloak);
+    dwwrite(IMAGES_ISCRIPT + IMG_CARRIER_BASE * 4, bakImgBaseIsc);
+    bwrite(IMAGES_CLOAK_DRAW + IMG_PROBE_SHAD, bakImgPShadClk);
+    bwrite(IMAGES_CLOAK_DRAW + IMG_DRAGOON, bakImgDrgCloak);
+    bwrite(IMAGES_DRAW_FUNC + IMG_DRAGOON, bakImgDrgDraw);
+    bwrite(IMAGES_CLOAK_DRAW + IMG_DRAGOON_SHAD, bakImgDShadClk);
+    bwrite(IMAGES_DRAW_FUNC + IMG_ORE_CHUNK_1, bakImgOre1Draw);
+    bwrite(IMAGES_DRAW_FUNC + IMG_ORE_CHUNK_2, bakImgOre2Draw);
+    bwrite(IMAGES_DRAW_FUNC + IMG_GAS_ORB_1, bakImgGas1Draw);
+    bwrite(IMAGES_DRAW_FUNC + IMG_GAS_ORB_2, bakImgGas2Draw);
+
+    active = 0;
+    return 1;
+}
+
+function isHarvesterActive() {
+    if (active == 0) return 0;
+    if ((dwread(UNITS_FLAGS + UID_DRAGOON * 4) & FLAG_WORKER) == 0) return 0;
+    if (bread(UNITS_RCLICK + UID_DRAGOON) != RCLICK_HARVEST) return 0;
+    if (wread(UNITS_SUBUNIT1 + UID_DRAGOON * 2) != UID_SUBUNIT_BODY) return 0;
+    if (wread(SPRITES_IMAGE + SPR_SUBUNIT_BODY * 2) != IMG_DRAGOON) return 0;
+    return 1;
+}
+
+// Clears the cloak status bits (0x300) on the Dragoon subunit only right after spawn
+// so the subunit retains full auto-acquisition range to fire Phase Disruptors while
+// the base unit keeps its carrier image hidden via CImage flag 0x40.
+function armSubunitCombat(baseUnit) {
+    if (!isAlive(baseUnit)) return 0;
+    if (wread(baseUnit + 0x64) != UID_DRAGOON) return 0;
+    var sub = dwread(baseUnit + 0x70);
+    if (!isAlive(sub)) return 0;
+    dwwrite(sub + 0xDC, dwread(sub + 0xDC) & 0xFFFFFCFF);
+    return 1;
+}

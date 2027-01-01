@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-52","table":"orders","index":52,"name":"Stop (Carrier)","does":"그 자리에 멈추고, 밖에 나가 있는 격납고 유닛(Interceptor)에 모두 Return To Parent (Interceptor)(69)를 줌","ends":"첫 실행에서 Idle (Carrier)(50)으로 넘어감","runs":"9프레임마다"}

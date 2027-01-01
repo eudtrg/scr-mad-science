@@ -1,0 +1,8 @@
+[main]
+input: placement-size-signed-overflow-fog-xray-and-freeze-base.scx
+output: placement-size-signed-overflow-fog-xray-and-freeze.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,637 @@
+// Badlands Deep Ocean (0x64F0..0x6580) & Sheer Cliff (0x4B10) Buildable Fortress
+// 100% Pure Vanilla CHK (zero game memory writes anywhere in tech.eps or stage.eps):
+//   - Left Ocean (0x0060..0x0063): Normal Badlands water (0/16 walkable + unbuildable).
+//       * Zerglings rushing west stop dead at the shoreline (0px water entry).
+//       * Flying Barracks attempting to land sees a solid RED 4x3 grid and is rejected.
+//   - Central Grass Peninsula (0x0080..0x0083) + two 1-tile shore piers at (30,29) & (30,31):
+//       * P1 Pylon + Probe stand ready; P2 Red Zerglings charge both coasts and cannot cross.
+//   - Right Deep Ocean (0x64F0..0x6580) & SE Sheer Cliff (0x4B10):
+//       * 0/16 walkable (Zerglings cannot enter by 1px), yet buildable!
+//       * Command Center, Barracks, and Factory drop straight into mid-ocean with GREEN grids.
+//       * A second Barracks lands directly onto the sheer vertical rock cliff face (0x4B10).
+//       * The shoreline Probe warps two Photon Cannons overhanging 75% over deep ocean.
+//       * Finale: Enemy Zergling horde surges along the shore while the floating Photon Cannons
+//         rain unobstructed plasma fire from the water to annihilate them.
+import tech as T;
+
+const LOC_SRC   = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+const LOC_WORK  = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_L     = 0x4C;
+
+// Camera centered at (1024, 1040):
+//   screen_x = world_x - 704   (visible tx 22..41)
+//   screen_y = world_y - 848   (safe video_y 42..380 -> screen_y 28..253 -> world_y 876..1101)
+const CAM_X = 1024;
+const CAM_Y = 1040;
+
+// Building target centers & initial hover positions (hover Y = ground Y - 42 for instant vertical drop)
+//   Left Control Barracks (4x3 test over normal water tx 23..26, ty 29..31 -> center 800, 976)
+const CTRL_X     = 800;
+const CTRL_AIR_Y = 934;
+
+//   Right Deep Ocean Command Center (4x3 at tx 33..36, ty 28..30 -> center 1120, 944)
+const CC_X     = 1120;
+const CC_AIR_Y = 902;
+
+//   Right Deep Ocean Barracks (4x3 at tx 37..40, ty 28..30 -> center 1248, 944)
+const BRAX_X     = 1248;
+const BRAX_AIR_Y = 902;
+
+//   Right Deep Ocean Factory (4x3 at tx 32..35, ty 31..33 -> center 1088, 1040)
+const FACT_X     = 1088;
+const FACT_AIR_Y = 998;
+
+//   SE Sheer Cliff Barracks (4x3 at tx 37..40, ty 31..33 -> center 1248, 1040, on 0x4B10 cliff)
+const CLIFF_X     = 1248;
+const CLIFF_AIR_Y = 998;
+
+//   Central Peninsula Pylon (2x2 at tx 27..28, ty 28..29 -> center 896, 928) & Probe (944, 944)
+const PYLON_X = 896;
+const PYLON_Y = 928;
+const PROBE_X = 944;
+const PROBE_Y = 944;
+
+//   Over-Ocean Photon Cannon target centers (75% over 0x64F0 ocean, top-left 1 tile on shore pier)
+//     Cannon #1: tx 30..31, ty 29..30 -> center (992, 960)
+//     Cannon #2: tx 30..31, ty 31..32 -> center (992, 1024)
+const CAN1_X = 992;
+const CAN1_Y = 960;
+const CAN2_X = 992;
+const CAN2_Y = 1024;
+
+// Cut 1 coast-charge Zerglings (3 west coast, 3 east coast at ty 33.2..34.2)
+const L_LING_X = [880, 880, 880];
+const R_LING_X = [944, 944, 944];
+const LING_Y   = [1062, 1078, 1094];
+
+// Cut 4 reinforcement Zerglings (4 extra on peninsula -> 10 total)
+const REIN_X = [880, 904, 924, 944];
+const REIN_Y = [1048, 1068, 1084, 1052];
+
+const PHASE_BOOT           = 0;
+const PHASE_READY          = 1;
+const PHASE_SEA_LANDED     = 2;
+const PHASE_WARP_AND_CLIFF = 3;
+const PHASE_COMBAT         = 4;
+const PHASE_DONE           = 5;
+
+const hud = StringBuffer(1024);
+
+var bCtrl      = 0;
+var bSeaCC     = 0;
+var bSeaBrax   = 0;
+var bSeaFact   = 0;
+var bCliffBrax = 0;
+var uPylon     = 0;
+var uProbe     = 0;
+var uCan1      = 0;
+var uCan2      = 0;
+
+var tick             = 0;
+var phase            = 0;
+var age              = 0;
+var ready            = 0;
+var pendingReset     = 0;
+var resetCount       = 0;
+var keyLPrev         = 0;
+var errors           = 0;
+
+var warpHoldTimer    = 0;
+var combatStarted    = 0;
+var combatAge        = 0;
+var totalEnemiesMade = 0;
+var ctrlSelectedSeen = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var eudWriteCount      = 0;
+var zerglingInOcean    = 0;
+var zerglingShorePush  = 0;
+var ctrlBraxGrounded   = 0;
+var ctrlBraxAirborne   = 0;
+var ctrlLandAttempted  = 0;
+var seaCCGrounded      = 0;
+var seaBraxGrounded    = 0;
+var seaFactGrounded    = 0;
+var seaGroundedTotal   = 0;
+var cliffBraxGrounded  = 0;
+var probeWarpedCount   = 0;
+var probeWarpedOverSea = 0;
+var activeCannons      = 0;
+var cannonKills        = 0;
+var enemiesKilled      = 0;
+var enemiesAlive       = 0;
+var leftLingMinX       = 9999;
+var rightLingMaxX      = 0;
+var seaBldgsMinX       = 9999;
+var probeAlive         = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function setMutualAlliance(a, b, status) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, status);
+    setcurpl(b); SetAllianceStatus(a, status);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnBldgExact(uid, owner, x0, y0, x1, y1) {
+    setloc(LOC_SRC, x0, y0, x1, y1);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnAirBldg(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnitWithProperties(1, uid, LOC_SRC, owner, UnitProperty(intransit=True));
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnAirBldgViaLand(uid, owner, x, y) {
+    // Spawn airborne over off-screen flat grass, then MoveUnit onto target ocean coordinates
+    // (needed when target tile is unbuildable normal water like Left Control Ocean 0x0060).
+    boxLoc(LOC_SRC, 288, 448, 32);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors |= 8;
+        return 0;
+    }
+    CreateUnitWithProperties(1, uid, LOC_SRC, owner, UnitProperty(intransit=True));
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors |= 8;
+        return 0;
+    }
+    boxLoc(LOC_DST, x, y, 16);
+    MoveUnit(1, uid, owner, LOC_SRC, LOC_DST);
+    return u;
+}
+
+function pollKeyL() {
+    if (bread(VK_ARRAY + KEY_L) != 0) {
+        if (keyLPrev == 0) {
+            keyLPrev = 1;
+            return 1;
+        }
+        return 0;
+    }
+    keyLPrev = 0;
+    return 0;
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 640, 768, 1440, 1248);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+
+    bCtrl      = 0;
+    bSeaCC     = 0;
+    bSeaBrax   = 0;
+    bSeaFact   = 0;
+    bCliffBrax = 0;
+    uPylon     = 0;
+    uProbe     = 0;
+    uCan1      = 0;
+    uCan2      = 0;
+}
+
+function resetMetrics() {
+    phase              = PHASE_BOOT;
+    age                = 0;
+    ready              = 0;
+    warpHoldTimer      = 0;
+    combatStarted      = 0;
+    combatAge          = 0;
+    totalEnemiesMade   = 0;
+    ctrlSelectedSeen   = 0;
+
+    zerglingInOcean    = 0;
+    zerglingShorePush  = 0;
+    ctrlBraxGrounded   = 0;
+    ctrlBraxAirborne   = 0;
+    ctrlLandAttempted  = 0;
+    seaCCGrounded      = 0;
+    seaBraxGrounded    = 0;
+    seaFactGrounded    = 0;
+    seaGroundedTotal   = 0;
+    cliffBraxGrounded  = 0;
+    probeWarpedCount   = 0;
+    probeWarpedOverSea = 0;
+    activeCannons      = 0;
+    cannonKills        = 0;
+    enemiesKilled      = 0;
+    enemiesAlive       = 0;
+    leftLingMinX       = 9999;
+    rightLingMaxX      = 0;
+    seaBldgsMinX       = 9999;
+    probeAlive         = 0;
+}
+
+function setupArena() {
+    clearArena();
+    resetMetrics();
+
+    SetResources(P1, SetTo, 2000, Ore);
+    setMutualAlliance(P1, P2, Ally);
+
+    // Central peninsula Pylon (tx 27..28, ty 28..29) + shoreline Probe
+    uPylon = spawnBldgExact(T.UID_PYLON, P1, 864, 896, 928, 960);
+    if (uPylon == 0) errors |= 2;
+    uProbe = spawnUnit(T.UID_PROBE, P1, PROBE_X, PROBE_Y);
+    if (uProbe == 0) errors |= 4;
+
+    // 5 airborne Terran structures:
+    //   Left normal ocean control (1, spawned airborne on flat land & moved over unbuildable water)
+    //   Right 0x64F0 deep ocean (3) + SE 0x4B10 sheer cliff (1)
+    bCtrl      = spawnAirBldgViaLand(T.UID_BARRACKS, P1, CTRL_X,  CTRL_AIR_Y);
+    bSeaCC     = spawnAirBldg(T.UID_CC,       P1, CC_X,    CC_AIR_Y);
+    if (bSeaCC == 0) errors |= 16;
+    bSeaBrax   = spawnAirBldg(T.UID_BARRACKS, P1, BRAX_X,  BRAX_AIR_Y);
+    if (bSeaBrax == 0) errors |= 32;
+    bSeaFact   = spawnAirBldg(T.UID_FACTORY,  P1, FACT_X,  FACT_AIR_Y);
+    if (bSeaFact == 0) errors |= 64;
+    bCliffBrax = spawnAirBldg(T.UID_BARRACKS, P1, CLIFF_X, CLIFF_AIR_Y);
+    if (bCliffBrax == 0) errors |= 128;
+
+    // Cut 1 shoreline charge Zerglings (3 west coast + 3 east coast)
+    for (var i = 0; i < 3; i++) {
+        if (spawnUnit(T.UID_ZERGLING, P2, L_LING_X[i], LING_Y[i]) == 0) errors |= 256;
+        if (spawnUnit(T.UID_ZERGLING, P2, R_LING_X[i], LING_Y[i]) == 0) errors |= 256;
+    }
+    totalEnemiesMade = 6;
+
+    // Issue immediate coast-charge Move orders into both oceans
+    // (East target placed SE at (992, 1136) so Zerglings press against tx=29 coast at wx=952
+    //  and never walk north onto the (30, 31) Probe warp pier!)
+    setloc(LOC_SRC, 864, 1024, 912, 1152);
+    boxLoc(LOC_DST, 816, 1088, 16);
+    Order(T.UID_ZERGLING, P2, LOC_SRC, Move, LOC_DST);
+
+    setloc(LOC_SRC, 912, 1024, 964, 1152);
+    boxLoc(LOC_DST, 1024, 1120, 16);
+    Order(T.UID_ZERGLING, P2, LOC_SRC, Move, LOC_DST);
+
+    phase = PHASE_READY;
+    ready = 1;
+    aimCamera();
+}
+
+function triggerReset() {
+    resetCount += 1;
+    clearArena();
+    resetMetrics();
+    pendingReset = 6;
+}
+
+function igniteFortressCombat() {
+    combatStarted = 1;
+    combatAge     = 0;
+
+    // Pull Probe safely north behind Pylon before hostilities open
+    if (T.isAliveUnit(uProbe)) {
+        boxLoc(LOC_SRC, T.getX(uProbe), T.getY(uProbe), 24);
+        boxLoc(LOC_DST, 880, 880, 8);
+        Order(T.UID_PROBE, P1, LOC_SRC, Move, LOC_DST);
+    }
+
+    // Complete the two Probe-warped over-ocean Photon Cannons via pure vanilla triggers
+    // (Probe's genuine warp-in of both incomplete CUnits was already verified & recorded!)
+    setloc(LOC_WORK, 960, 928, 1024, 992);
+    RemoveUnitAt(All, T.UID_CANNON, LOC_WORK, P1);
+    uCan1 = spawnBldgExact(T.UID_CANNON, P1, 960, 928, 1024, 992);
+
+    setloc(LOC_WORK, 960, 992, 1024, 1056);
+    RemoveUnitAt(All, T.UID_CANNON, LOC_WORK, P1);
+    uCan2 = spawnBldgExact(T.UID_CANNON, P1, 960, 992, 1024, 1056);
+
+    activeCannons = 0;
+    if (uCan1 != 0) activeCannons += 1;
+    if (uCan2 != 0) activeCannons += 1;
+
+    // Spawn 4 reinforcement Zerglings on the central peninsula (10 total) & open hostilities
+    for (var r = 0; r < 4; r++) {
+        spawnUnit(T.UID_ZERGLING, P2, REIN_X[r], REIN_Y[r]);
+    }
+    totalEnemiesMade += 4;
+
+    // Standard trigger HP trim (55% = 19 HP) so twin over-ocean Cannons deliver crisp 1-shot volleys
+    setloc(LOC_ARENA, 848, 864, 1024, 1152);
+    ModifyUnitHitPoints(All, T.UID_ZERGLING, P2, LOC_ARENA, 55);
+
+    setMutualAlliance(P1, P2, Enemy);
+
+    // Charge all Zerglings eastward toward the ocean fortress (blocked at shoreline -> cannon fodder!)
+    boxLoc(LOC_DST, 1088, 1024, 32);
+    Order(T.UID_ZERGLING, P2, LOC_ARENA, Attack, LOC_DST);
+
+    phase = PHASE_COMBAT;
+}
+
+function sampleTelemetry() {
+    // 1) Flying & landed Terran buildings
+    ctrlBraxGrounded  = T.isGrounded(bCtrl);
+    ctrlBraxAirborne  = T.isAirborne(bCtrl);
+    if (T.getSelectedPrimary() == bCtrl && bCtrl != 0) {
+        ctrlSelectedSeen = 1;
+    }
+    if (ctrlSelectedSeen != 0 && ctrlBraxAirborne != 0 && ctrlBraxGrounded == 0) {
+        ctrlLandAttempted = 1;
+    }
+
+    seaCCGrounded     = T.isGrounded(bSeaCC);
+    seaBraxGrounded   = T.isGrounded(bSeaBrax);
+    seaFactGrounded   = T.isGrounded(bSeaFact);
+    seaGroundedTotal  = seaCCGrounded + seaBraxGrounded + seaFactGrounded;
+    cliffBraxGrounded = T.isGrounded(bCliffBrax);
+
+    var minSeaX = 9999;
+    if (seaCCGrounded != 0) {
+        var cx = T.getX(bSeaCC);
+        if (cx < minSeaX) minSeaX = cx;
+    }
+    if (seaBraxGrounded != 0) {
+        var bx = T.getX(bSeaBrax);
+        if (bx < minSeaX) minSeaX = bx;
+    }
+    if (seaFactGrounded != 0) {
+        var fx = T.getX(bSeaFact);
+        if (fx < minSeaX) minSeaX = fx;
+    }
+    seaBldgsMinX = minSeaX;
+
+    probeAlive = T.isAliveUnit(uProbe);
+
+    // 2) Scan P1 unit linked list for Probe-warped (incomplete) & active Photon Cannons
+    var warpedNow     = 0;
+    var warpedSeaNow  = 0;
+    var activeNow     = 0;
+    var cKills        = 0;
+    var pu = dwread(T.P1_UNIT_HEAD);
+    var pGuard = 0;
+    while (pu != 0 && pGuard < 64) {
+        pGuard += 1;
+        if (T.isAliveUnit(pu) && T.getUnitId(pu) == T.UID_CANNON) {
+            var ux = T.getX(pu);
+            var uy = T.getY(pu);
+            if (T.isCompleted(pu) == 0) {
+                warpedNow += 1;
+                if (ux >= 976 && ux <= 1008 && uy >= 944 && uy <= 1040) {
+                    warpedSeaNow += 1;
+                }
+            } else {
+                activeNow += 1;
+                cKills += T.getKills(pu);
+            }
+        }
+        pu = dwread(pu + 0x6C);
+    }
+    if (warpedNow > probeWarpedCount) probeWarpedCount = warpedNow;
+    if (warpedSeaNow > probeWarpedOverSea) probeWarpedOverSea = warpedSeaNow;
+    activeCannons = activeNow;
+    cannonKills   = cKills;
+
+    // 3) Scan P2 unit linked list for all live Zerglings (verify 0px entry into ocean/cliff!)
+    var aliveLings = 0;
+    var pushFrame  = 0;
+    var eu = dwread(T.P2_UNIT_HEAD);
+    var eGuard = 0;
+    while (eu != 0 && eGuard < 64) {
+        eGuard += 1;
+        if (T.isAliveUnit(eu) && T.getUnitId(eu) == T.UID_ZERGLING) {
+            aliveLings += 1;
+            var lx = T.getX(eu);
+            var ly = T.getY(eu);
+            if (T.isImpassableOceanOrCliff(lx, ly) != 0) {
+                zerglingInOcean += 1;
+            }
+            if (lx < 912) {
+                if (lx < leftLingMinX) leftLingMinX = lx;
+                if (lx <= 884) pushFrame = 1;
+            } else {
+                if (lx > rightLingMaxX) rightLingMaxX = lx;
+                if (lx >= 940) pushFrame = 1;
+            }
+        }
+        eu = dwread(eu + 0x6C);
+    }
+    if (pushFrame != 0) zerglingShorePush += 1;
+    enemiesAlive = aliveLings;
+    if (totalEnemiesMade >= aliveLings) {
+        enemiesKilled = totalEnemiesMade - aliveLings;
+    }
+
+    // 4) Periodic shoreline rush orders
+    if (combatStarted == 0) {
+        if ((age & 15) == 8) {
+            setloc(LOC_SRC, 864, 1024, 912, 1152);
+            boxLoc(LOC_DST, 816, 1088, 16);
+            Order(T.UID_ZERGLING, P2, LOC_SRC, Move, LOC_DST);
+
+            setloc(LOC_SRC, 912, 1024, 964, 1152);
+            boxLoc(LOC_DST, 1024, 1120, 16);
+            Order(T.UID_ZERGLING, P2, LOC_SRC, Move, LOC_DST);
+        }
+    } else {
+        combatAge += 1;
+        if ((combatAge & 15) == 4 && aliveLings > 0) {
+            setloc(LOC_ARENA, 848, 864, 1024, 1152);
+            boxLoc(LOC_DST, 1088, 1024, 32);
+            Order(T.UID_ZERGLING, P2, LOC_ARENA, Attack, LOC_DST);
+        }
+    }
+
+    // 5) Phase transitions
+    if (phase == PHASE_READY && seaGroundedTotal >= 2) {
+        phase = PHASE_SEA_LANDED;
+    }
+    if (phase >= PHASE_READY && phase < PHASE_WARP_AND_CLIFF
+        && seaGroundedTotal >= 3 && cliffBraxGrounded >= 1 && probeWarpedOverSea >= 2) {
+        phase = PHASE_WARP_AND_CLIFF;
+    }
+    // Hold 20 frames (~0.83s) showcasing both glowing blue warp-in orbs over the water, then ignite combat!
+    if (combatStarted == 0 && seaGroundedTotal >= 3 && cliffBraxGrounded >= 1 && probeWarpedOverSea >= 2) {
+        warpHoldTimer += 1;
+        if (warpHoldTimer >= 20) {
+            igniteFortressCombat();
+        }
+    }
+    if (phase == PHASE_COMBAT && (enemiesAlive == 0 || combatAge >= 120)) {
+        phase = PHASE_DONE;
+    }
+}
+
+function initStage() {
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+
+    const cp = getcurpl();
+    for (var a = 0; a < 6; a++) {
+        setcurpl(a);
+        for (var b = 0; b < 6; b++) {
+            if (a != b) SetAllianceStatus(b, Ally);
+        }
+    }
+    setcurpl(cp);
+
+    SetResources(P1, SetTo, 2000, Ore);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen flat-grass invincible anchors:
+    //   P1 Supply Depots x3 + Forge (unlocks Probe Photon Cannon button) + P2 Supply Depot
+    if (spawnUnit(T.UID_DEPOT, P1, 160, 160) == 0) errors |= 1;
+    if (spawnUnit(T.UID_DEPOT, P1, 288, 160) == 0) errors |= 1;
+    if (spawnUnit(T.UID_DEPOT, P1, 160, 256) == 0) errors |= 1;
+    if (spawnUnit(T.UID_FORGE, P1, 288, 256) == 0) errors |= 1;
+    setloc(LOC_SRC, 64, 64, 384, 352);
+    SetInvincibility(Enable, "(any unit)", P1, LOC_SRC);
+
+    if (spawnUnit(T.UID_DEPOT, P2, 416, 160) == 0) errors |= 1;
+    boxLoc(LOC_SRC, 416, 160, 64);
+    SetInvincibility(Enable, T.UID_DEPOT, P2, LOC_SRC);
+
+    // Full daylight vision placed strictly outside the playable viewport (zero build interference)
+    for (var vp = 0; vp < 2; vp++) {
+        boxLoc(LOC_SRC,  768, 736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1024, 736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1280, 736, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC,  768, 1248, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1024, 1248, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1280, 1248, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+    }
+
+    eudWriteCount = T.getEudWriteCount();
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (tick == 2 && phase == PHASE_BOOT) {
+        setupArena();
+        sampleTelemetry();
+        return;
+    }
+
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) {
+            setupArena();
+            sampleTelemetry();
+        }
+        return;
+    }
+
+    if (ready == 0) return;
+
+    if (pollKeyL() == 1) {
+        triggerReset();
+        return;
+    }
+
+    age += 1;
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, phase,              201);
+    SetDeaths(P8, SetTo, ready,              202);
+    SetDeaths(P8, SetTo, eudWriteCount,      203);
+    SetDeaths(P8, SetTo, zerglingInOcean,    204);
+    SetDeaths(P8, SetTo, zerglingShorePush,  205);
+    SetDeaths(P8, SetTo, ctrlBraxGrounded,   206);
+    SetDeaths(P8, SetTo, ctrlBraxAirborne,   207);
+    SetDeaths(P8, SetTo, ctrlLandAttempted,  208);
+    SetDeaths(P8, SetTo, seaCCGrounded,      209);
+    SetDeaths(P8, SetTo, seaBraxGrounded,    210);
+    SetDeaths(P8, SetTo, seaFactGrounded,    211);
+    SetDeaths(P8, SetTo, seaGroundedTotal,   212);
+    SetDeaths(P8, SetTo, cliffBraxGrounded,  213);
+    SetDeaths(P8, SetTo, probeWarpedCount,   214);
+    SetDeaths(P8, SetTo, probeWarpedOverSea, 215);
+    SetDeaths(P8, SetTo, activeCannons,      216);
+    SetDeaths(P8, SetTo, cannonKills,        217);
+    SetDeaths(P8, SetTo, enemiesKilled,      218);
+    SetDeaths(P8, SetTo, enemiesAlive,       219);
+    SetDeaths(P8, SetTo, leftLingMinX,       220);
+    SetDeaths(P8, SetTo, rightLingMaxX,      221);
+    SetDeaths(P8, SetTo, seaBldgsMinX,       222);
+    SetDeaths(P8, SetTo, combatStarted,      223);
+    SetDeaths(P8, SetTo, probeAlive,         224);
+    SetDeaths(P8, SetTo, resetCount,         225);
+    SetDeaths(P8, SetTo, errors,             226);
+    SetDeaths(P8, SetTo, age,                227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_READY) {
+        hud.printfAt(9, "\x03Ocean Fortress: \x04Left Normal Water (Blocked) vs Right Deep Sea & Cliff | Zerglings in Water: \x07{}", zerglingInOcean);
+    } else if (phase == PHASE_SEA_LANDED) {
+        hud.printfAt(9, "\x03Mid-Ocean Landing: \x07{}/3 \x04Terran Bases Grounded in Deep Sea | Cliff: \x07{}/1 \x04| Water Zerglings: \x07{}",
+            seaGroundedTotal, cliffBraxGrounded, zerglingInOcean);
+    } else if (phase == PHASE_WARP_AND_CLIFF) {
+        hud.printfAt(9, "\x03Over-Water Warp: \x07{}/2 \x04Photon Cannons Warped Over Ocean + \x07{}/1 \x04Cliff Barracks Grounded!",
+            probeWarpedOverSea, cliffBraxGrounded);
+    } else if (phase == PHASE_COMBAT) {
+        hud.printfAt(9, "\x03Naval Bombardment: \x07{} \x04Ocean Cannons Shred Shore Zerglings | Kills: \x07{} \x04| Water Entry: \x07{}",
+            activeCannons, enemiesKilled, zerglingInOcean);
+    } else {
+        hud.printfAt(9, "\x03Floating Fortress Complete: \x073 \x04Sea Bases + \x071 \x04Cliff Base + \x072 \x04Ocean Cannons | Kills: \x07{}",
+            enemiesKilled);
+    }
+
+    hud.printAt(10, "\x07Select 1 Bldg -> Land   \x07Probe -> Warp Cannon Over Ocean   \x04[L] Reset");
+    setcurpl(cp);
+}

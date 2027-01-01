@@ -1,0 +1,8 @@
+[main]
+input: condslot-click-autofill-production-base.scx
+output: condslot-click-autofill-production.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

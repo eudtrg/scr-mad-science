@@ -1,0 +1,8 @@
+[main]
+input: grdsprol-marine-box-lidar-contour-base.scx
+output: grdsprol-marine-box-lidar-contour.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

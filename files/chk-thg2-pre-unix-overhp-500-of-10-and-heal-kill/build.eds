@@ -1,0 +1,8 @@
+[main]
+input: chk-thg2-pre-unix-overhp-500-of-10-and-heal-kill-base.scx
+output: chk-thg2-pre-unix-overhp-500-of-10-and-heal-kill.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

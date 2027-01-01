@@ -1,0 +1,8 @@
+[main]
+input: scv-universal-architect-build-base.scx
+output: scv-universal-architect-build.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

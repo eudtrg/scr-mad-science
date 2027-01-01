@@ -1,0 +1,327 @@
+// Pure technique module: self-clearing 3-pass terrain-contour LiDAR.
+// Swaps Marine collision box (units.dat[38][0]) across 3 passes while unarmed Subterranean Spines
+// projectiles sweep horizontally, stamping finite-lifetime 3-color contour dots via sprite 511.
+// Staggered stock finite iscripts (250f / 200f / 150f) hold the complete 3-color contour cleanly,
+// then dissolve stamps in sweep order back to 0 active sprites. Also provides a Pylon +0xD0
+// instant sprite-reclamation helper for on-demand clearing.
+
+const UNITS_BOX_BASE   = 0x6617C8; // units.dat[38] collision box LTRB (8B x 228)
+const WEP_TARGET_FLAGS = 0x657998; // weapons.dat[3] target flags (2B x 130)
+const WEP_MAX_RANGE    = 0x657470; // weapons.dat[5] max range (4B x 130)
+const WEP_EXPLOSION    = 0x6566F8; // weapons.dat[10] explosion type (1B x 130)
+const WEP_COOLDOWN     = 0x656FB8; // weapons.dat[16] cooldown (1B x 130)
+const WEP_ANGLE        = 0x656990; // weapons.dat[18] attack angle (1B x 130)
+const FLINGY_TOP_SPEED = 0x6C9EF8; // flingy.dat[1] top speed (4B x 209)
+const FLINGY_ACCEL     = 0x6C9C78; // flingy.dat[2] acceleration (2B x 209)
+const SPRITES_IMAGE    = 0x666160; // sprites.dat[0] primary image (2B x 517)
+const SPRITES_VISIBLE  = 0x665C48; // sprites.dat[3] visible flag (1B x 517)
+const IMAGES_FULL_ISC  = 0x66D4D8; // images.dat[3] use full iscript (1B x 999)
+const IMAGES_DRAW_FUNC = 0x669E28; // images.dat[5] draw function (1B x 999)
+const IMAGES_ISCRIPT   = 0x66EC48; // images.dat[7] iscript id (4B x 999)
+
+const NEXT_UNIT        = 0x628438; // First free CUnit slot pointer
+const MAP_TILE_W       = 0x57F1D4; // Map width in tiles (2B)
+const MAP_TILE_H       = 0x57F1D6; // Map height in tiles (2B)
+
+const CSPRITE_BASE     = 0x629D98; // CSprite array start (2500 slots x 36B)
+const CSPRITE_END      = 0x63FD28; // CSprite array exclusive end
+const CSPRITE_STRIDE   = 36;
+const CSPRITE_ID_BASE  = 0x629DA0; // CSprite+0x08 sprite_id (2B)
+
+const WEP_SPINES       = 109; // Subterranean Spines (straight flight over void/land)
+const FLINGY_SPINES    = 203;
+const SPRITE_BEAM      = 510; // Sweeping projectile sprite
+const SPRITE_STAMP     = 511; // Terrain-gated ground overlay sprite
+const UNIT_PYLON       = 156; // Protoss Pylon (+0xD0 auxiliary sprite slot)
+
+const ISC_SWEEP_LOOP   = 395; // 2-frame terrain-gated ground-overlay stamp loop
+
+// Stock finite Init->end iscripts (zero sound, zero child spawns, deterministic lifetimes):
+//   iscript  5: playfram 0..4, 5 x wait 50 -> end (250 frames = 10.42s)
+//   iscript 19: playfram 0..3, 4 x wait 50 -> end (200 frames =  8.33s)
+//   iscript 71: playfram 0..2, 3 x wait 50 -> end (150 frames =  6.25s)
+const ISC_DECAY_PASS1  = 5;
+const ISC_DECAY_PASS2  = 19;
+const ISC_DECAY_PASS3  = 71;
+
+// 3 distinct contour dot images (all non-directional with >= 5 GRP frames) + compact pulse head
+// Note: image 530 is used by iscript 395 death anim, so Pass 3 uses sibling image 531 instead.
+const IMG_PASS1_GREEN  = 523; // 5-frame round orb -> draw_func 13 (neon green solid)
+const IMG_PASS2_CYAN   = 524; // 11-frame electric cyan orb (remapping 3 glow)
+const IMG_PASS3_GOLD   = 531; // 10-frame golden-white incandescent core (remapping 1 glow)
+const IMG_SCAN_HEAD    = 440; // Compact bright scanner pulse head
+
+const DRAW_REMAPPING   = 9;
+const DRAW_SOLID_GREEN = 13;
+
+var initialized = 0;
+
+// Backups for clean restoration
+var bakBoxL = 0;
+var bakBoxT = 0;
+var bakBoxR = 0;
+var bakBoxB = 0;
+
+var bakWepTargetFlags = 0;
+var bakWepMaxRange    = 0;
+var bakWepExplosion   = 0;
+var bakWepCooldown    = 0;
+var bakWepAngle       = 0;
+
+var bakFlingySpeed    = 0;
+var bakFlingyAccel    = 0;
+
+var bakBeamImg        = 0;
+var bakBeamVis        = 0;
+var bakStampImg       = 0;
+
+var bakImg1Full = 0; var bakImg1Draw = 0; var bakImg1Isc = 0;
+var bakImg2Full = 0; var bakImg2Draw = 0; var bakImg2Isc = 0;
+var bakImg3Full = 0; var bakImg3Draw = 0; var bakImg3Isc = 0;
+var bakHeadFull = 0; var bakHeadDraw = 0; var bakHeadIsc = 0;
+
+function isValidSpritePtr(sp) {
+    if (sp < CSPRITE_BASE || sp >= CSPRITE_END) return 0;
+    if (((sp - CSPRITE_BASE) % CSPRITE_STRIDE) != 0) return 0;
+    return 1;
+}
+
+function initLidarTech(scanRange, scanSpeed) {
+    if (initialized == 0) {
+        bakBoxL = wread(UNITS_BOX_BASE + 0);
+        bakBoxT = wread(UNITS_BOX_BASE + 2);
+        bakBoxR = wread(UNITS_BOX_BASE + 4);
+        bakBoxB = wread(UNITS_BOX_BASE + 6);
+
+        bakWepTargetFlags = wread(WEP_TARGET_FLAGS + WEP_SPINES * 2);
+        bakWepMaxRange    = dwread(WEP_MAX_RANGE + WEP_SPINES * 4);
+        bakWepExplosion   = bread(WEP_EXPLOSION + WEP_SPINES);
+        bakWepCooldown    = bread(WEP_COOLDOWN + WEP_SPINES);
+        bakWepAngle       = bread(WEP_ANGLE + WEP_SPINES);
+
+        bakFlingySpeed    = dwread(FLINGY_TOP_SPEED + FLINGY_SPINES * 4);
+        bakFlingyAccel    = wread(FLINGY_ACCEL + FLINGY_SPINES * 2);
+
+        bakBeamImg        = wread(SPRITES_IMAGE + SPRITE_BEAM * 2);
+        bakBeamVis        = bread(SPRITES_VISIBLE + SPRITE_BEAM);
+        bakStampImg       = wread(SPRITES_IMAGE + SPRITE_STAMP * 2);
+
+        bakImg1Full = bread(IMAGES_FULL_ISC + IMG_PASS1_GREEN);
+        bakImg1Draw = bread(IMAGES_DRAW_FUNC + IMG_PASS1_GREEN);
+        bakImg1Isc  = dwread(IMAGES_ISCRIPT + IMG_PASS1_GREEN * 4);
+
+        bakImg2Full = bread(IMAGES_FULL_ISC + IMG_PASS2_CYAN);
+        bakImg2Draw = bread(IMAGES_DRAW_FUNC + IMG_PASS2_CYAN);
+        bakImg2Isc  = dwread(IMAGES_ISCRIPT + IMG_PASS2_CYAN * 4);
+
+        bakImg3Full = bread(IMAGES_FULL_ISC + IMG_PASS3_GOLD);
+        bakImg3Draw = bread(IMAGES_DRAW_FUNC + IMG_PASS3_GOLD);
+        bakImg3Isc  = dwread(IMAGES_ISCRIPT + IMG_PASS3_GOLD * 4);
+
+        bakHeadFull = bread(IMAGES_FULL_ISC + IMG_SCAN_HEAD);
+        bakHeadDraw = bread(IMAGES_DRAW_FUNC + IMG_SCAN_HEAD);
+        bakHeadIsc  = dwread(IMAGES_ISCRIPT + IMG_SCAN_HEAD * 4);
+
+        initialized = 1;
+    }
+
+    // Disarm Subterranean Spines (explosion_type = 0 disables damage/splash/aggro)
+    // and tune flight range & speed for clean grid spacing across the viewport.
+    bwrite(WEP_EXPLOSION + WEP_SPINES, 0);
+    wwrite(WEP_TARGET_FLAGS + WEP_SPINES * 2, 3); // Air | Ground
+    dwwrite(WEP_MAX_RANGE + WEP_SPINES * 4, scanRange);
+    bwrite(WEP_COOLDOWN + WEP_SPINES, 60);
+    bwrite(WEP_ANGLE + WEP_SPINES, 4); // fire only when facing due east toward target
+
+    dwwrite(FLINGY_TOP_SPEED + FLINGY_SPINES * 4, scanSpeed);
+    wwrite(FLINGY_ACCEL + FLINGY_SPINES * 2, scanSpeed);
+
+    // Configure 3 finite-lifetime contour dot images (250f / 200f / 150f radar afterglow).
+    bwrite(IMAGES_FULL_ISC + IMG_PASS1_GREEN, 0);
+    bwrite(IMAGES_DRAW_FUNC + IMG_PASS1_GREEN, DRAW_SOLID_GREEN);
+    dwwrite(IMAGES_ISCRIPT + IMG_PASS1_GREEN * 4, ISC_DECAY_PASS1);
+
+    bwrite(IMAGES_FULL_ISC + IMG_PASS2_CYAN, 0);
+    bwrite(IMAGES_DRAW_FUNC + IMG_PASS2_CYAN, DRAW_REMAPPING);
+    dwwrite(IMAGES_ISCRIPT + IMG_PASS2_CYAN * 4, ISC_DECAY_PASS2);
+
+    bwrite(IMAGES_FULL_ISC + IMG_PASS3_GOLD, 0);
+    bwrite(IMAGES_DRAW_FUNC + IMG_PASS3_GOLD, DRAW_REMAPPING);
+    dwwrite(IMAGES_ISCRIPT + IMG_PASS3_GOLD * 4, ISC_DECAY_PASS3);
+
+    // Make sweeping scanner heads visible as compact bright pulses executing iscript 395.
+    bwrite(IMAGES_FULL_ISC + IMG_SCAN_HEAD, 0);
+    bwrite(IMAGES_DRAW_FUNC + IMG_SCAN_HEAD, DRAW_REMAPPING);
+    dwwrite(IMAGES_ISCRIPT + IMG_SCAN_HEAD * 4, ISC_SWEEP_LOOP);
+    wwrite(SPRITES_IMAGE + SPRITE_BEAM * 2, IMG_SCAN_HEAD);
+    bwrite(SPRITES_VISIBLE + SPRITE_BEAM, 1);
+}
+
+// Configure Marine collision box (unit 0) half-extents and ground stamp image for the current pass.
+function configurePass(boxHalf, stampImgId) {
+    wwrite(UNITS_BOX_BASE + 0, boxHalf);
+    wwrite(UNITS_BOX_BASE + 2, boxHalf);
+    wwrite(UNITS_BOX_BASE + 4, boxHalf);
+    wwrite(UNITS_BOX_BASE + 6, boxHalf);
+    wwrite(SPRITES_IMAGE + SPRITE_STAMP * 2, stampImgId);
+}
+
+function readMarineBoxHalf() {
+    var l = wread(UNITS_BOX_BASE + 0);
+    var t = wread(UNITS_BOX_BASE + 2);
+    var r = wread(UNITS_BOX_BASE + 4);
+    var b = wread(UNITS_BOX_BASE + 6);
+    if (l == t && t == r && r == b) return l;
+    return 0xFFFF;
+}
+
+// Count currently LIVE ground-stamp sprites (sprite_id == 511) on the tile row containing anchorSp.
+// Released sprites are unlinked from tile-row lists immediately, so this returns exact live counts
+// (dropping cleanly to 0 once all stamps expire or are reclaimed).
+function countLiveStampsOnRow(anchorSp) {
+    if (!isValidSpritePtr(anchorSp)) return 0;
+    var cnt = 0;
+
+    var cur = dwread(anchorSp + 0x00);
+    var guard = 0;
+    while (isValidSpritePtr(cur) && guard < 400) {
+        if (wread(cur + 0x08) == SPRITE_STAMP) cnt += 1;
+        cur = dwread(cur + 0x00);
+        guard += 1;
+    }
+
+    if (wread(anchorSp + 0x08) == SPRITE_STAMP) cnt += 1;
+
+    cur = dwread(anchorSp + 0x04);
+    guard = 0;
+    while (isValidSpritePtr(cur) && guard < 400) {
+        if (wread(cur + 0x08) == SPRITE_STAMP) cnt += 1;
+        cur = dwread(cur + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}
+
+// Collect up to maxOut live sprite-511 pointers from anchorSp's tile row into outArr[startIdx..].
+// Returns the updated count in outArr.
+function collectLiveStampsOnRow(anchorSp, outArr: EUDArray, startIdx, maxOut) {
+    if (!isValidSpritePtr(anchorSp) || startIdx >= maxOut) return startIdx;
+    var n = startIdx;
+
+    var cur = dwread(anchorSp + 0x00);
+    var guard = 0;
+    while (isValidSpritePtr(cur) && guard < 400 && n < maxOut) {
+        if (wread(cur + 0x08) == SPRITE_STAMP) {
+            outArr[n] = cur;
+            n += 1;
+        }
+        cur = dwread(cur + 0x00);
+        guard += 1;
+    }
+
+    if (n < maxOut && wread(anchorSp + 0x08) == SPRITE_STAMP) {
+        outArr[n] = anchorSp;
+        n += 1;
+    }
+
+    cur = dwread(anchorSp + 0x04);
+    guard = 0;
+    while (isValidSpritePtr(cur) && guard < 400 && n < maxOut) {
+        if (wread(cur + 0x08) == SPRITE_STAMP) {
+            outArr[n] = cur;
+            n += 1;
+        }
+        cur = dwread(cur + 0x04);
+        guard += 1;
+    }
+    return n;
+}
+
+// Immediate sprite reclamation via dummy Pylon +0xD0 slot + same-tick RemoveUnitAt.
+// On the next unit tick, the Pylon's death cleanup releases both its own sprite and stampSp,
+// and the parent CThingy auto-reclaims with zero leak and zero crash.
+// Caller must not schedule the same stampSp again before the next tick completes.
+function reapGroundStamp(stampSp, tmpLoc, owner, x, y) {
+    if (owner > 7) return 0;
+    if (!isValidSpritePtr(stampSp)) return 0;
+    if (wread(stampSp + 0x08) != SPRITE_STAMP) return 0;
+
+    var maxW = wread(MAP_TILE_W) << 5;
+    var maxH = wread(MAP_TILE_H) << 5;
+    if (x >= maxW || y >= maxH) return 0;
+
+    var pyPtr = dwread(NEXT_UNIT);
+    if (pyPtr == 0) return 0;
+
+    var sx1 = (x > 16) ? (x - 16) : 0;
+    var sy1 = (y > 16) ? (y - 16) : 0;
+    var sx2 = (x + 16 < maxW) ? (x + 16) : (maxW - 1);
+    var sy2 = (y + 16 < maxH) ? (y + 16) : (maxH - 1);
+
+    setloc(tmpLoc, sx1, sy1, sx2, sy2);
+    CreateUnit(1, UNIT_PYLON, tmpLoc, owner);
+
+    if (dwread(NEXT_UNIT) == pyPtr) return 0;
+    if (wread(pyPtr + 0x64) != UNIT_PYLON) return 0;
+    if (dwread(pyPtr + 0x0C) == 0) return 0;
+    if (dwread(pyPtr + 0xD0) != 0) return 0;
+
+    dwwrite(pyPtr + 0xD0, stampSp);
+
+    var px = wread(pyPtr + 0x28);
+    var py = wread(pyPtr + 0x2A);
+    var rx1 = (px > 16) ? (px - 16) : 0;
+    var ry1 = (py > 16) ? (py - 16) : 0;
+    var rx2 = (px + 16 < maxW) ? (px + 16) : (maxW - 1);
+    var ry2 = (py + 16 < maxH) ? (py + 16) : (maxH - 1);
+
+    setloc(tmpLoc, rx1, ry1, rx2, ry2);
+    RemoveUnitAt(1, UNIT_PYLON, tmpLoc, owner);
+
+    if (bread(pyPtr + 0x4D) != 0) {
+        dwwrite(pyPtr + 0xD0, 0);
+        return 0;
+    }
+    return 1;
+}
+
+function restoreLidarTech() {
+    if (initialized == 0) return 0;
+
+    wwrite(UNITS_BOX_BASE + 0, bakBoxL);
+    wwrite(UNITS_BOX_BASE + 2, bakBoxT);
+    wwrite(UNITS_BOX_BASE + 4, bakBoxR);
+    wwrite(UNITS_BOX_BASE + 6, bakBoxB);
+
+    wwrite(WEP_TARGET_FLAGS + WEP_SPINES * 2, bakWepTargetFlags);
+    dwwrite(WEP_MAX_RANGE + WEP_SPINES * 4, bakWepMaxRange);
+    bwrite(WEP_EXPLOSION + WEP_SPINES, bakWepExplosion);
+    bwrite(WEP_COOLDOWN + WEP_SPINES, bakWepCooldown);
+    bwrite(WEP_ANGLE + WEP_SPINES, bakWepAngle);
+
+    dwwrite(FLINGY_TOP_SPEED + FLINGY_SPINES * 4, bakFlingySpeed);
+    wwrite(FLINGY_ACCEL + FLINGY_SPINES * 2, bakFlingyAccel);
+
+    wwrite(SPRITES_IMAGE + SPRITE_BEAM * 2, bakBeamImg);
+    bwrite(SPRITES_VISIBLE + SPRITE_BEAM, bakBeamVis);
+    wwrite(SPRITES_IMAGE + SPRITE_STAMP * 2, bakStampImg);
+
+    dwwrite(IMAGES_ISCRIPT + IMG_PASS1_GREEN * 4, bakImg1Isc);
+    bwrite(IMAGES_DRAW_FUNC + IMG_PASS1_GREEN, bakImg1Draw);
+    bwrite(IMAGES_FULL_ISC + IMG_PASS1_GREEN, bakImg1Full);
+
+    dwwrite(IMAGES_ISCRIPT + IMG_PASS2_CYAN * 4, bakImg2Isc);
+    bwrite(IMAGES_DRAW_FUNC + IMG_PASS2_CYAN, bakImg2Draw);
+    bwrite(IMAGES_FULL_ISC + IMG_PASS2_CYAN, bakImg2Full);
+
+    dwwrite(IMAGES_ISCRIPT + IMG_PASS3_GOLD * 4, bakImg3Isc);
+    bwrite(IMAGES_DRAW_FUNC + IMG_PASS3_GOLD, bakImg3Draw);
+    bwrite(IMAGES_FULL_ISC + IMG_PASS3_GOLD, bakImg3Full);
+
+    dwwrite(IMAGES_ISCRIPT + IMG_SCAN_HEAD * 4, bakHeadIsc);
+    bwrite(IMAGES_DRAW_FUNC + IMG_SCAN_HEAD, bakHeadDraw);
+    bwrite(IMAGES_FULL_ISC + IMG_SCAN_HEAD, bakHeadFull);
+
+    initialized = 0;
+    return 1;
+}

@@ -1,0 +1,8 @@
+[main]
+input: imgstack-color-stamp-composite-engine-base.scx
+output: imgstack-color-stamp-composite-engine.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

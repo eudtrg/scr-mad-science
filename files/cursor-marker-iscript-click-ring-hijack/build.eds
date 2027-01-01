@@ -1,0 +1,8 @@
+[main]
+input: cursor-marker-iscript-click-ring-hijack-base.scx
+output: cursor-marker-iscript-click-ring-hijack.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

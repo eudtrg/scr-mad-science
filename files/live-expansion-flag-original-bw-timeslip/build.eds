@@ -1,0 +1,8 @@
+[main]
+input: live-expansion-flag-original-bw-timeslip-base.scx
+output: live-expansion-flag-original-bw-timeslip.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

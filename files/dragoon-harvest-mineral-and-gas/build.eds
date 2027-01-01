@@ -1,0 +1,8 @@
+[main]
+input: dragoon-harvest-mineral-and-gas-base.scx
+output: dragoon-harvest-mineral-and-gas.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

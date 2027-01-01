@@ -1,0 +1,8 @@
+[main]
+input: starport-stargate-anti-air-recall-firewall-base.scx
+output: starport-stargate-anti-air-recall-firewall.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

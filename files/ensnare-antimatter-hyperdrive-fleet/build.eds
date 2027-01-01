@@ -1,0 +1,8 @@
+[main]
+input: ensnare-antimatter-hyperdrive-fleet-base.scx
+output: ensnare-antimatter-hyperdrive-fleet.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

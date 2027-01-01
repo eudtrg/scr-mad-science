@@ -1,0 +1,471 @@
+// Ghost Mineral Cost -> Any-Unit (229) OOB Talking Portrait Stage (Twilight dark floor):
+//   - Left         : P1 Marine (transmission relay unit, minimap green ping anchor)
+//   - Center       : P1 Barracks (selected -> Train Ghost button active, hover tooltip shows live cost!)
+//   - Upper-Right  : P1 Academy
+//   - Lower-Right  : P1 Science Facility + attached Covert Ops (unlocks Train Ghost)
+//
+// Controls ([J]/[K]/[L] synchronized via QueueGameCommand 0x0E):
+//   [J] Next Ghost Cost   : Cycle Ghost mineral cost 25 -> 38 -> 60 -> 100 -> 0 (ONLY 0x66388A written!)
+//   [K] Send Transmission : Fire identical TalkingPortrait(229, 2400) + MinimapPing + PlayWAV
+//   [L] Reset & Restore   : Restore Ghost mineral cost to 25, reset resources & Barracks queue
+import tech as T;
+
+const WORK           = $L("Location 1");
+const LOC_RELAY      = $L("Location 2");
+
+// Camera centered at (1024, 960):
+//   screen_x (640x480) = 320 + (world_x - 1024)
+//   screen_y (640x480) = 192 + (world_y - 960)
+// Safe playfield video_y [42, 380] maps to screen_y [28, 253] -> world_y [796, 1021].
+// All 5 actors sit cleanly on tile-aligned coordinates inside screen_y [32, 224] (video_y [48, 336]).
+const CAM_X          = 1024;
+const CAM_Y          = 960;
+
+const MARINE_X       = 848;   // screen (144, 160)
+const MARINE_Y       = 928;
+const BARRACKS_X     = 1024;  // tx=30..33, ty=27..29 -> screen (320, 144)
+const BARRACKS_Y     = 912;
+const ACADEMY_X      = 1200;  // tx=36..38, ty=25..26 -> screen (496, 64)
+const ACADEMY_Y      = 832;
+const SCIFAC_X       = 1184;  // tx=35..38, ty=28..30 -> screen (480, 176)
+const SCIFAC_Y       = 944;
+const COVERT_X       = 1280;  // tx=39..40, ty=29..30 -> screen (576, 192), dx=+96 dy=+16
+const COVERT_Y       = 960;
+
+// Unit IDs
+const UID_MARINE     = 0;
+const UID_GHOST      = 1;
+const UID_REVEALER   = 101;
+const UID_DEPOT      = 109;
+const UID_BARRACKS   = 111;
+const UID_ACADEMY    = 112;
+const UID_SCIFAC     = 116;
+const UID_COVERT     = 117;
+const UID_PYLON      = 156;
+
+// Orders & flags
+const ORD_HOLD       = 107;
+const STATUS_INVINC  = 0x04000000;
+
+// Logical addresses (read-only stage observation / input bridge)
+const FIRST_EMPTY    = 0x628438;
+const SEL_P1         = 0x6284E8;
+const MINERALS_P1    = 0x57F0F0;
+const GAS_P1         = 0x57F120;
+const ALLIES         = 0x58D634;
+const KEYS           = 0x596A18;
+
+// 5 iconic Ghost mineral costs == portdata.dat portrait IDs
+const PRESET_COUNT   = 5;
+const PRESET_COSTS   = [25, 38, 60, 100, 0];
+const TALK_MS        = 2200;
+const VOICE_DELAY_F  = 4;     // 4 frames (~168ms) after 0.18s transmission bleep
+
+const INPUT          = Db(8);
+const keyDown        = EUDArray(3);  // 0:[J] Next Cost, 1:[K] Transmit, 2:[L] Reset
+const hud            = StringBuffer(1024);
+
+// Arena actors
+var marine           = 0;
+var barracks         = 0;
+var academy          = 0;
+var scifac           = 0;
+var covertops        = 0;
+
+// Stage state
+var tick             = 0;
+var roundNum         = 0;
+var ready            = 0;
+var request          = 0;
+var presetIdx        = 0;
+var voiceDelay       = 0;
+var pendingVoiceIdx  = 0;
+var resetResDelay    = 0;
+var lastActionKey    = 0;     // 0=none, 1=J, 2=K, 3=L
+var errors           = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var voicePlayedCount = 0;
+var seenTransmitMask = 0;
+var barracksSelected = 0;
+var covertAttached   = 0;
+var queueCount       = 0;
+var prevQueueCount   = 0;
+var trainCount       = 0;
+var curMinerals      = 0;
+var curGas           = 0;
+var prevMinerals     = 0;
+var prevGas          = 0;
+var lastMineralDelta = 0;
+var lastGasDelta     = 0;
+var totalMineralSpent = 0;
+var unitsAlive       = 0;
+var costChanges      = 0;
+var activeStepTicks  = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(FIRST_EMPTY);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(FIRST_EMPTY) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    else dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INVINC);
+    return u;
+}
+
+function setHoldFacing(u, dir256) {
+    if (T.isAlive(u) == 0) return;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+// Synchronized key bridge for [J] Next Cost (1), [K] Transmit (2), [L] Reset (3)
+// via unused P7/P8 alliance bits in QueueGameCommand(0x0E).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + 0x4A + k) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function countBarracksQueue(u) {
+    if (T.isAlive(u) == 0) return 0;
+    var cnt = 0;
+    for (var i = 0; i < 5; i++) {
+        var q = wread(u + 0x98 + i * 2);
+        if (q < 228) cnt += 1;
+    }
+    return cnt;
+}
+
+function playTransmissionBleepAndPing() {
+    setBox(LOC_RELAY, MARINE_X, MARINE_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    MinimapPing(LOC_RELAY);
+    PlayWAV("sound\\misc\\transmission.wav");
+    setcurpl(cp);
+}
+
+function playPresetVoice(idx) {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (idx == 0)      PlayWAV("sound\\zerg\\overlord\\zovrdy00.wav");
+    else if (idx == 1) PlayWAV("sound\\zerg\\advisor\\zadupd00.wav");
+    else if (idx == 2) PlayWAV("sound\\protoss\\advisor\\padupd00.wav");
+    else if (idx == 3) PlayWAV("sound\\protoss\\corsair\\pcordy00.wav");
+    else               PlayWAV("sound\\terran\\marine\\tmardy00.wav");
+    setcurpl(cp);
+    voicePlayedCount += 1;
+}
+
+function triggerTransmission() {
+    T.fireAnyUnitTalkingPortrait(TALK_MS);
+    playTransmissionBleepAndPing();
+    pendingVoiceIdx = presetIdx;
+    voiceDelay = VOICE_DELAY_F;
+    activeStepTicks = 0;
+    if (presetIdx == 0)      seenTransmitMask |= 1;
+    else if (presetIdx == 1) seenTransmitMask |= 2;
+    else if (presetIdx == 2) seenTransmitMask |= 4;
+    else if (presetIdx == 3) seenTransmitMask |= 8;
+    else                     seenTransmitMask |= 16;
+}
+
+function clearShowcase() {
+    RemoveUnit(UID_MARINE,   P1);
+    RemoveUnit(UID_GHOST,    P1);
+    RemoveUnit(UID_BARRACKS, P1);
+    RemoveUnit(UID_ACADEMY,  P1);
+    RemoveUnit(UID_SCIFAC,   P1);
+    RemoveUnit(UID_COVERT,   P1);
+
+    marine    = 0;
+    barracks  = 0;
+    academy   = 0;
+    scifac    = 0;
+    covertops = 0;
+}
+
+function resetMetrics() {
+    ready             = 0;
+    presetIdx         = 0;
+    voiceDelay        = 0;
+    pendingVoiceIdx   = 0;
+    lastActionKey     = 0;
+    voicePlayedCount  = 0;
+    seenTransmitMask  = 0;
+    barracksSelected  = 0;
+    covertAttached    = 0;
+    queueCount        = 0;
+    prevQueueCount    = 0;
+    trainCount        = 0;
+    curMinerals       = 1000;
+    curGas            = 1000;
+    prevMinerals      = 1000;
+    prevGas           = 1000;
+    lastMineralDelta  = 0;
+    lastGasDelta      = 0;
+    totalMineralSpent = 0;
+    unitsAlive        = 0;
+    costChanges       = 0;
+    activeStepTicks   = 0;
+}
+
+function spawnShowcase() {
+    clearShowcase();
+    resetMetrics();
+
+    // Always start cleanly at vanilla Ghost mineral cost (25) with portrait table untouched
+    T.restoreGhostMineralCost();
+
+    SetResources(P1, SetTo, 1000, OreAndGas);
+    resetResDelay = (roundNum > 1) ? 2 : 0;
+
+    marine = spawnChecked(UID_MARINE, P1, MARINE_X, MARINE_Y);
+    setHoldFacing(marine, 96);
+
+    barracks  = spawnChecked(UID_BARRACKS, P1, BARRACKS_X, BARRACKS_Y);
+    academy   = spawnChecked(UID_ACADEMY,  P1, ACADEMY_X,  ACADEMY_Y);
+    // Spawn Covert Ops BEFORE Science Facility so SC:R attaches the addon automatically
+    covertops = spawnChecked(UID_COVERT,   P1, COVERT_X,   COVERT_Y);
+    scifac    = spawnChecked(UID_SCIFAC,   P1, SCIFAC_X,   SCIFAC_Y);
+
+    setBox(LOC_RELAY, MARINE_X, MARINE_Y, 16);
+    aimCamera();
+}
+
+function updateTelemetry() {
+    var alive = 0;
+    if (T.isAlive(marine)    == 1) alive += 1;
+    if (T.isAlive(barracks)  == 1) alive += 1;
+    if (T.isAlive(academy)   == 1) alive += 1;
+    if (T.isAlive(scifac)    == 1) alive += 1;
+    if (T.isAlive(covertops) == 1) alive += 1;
+    unitsAlive = alive;
+
+    if (T.isAlive(scifac) == 1 && covertops != 0 && dwread(scifac + 0xC0) == covertops) {
+        covertAttached = 1;
+    } else {
+        covertAttached = 0;
+    }
+
+    if (errors == 0 && alive == 5 && covertAttached == 1 && resetResDelay == 0) {
+        ready = 1;
+    } else {
+        ready = 0;
+    }
+
+    var sel0 = dwread(SEL_P1);
+    barracksSelected = (barracks != 0 && sel0 == barracks) ? 1 : 0;
+
+    curMinerals = dwread(MINERALS_P1);
+    curGas = dwread(GAS_P1);
+    queueCount = countBarracksQueue(barracks);
+
+    if (queueCount > prevQueueCount) {
+        var dm = (prevMinerals >= curMinerals) ? (prevMinerals - curMinerals) : 0;
+        var dg = (prevGas >= curGas) ? (prevGas - curGas) : 0;
+        lastMineralDelta = dm;
+        lastGasDelta = dg;
+        totalMineralSpent += dm;
+        trainCount += 1;
+    }
+
+    prevQueueCount = queueCount;
+    prevMinerals = curMinerals;
+    prevGas = curGas;
+}
+
+function initStage() {
+    T.saveOriginal();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+
+    // Off-stage Map Revealers for permanent arena vision
+    setBox(WORK, 768,  704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible anchors + 24 supply (prevents victory/defeat & supply block)
+    var d1 = spawnRaw(UID_DEPOT, P1, 160, 160);
+    if (d1 != 0) dwwrite(d1 + 0xDC, dwread(d1 + 0xDC) | STATUS_INVINC);
+    else errors += 1;
+    var d2 = spawnRaw(UID_DEPOT, P1, 256, 160);
+    if (d2 != 0) dwwrite(d2 + 0xDC, dwread(d2 + 0xDC) | STATUS_INVINC);
+    else errors += 1;
+    var d3 = spawnRaw(UID_DEPOT, P1, 352, 160);
+    if (d3 != 0) dwwrite(d3 + 0xDC, dwread(d3 + 0xDC) | STATUS_INVINC);
+    else errors += 1;
+    var p2 = spawnRaw(UID_PYLON, P2, 448, 160);
+    if (p2 != 0) dwwrite(p2 + 0xDC, dwread(p2 + 0xDC) | STATUS_INVINC);
+    else errors += 1;
+
+    roundNum = 1;
+    spawnShowcase();
+    updateTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+    activeStepTicks += 1;
+    readInput();
+
+    if (resetResDelay > 0) {
+        resetResDelay -= 1;
+        if (resetResDelay == 0) {
+            SetResources(P1, SetTo, 1000, OreAndGas);
+            prevMinerals = 1000;
+            prevGas = 1000;
+        }
+    }
+
+    if (voiceDelay > 0) {
+        voiceDelay -= 1;
+        if (voiceDelay == 0) {
+            playPresetVoice(pendingVoiceIdx);
+        }
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            // [J] Next Ghost mineral cost preset: 25 -> 38 -> 60 -> 100 -> 0 -> 25
+            presetIdx += 1;
+            if (presetIdx >= PRESET_COUNT) presetIdx = 0;
+            if (T.setGhostMineralCost(PRESET_COSTS[presetIdx]) == 0) errors += 1;
+            costChanges += 1;
+            lastActionKey = 1;
+        } else if (r == 2) {
+            // [K] Send identical Any-Unit (229) TalkingPortrait + ping + voice
+            triggerTransmission();
+            lastActionKey = 2;
+        } else {
+            // [L] Full reset & restore Ghost mineral cost back to 25
+            T.clearTalkingPortrait(UID_BARRACKS);
+            roundNum += 1;
+            spawnShowcase();
+            lastActionKey = 3;
+        }
+        updateTelemetry();
+        return;
+    }
+
+    updateTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                            200);
+    SetDeaths(P8, SetTo, roundNum,                        201);
+    SetDeaths(P8, SetTo, ready,                           202);
+    SetDeaths(P8, SetTo, T.getGhostMineralCost(),         203);
+    SetDeaths(P8, SetTo, T.getOriginalGhostCost(),        204);
+    SetDeaths(P8, SetTo, presetIdx,                       205);
+    SetDeaths(P8, SetTo, T.isRestored(),                  206);
+    SetDeaths(P8, SetTo, T.isPortraitTableUntouched(),    207);
+    SetDeaths(P8, SetTo, T.getUnitPortrait(UID_MARINE),   208);
+    SetDeaths(P8, SetTo, T.getUnitPortrait(UID_GHOST),    209);
+    SetDeaths(P8, SetTo, T.getUnitPortrait(UID_BARRACKS), 210);
+    SetDeaths(P8, SetTo, T.getMarineMineralCost(),        211);
+    SetDeaths(P8, SetTo, T.getTriggerCount(),             212);
+    SetDeaths(P8, SetTo, voicePlayedCount,                213);
+    SetDeaths(P8, SetTo, seenTransmitMask,                214);
+    SetDeaths(P8, SetTo, barracksSelected,                215);
+    SetDeaths(P8, SetTo, covertAttached,                  216);
+    SetDeaths(P8, SetTo, queueCount,                      217);
+    SetDeaths(P8, SetTo, trainCount,                      218);
+    SetDeaths(P8, SetTo, curMinerals,                     219);
+    SetDeaths(P8, SetTo, curGas,                          220);
+    SetDeaths(P8, SetTo, lastMineralDelta,                221);
+    SetDeaths(P8, SetTo, lastGasDelta,                    222);
+    SetDeaths(P8, SetTo, totalMineralSpent,               223);
+    SetDeaths(P8, SetTo, unitsAlive,                      224);
+    SetDeaths(P8, SetTo, costChanges,                     225);
+    SetDeaths(P8, SetTo, errors,                          226);
+    SetDeaths(P8, SetTo, activeStepTicks,                 227);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    var cost = T.getGhostMineralCost();
+    if (presetIdx == 0) {
+        hud.printfAt(9, "\x03Ghost Mineral Cost: \x07{}\x04  |  Any-Unit Portrait: \x07Overlord\x04  |  Portrait Table: \x07Untouched", cost);
+    } else if (presetIdx == 1) {
+        hud.printfAt(9, "\x03Ghost Mineral Cost: \x07{}\x04  |  Any-Unit Portrait: \x07Overmind\x04  |  Portrait Table: \x07Untouched", cost);
+    } else if (presetIdx == 2) {
+        hud.printfAt(9, "\x03Ghost Mineral Cost: \x07{}\x04  |  Any-Unit Portrait: \x07Aldaris\x04  |  Portrait Table: \x07Untouched", cost);
+    } else if (presetIdx == 3) {
+        hud.printfAt(9, "\x03Ghost Mineral Cost: \x07{}\x04  |  Any-Unit Portrait: \x07Corsair\x04  |  Portrait Table: \x07Untouched", cost);
+    } else {
+        hud.printfAt(9, "\x03Ghost Mineral Cost: \x07{}\x04  |  Any-Unit Portrait: \x07Marine\x04  |  Portrait Table: \x07Untouched", cost);
+    }
+
+    if (lastActionKey == 1) {
+        hud.printAt(10, "\x07[J] Next Ghost Cost   \x04[K] Send Transmission   \x04[L] Reset & Restore (25)");
+    } else if (lastActionKey == 2) {
+        hud.printAt(10, "\x04[J] Next Ghost Cost   \x07[K] Send Transmission   \x04[L] Reset & Restore (25)");
+    } else {
+        hud.printAt(10, "\x04[J] Next Ghost Cost   \x04[K] Send Transmission   \x07[L] Reset & Restore (25)");
+    }
+
+    setcurpl(cp);
+}

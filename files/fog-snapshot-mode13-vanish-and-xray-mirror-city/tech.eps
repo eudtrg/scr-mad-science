@@ -1,0 +1,119 @@
+// One-byte images.dat Drawing Function (0x669E28 + imageId) fog-snapshot control.
+//
+// When a building leaves active vision and enters Explored Fog, the fog-snapshot builder:
+//   1) Skips cloning any image whose creation-time draw mode is 13 (Selection Circle):
+//      - Main + Overlay + Shadow all spawned at mode 13 -> 0 images cloned -> 100% bare ground.
+//      - Main + Overlay spawned at mode 13, Shadow at mode 10 -> body vanishes, shadow remains.
+//   2) Re-reads images.dat Drawing Function live for every cloned image (e.g. normal mode 0):
+//      - Setting images.dat Drawing Function to 13 turns normal red bases neon green in fog.
+//      - Setting images.dat Drawing Function to 16 turns normal red bases into blue holograms in fog.
+//
+// All listed buildings have zero waitrand in their Init scripts, keeping multiplayer in sync.
+
+const IMAGES_DRAW_FUNC = 0x669E28;
+
+// Draw modes
+const DRAW_NORMAL   = 0;
+const DRAW_SHADOW   = 10;
+const DRAW_VANISH   = 13; // Selection-circle silhouette (skipped by fog-snapshot cloner)
+const DRAW_HOLOGRAM = 16; // Hallucination tint (re-read live on fog-snapshot creation)
+
+// Main body + overlay image IDs for safe buildings (Gateway, Nexus, Cannon, Pylon, Bunker, Mineral 1)
+const MAIN_COUNT = 7;
+const MAIN_IMGS  = [
+    171, // Gateway main     (stock 0)
+    179, // Nexus main       (stock 0)
+    181, // Nexus overlay    (stock 9, attached on Built)
+    183, // Photon Cannon    (stock 0)
+    189, // Pylon            (stock 0)
+    304, // Bunker           (stock 0)
+    347  // Mineral Field 1  (stock 0)
+];
+
+// Shadow underlay image IDs for the same safe buildings
+const SHADOW_COUNT = 6;
+const SHADOW_IMGS  = [
+    173, // Gateway shadow   (stock 10)
+    182, // Nexus shadow     (stock 10)
+    184, // Cannon shadow    (stock 10)
+    191, // Pylon shadow     (stock 10)
+    305, // Bunker shadow    (stock 10)
+    348  // Mineral 1 shadow (stock 10)
+];
+
+const savedMain   = EUDArray(7);
+const savedShadow = EUDArray(6);
+var hasSaved      = 0;
+
+function saveStock() {
+    if (hasSaved != 0) return;
+    for (var i = 0; i < MAIN_COUNT; i++) {
+        savedMain[i] = bread(IMAGES_DRAW_FUNC + MAIN_IMGS[i]);
+    }
+    for (var j = 0; j < SHADOW_COUNT; j++) {
+        savedShadow[j] = bread(IMAGES_DRAW_FUNC + SHADOW_IMGS[j]);
+    }
+    hasSaved = 1;
+}
+
+function restoreAll() {
+    saveStock();
+    for (var i = 0; i < MAIN_COUNT; i++) {
+        bwrite(IMAGES_DRAW_FUNC + MAIN_IMGS[i], savedMain[i]);
+    }
+    for (var j = 0; j < SHADOW_COUNT; j++) {
+        bwrite(IMAGES_DRAW_FUNC + SHADOW_IMGS[j], savedShadow[j]);
+    }
+    return 1;
+}
+
+// Mode A: Spawn buildings that vanish 100% into bare ground upon entering fog (body + shadow = 13).
+function setVanishSpawnMode() {
+    saveStock();
+    for (var i = 0; i < MAIN_COUNT; i++) {
+        bwrite(IMAGES_DRAW_FUNC + MAIN_IMGS[i], DRAW_VANISH);
+    }
+    for (var j = 0; j < SHADOW_COUNT; j++) {
+        bwrite(IMAGES_DRAW_FUNC + SHADOW_IMGS[j], DRAW_VANISH);
+    }
+    return 1;
+}
+
+// Mode B: Spawn buildings whose body vanishes in fog while pitch-black shadows stay behind (main = 13, shadow = 10).
+function setShadowOnlySpawnMode() {
+    saveStock();
+    for (var i = 0; i < MAIN_COUNT; i++) {
+        bwrite(IMAGES_DRAW_FUNC + MAIN_IMGS[i], DRAW_VANISH);
+    }
+    for (var j = 0; j < SHADOW_COUNT; j++) {
+        bwrite(IMAGES_DRAW_FUNC + SHADOW_IMGS[j], savedShadow[j]);
+    }
+    return 1;
+}
+
+// Mode C: Live fog-morph tint applied when normal buildings enter fog (13 = Neon Green, 16 = Cyan Hologram).
+function setFogMorphMode(drawMode) {
+    saveStock();
+    for (var i = 0; i < MAIN_COUNT; i++) {
+        bwrite(IMAGES_DRAW_FUNC + MAIN_IMGS[i], drawMode);
+    }
+    for (var j = 0; j < SHADOW_COUNT; j++) {
+        bwrite(IMAGES_DRAW_FUNC + SHADOW_IMGS[j], savedShadow[j]);
+    }
+    return 1;
+}
+
+function getDrawMode(imgId) {
+    return bread(IMAGES_DRAW_FUNC + imgId);
+}
+
+function isStockActive() {
+    if (hasSaved == 0) return 0;
+    for (var i = 0; i < MAIN_COUNT; i++) {
+        if (bread(IMAGES_DRAW_FUNC + MAIN_IMGS[i]) != savedMain[i]) return 0;
+    }
+    for (var j = 0; j < SHADOW_COUNT; j++) {
+        if (bread(IMAGES_DRAW_FUNC + SHADOW_IMGS[j]) != savedShadow[j]) return 0;
+    }
+    return 1;
+}

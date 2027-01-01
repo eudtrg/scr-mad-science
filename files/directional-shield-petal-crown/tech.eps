@@ -1,0 +1,108 @@
+// Directional shield petal crown: unlocks the 32-direction curved frames hidden inside
+// the Protoss shield hit overlay (image 424) and locks each impact as a persistent
+// pulsing crescent petal with its own color mode stamped at spawn time.
+//
+// Image 424 (pshield.grp, 68 frames = 4 sets of 17 facing angles) ships with Graphics Turns = 0,
+// so the engine discards the incoming impact angle and only flashes the north crescent for 4 frames
+// (iscript 276) before deleting it.
+//
+// Setting three fields on image 424 transforms every shield impact into a persistent colored petal:
+//   1. Graphics Turns (0x66E860 + 424, 1B) = 1
+//      Unlocks all 32 tangent angles (17 frames + horizontal flip) matching the attacker direction.
+//   2. Iscript ID (0x66EC48 + 424*4, 4B) = 73
+//      Init loops frames 0 and 17 (wait 1 each) forever, while Death runs wait 1 -> end cleanly.
+//   3. Draw Function (0x669E28 + 424, 1B) cycled across 6 modes per impact:
+//      0 (deep blue), 16 (neon cyan), 13 (neon green), 12 (silver-blue warp),
+//      10 (obsidian shadow), 6 (frost translucent).
+//      Because the draw mode is copied into each new overlay on creation, earlier petals keep
+//      their own colors permanently even as later hits cycle the table entry.
+
+const IMG_SHIELD    = 424;          // Protoss shield impact overlay
+const IMG_TURNS     = 0x66E860;     // Images.dat - Graphics Turns (1B x 999)
+const IMG_DRAW      = 0x669E28;     // Images.dat - Drawing Function (1B x 999)
+const IMG_ISCRIPT   = 0x66EC48;     // Images.dat - Iscript ID (4B x 999)
+
+const PETAL_TURNS   = 1;            // Enable 32-direction facing frames
+const PETAL_ISCRIPT = 73;           // Infinite 2-frame pulse (0 <-> 17) with clean Death -> end
+
+const PALETTE_LEN = 6;
+const PALETTE = [0, 16, 13, 12, 10, 6];
+
+var saved = 0;
+var origTurns = 0;
+var origDraw = 9;
+var origIscript = 276;
+
+// Saves the stock image 424 table entries once at boot.
+function init() {
+    if (saved) return;
+    origTurns   = bread(IMG_TURNS + IMG_SHIELD);
+    origDraw    = bread(IMG_DRAW + IMG_SHIELD);
+    origIscript = dwread(IMG_ISCRIPT + IMG_SHIELD * 4);
+    saved = 1;
+}
+
+function paletteColor(idx) {
+    return PALETTE[idx % PALETTE_LEN];
+}
+
+// Restores image 424 to its exact stock configuration (turns=0, draw=9, iscript=276).
+function applyStock() {
+    if (!saved) init();
+    bwrite(IMG_TURNS + IMG_SHIELD, origTurns);
+    if (origDraw < 18) bwrite(IMG_DRAW + IMG_SHIELD, origDraw);
+    dwwrite(IMG_ISCRIPT + IMG_SHIELD * 4, origIscript);
+}
+
+// Enables directional persistent petals with the requested draw mode (0..17).
+function applyPetal(drawMode) {
+    if (!saved) init();
+    bwrite(IMG_TURNS + IMG_SHIELD, PETAL_TURNS);
+    if (drawMode < 18) bwrite(IMG_DRAW + IMG_SHIELD, drawMode);
+    dwwrite(IMG_ISCRIPT + IMG_SHIELD * 4, PETAL_ISCRIPT);
+}
+
+// Updates only the draw mode for the next shield petal impact.
+function setPetalColor(idx) {
+    var mode = PALETTE[idx % PALETTE_LEN];
+    if (mode < 18) bwrite(IMG_DRAW + IMG_SHIELD, mode);
+    return mode;
+}
+
+function curTurns() {
+    return bread(IMG_TURNS + IMG_SHIELD);
+}
+
+function curDraw() {
+    return bread(IMG_DRAW + IMG_SHIELD);
+}
+
+function curIscript() {
+    return dwread(IMG_ISCRIPT + IMG_SHIELD * 4);
+}
+
+function stockTurns() {
+    return origTurns;
+}
+
+function stockDraw() {
+    return origDraw;
+}
+
+function stockIscript() {
+    return origIscript;
+}
+
+function isPetalApplied() {
+    if (curTurns() != PETAL_TURNS) return 0;
+    if (curIscript() != PETAL_ISCRIPT) return 0;
+    return 1;
+}
+
+function isStockRestored() {
+    if (!saved) return 0;
+    if (curTurns() != origTurns) return 0;
+    if (curDraw() != origDraw) return 0;
+    if (curIscript() != origIscript) return 0;
+    return 1;
+}

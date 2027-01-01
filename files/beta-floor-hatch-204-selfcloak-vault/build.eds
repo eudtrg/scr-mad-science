@@ -1,0 +1,8 @@
+[main]
+input: beta-floor-hatch-204-selfcloak-vault-base.scx
+output: beta-floor-hatch-204-selfcloak-vault.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

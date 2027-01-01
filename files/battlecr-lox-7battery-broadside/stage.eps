@@ -1,0 +1,849 @@
+// Two-act showcase for the unused 7-gunport Battlecruiser overlay table (Space Platform void):
+//   [J] Act 1 (~8.5s): Left Vanilla Battlecruiser (single red nose laser) vs Right 7-Battery
+//       Battlecruiser spinning 360+ degrees in place while 7 hidden hull gunports blaze outward
+//       in rigid-body lock toward 7 flanking enemy Mutalisks (slots 0..6, NW slot 7 excluded).
+//   [K] Act 2 (~6.5s): Mobile Broadside Sweep -- Battlecruiser carves a left-to-right S-curve
+//       through dark space flanked by 7 flying Mutalisks, trailing a 7-gunport flame comb wake.
+//   [L] Reset: Safely disarms all 7 hidden shooters, restores InAir on grounded flyers, restores
+//       exact stock table values, removes all scene units, and confirms zero leaks.
+import tech as T;
+
+const WORK = $L("Location 1");
+
+// Camera and HUD-safe stage bounds (video_y 42..380 -> world_y in [885, 1055])
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Offscreen boarding pad strictly above viewport top (wy <= 799 < 832 -> invisible)
+const PAD_X = 992;
+const PAD_Y = 752;
+const BOARD_DX = [-20, -7, 7, 20, -14, 0, 14];
+const BOARD_DY = [-8, -8, -8, -8, 10, 10, 10];
+
+// Act 1 layout: Left Vanilla BC vs Right 7-Battery Rotating BC
+const A1_VAN_BC_X  = 796;
+const A1_VAN_BC_Y  = 974;
+const A1_VAN_TGT_X = 884;
+const A1_VAN_TGT_Y = 958;
+
+const A1_EXP_CX    = 1148;
+const A1_EXP_CY    = 974;
+// 8-point circular aim ring (radius 36px -> Battlecruiser glides smoothly ~24px orbit)
+const A1_ORB_X     = [1148, 1174, 1184, 1174, 1148, 1122, 1112, 1122];
+const A1_ORB_Y     = [ 938,  948,  974, 1000, 1010, 1000,  974,  948];
+
+// 7 target coordinates around (1148, 974) covering slots 0..6 (N, NE, E, SE, S, SW, W; NW open)
+const A1_TGT_X     = [1156, 1244, 1280, 1244, 1148, 1052, 1016];
+const A1_TGT_Y     = [ 878,  898,  974, 1050, 1068, 1050,  984];
+
+// Act 2 layout: Mobile Broadside S-curve sweep (left -> right across pitch-black space)
+const A2_START_X   = 824;
+const A2_START_Y   = 998;
+const A2_WP_CNT    = 4;
+const A2_WP_X      = [ 956, 1096, 1224, 1256];
+const A2_WP_Y      = [ 946, 1002,  956,  976];
+// Escort offsets for the 7 flanking Mutalisks (slots 0..6, NW slot 7 kept clear)
+const A2_ESC_DX    = [  10,   82,  104,   82,    0,  -82,  -98];
+const A2_ESC_DY    = [ -84,  -64,    0,   64,   84,   64,   12];
+
+// Unit IDs
+const UID_DROPSHIP = 11;
+const UID_BC       = 12;
+const UID_FIREBAT  = 32;
+const UID_MUTALISK = 43;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+// Order IDs & flags
+const ORD_MOVE     = 6;
+const ORD_ATTACK   = 10;
+const ORD_NOTHING  = 23;
+const ORD_ENTER_TR = 92;
+const INVINCIBLE   = 0x04000000;
+
+// Logical memory addresses
+const PLAYER_TYPE   = 0x57EEE8; // Player struct +0x08 (stride 36): 2 = Human
+const ALLIES        = 0x58D634;
+const KEYS          = 0x596A18;
+const UNIT_CNT      = 0x6283F0;
+const DYING_TAIL    = 0x62842C;
+const NEXT_UNIT     = 0x628438;
+const SPR_POOL_BASE = 0x629D98;
+const SPR_POOL_END  = 0x629D98 + 2500 * 36;
+const SPR_FREE_HEAD = 0x63FE30;
+const UNIT_STARTDIR = 0x6605F0;
+
+const SPR_FLAMER    = 378;
+const BATT_RANGE    = 260;
+const BATT_COOLDOWN = 9;
+
+const PRE_FREE_N    = 16;
+const CUR_FREE_N    = 36;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Sprite free-list watch arrays for exact per-tick flamer (378) allocation counting
+const preFree = EUDArray(PRE_FREE_N);
+const curFree = EUDArray(CUR_FREE_N);
+var preFreeCnt = 0;
+
+// Scene actors
+var carrier   = 0;
+var vanBC     = 0;
+var vanTarget = 0;
+var expBC     = 0;
+const shooters = EUDArray(7);
+const targets  = EUDArray(7);
+const prevCd   = EUDArray(7);
+
+// Stage state machine
+var tick          = 0;
+var scene         = 0;      // 1 = Act 1, 2 = Act 2, 3 = Reset
+var ready         = 0;
+var sceneAge      = 0;
+var request       = 0;
+var pendingBuild  = 0;      // 1 = Act 1, 2 = Act 2, 3 = Reset check
+var buildDelay    = 0;
+var boardingPhase = 0;      // 0 = idle, 1 = waiting board, 2 = snapping to hull, 3 = active
+var baseUnits     = 0;
+
+// Motion & rotation tracking
+var orbitIdx      = 0;
+var orbitTimer    = 0;
+var a2WP          = 0;
+var prevBcDir     = 0;
+var bcDirInit     = 0;
+var prevVanCd     = 0;
+var bcDirMask     = 0;
+var firedSlotMask = 0;
+
+// Telemetry exported via P8 Deaths 200..227
+var act1Runs              = 0;
+var act2Runs              = 0;
+var resetCount            = 0;
+var shootersArmed         = 0;
+var uVar7Violation        = 0;
+var muzzleSpritesSpawned  = 0;
+var distinctMuzzleOffsets = 0;
+var rotatedSweepOk        = 0;
+var bcRotAccum            = 0;
+var bcDirDistinct         = 0;
+var act1Done              = 0;
+var act2FlyDone           = 0;
+var act2Muzzles           = 0;
+var cleanupOk             = 0;
+var vanillaShots          = 0;
+var expBcAlive            = 0;
+var stockRestored         = 1;
+var uVar7GuardedTicks     = 0;
+var bcX                   = 0;
+var bcY                   = 0;
+var errors                = 0;
+var totalFiresByCooldown  = 0;
+var dyingTail             = 0;
+
+function diffAbs(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function popcount16(mask) {
+    var c = 0;
+    var m = mask;
+    for (var b = 0; b < 16; b++) {
+        if ((m & 1) != 0) c += 1;
+        m = m >> 1;
+    }
+    return c;
+}
+
+function setBox(x, y, r) {
+    setloc(WORK, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function makeRaw(uid, owner, x, y) {
+    setBox(x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnDir(uid, owner, x, y, dir32) {
+    var orig = bread(UNIT_STARTDIR + uid);
+    bwrite(UNIT_STARTDIR + uid, dir32);
+    var u = makeRaw(uid, owner, x, y);
+    bwrite(UNIT_STARTDIR + uid, orig);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    var dir256 = (dir32 * 8) & 0xFF;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    return u;
+}
+
+function issueMove(u, tx, ty) {
+    if (!T.isAlive(u)) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+function holdNothing(u) {
+    if (!T.isAlive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+function issueAttack(u, tgt) {
+    if (!T.isAlive(u) || !T.isAlive(tgt)) return;
+    wwrite(u + 0x58, wread(tgt + 0x28));
+    wwrite(u + 0x5A, wread(tgt + 0x2A));
+    dwwrite(u + 0x5C, tgt);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ATTACK);
+}
+
+function boardCarrier(u, tr) {
+    if (!T.isAlive(u) || !T.isAlive(tr)) return;
+    if ((dwread(u + 0xDC) & 0x40) != 0) return;
+    wwrite(u + 0x58, wread(tr + 0x28));
+    wwrite(u + 0x5A, wread(tr + 0x2A));
+    dwwrite(u + 0x5C, tr);
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ENTER_TR);
+}
+
+function keepHpAtLeast(u, hpPts) {
+    if (!T.isAlive(u)) return;
+    var minRaw = hpPts * 256;
+    if (dwread(u + 0x08) < minRaw) dwwrite(u + 0x08, minRaw);
+}
+
+// ---------- Sprite Free-List Allocation Counter (exact flamer 378 count) ----------
+
+function captureFreeHead() {
+    var cur = dwread(SPR_FREE_HEAD);
+    preFreeCnt = 0;
+    for (var i = 0; i < PRE_FREE_N; i++) {
+        if (cur < SPR_POOL_BASE || cur >= SPR_POOL_END) break;
+        preFree[i] = cur;
+        preFreeCnt += 1;
+        var nxt = dwread(cur + 4);
+        if (nxt == cur) break;
+        cur = nxt;
+    }
+}
+
+// Counts how many sprites from the previous tick's free-list head were popped and allocated
+// as sprite_id 378 (flamer.grp) during the engine step, then refreshes the snapshot.
+function pollNewFlamerSprites() {
+    var cur = dwread(SPR_FREE_HEAD);
+    var curCnt = 0;
+    for (var i = 0; i < CUR_FREE_N; i++) {
+        if (cur < SPR_POOL_BASE || cur >= SPR_POOL_END) break;
+        curFree[i] = cur;
+        curCnt += 1;
+        var nxt = dwread(cur + 4);
+        if (nxt == cur) break;
+        cur = nxt;
+    }
+
+    var spawned = 0;
+    for (var k = 0; k < preFreeCnt; k++) {
+        var sp = preFree[k];
+        var stillFree = 0;
+        for (var j = 0; j < curCnt; j++) {
+            if (curFree[j] == sp) {
+                stillFree = 1;
+                break;
+            }
+        }
+        if (stillFree == 0 && wread(sp + 8) == SPR_FLAMER) {
+            spawned += 1;
+        }
+    }
+
+    // Refresh preFree snapshot from current free list head for next tick
+    var copyN = curCnt;
+    if (copyN > PRE_FREE_N) copyN = PRE_FREE_N;
+    preFreeCnt = copyN;
+    for (var c = 0; c < copyN; c++) {
+        preFree[c] = curFree[c];
+    }
+    return spawned;
+}
+
+// ---------- Synchronized Input ([J] Act 1, [K] Act 2, [L] Reset) ----------
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var key = 0; key < 3; key++) {
+            if (bread(KEYS + 0x4A + key) != 0) {
+                if (!keyDown[key]) sendRequest(key + 1);
+                keyDown[key] = 1;
+            } else {
+                keyDown[key] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+// ---------- Safe Scene Cleanup ----------
+
+function clearSceneUnits() {
+    // 1) CRITICAL: Always disarm all 7 hidden shooters BEFORE removing Battlecruiser or carrier!
+    for (var i = 0; i < 7; i++) {
+        if (shooters[i] != 0) {
+            T.disarmBatteryShooter(shooters[i], carrier);
+            shooters[i] = 0;
+        }
+        prevCd[i] = 0;
+    }
+
+    // 2) CRITICAL: Restore InAir (0x04) on grounded Mutalisks before removal for zero air-grid leak!
+    for (var k = 0; k < 7; k++) {
+        if (targets[k] != 0) {
+            T.restoreTargetInAir(targets[k]);
+            targets[k] = 0;
+        }
+    }
+
+    // 3) Restore exact stock table values
+    T.restoreStockTables();
+    stockRestored = T.isStockRestored();
+
+    // 4) Remove scene actors cleanly (removing Dropship cleans up loaded Firebats natively)
+    RemoveUnit(UID_BC,       P1);
+    RemoveUnit(UID_MUTALISK, P2);
+    RemoveUnit(UID_DROPSHIP, P1);
+    RemoveUnit(UID_FIREBAT,  P1);
+
+    carrier       = 0;
+    vanBC         = 0;
+    vanTarget     = 0;
+    expBC         = 0;
+    shootersArmed = 0;
+    expBcAlive    = 0;
+    boardingPhase = 0;
+}
+
+function startRequest(req) {
+    clearSceneUnits();
+    ready        = 0;
+    sceneAge     = 0;
+    bcDirInit    = 0;
+    prevVanCd    = 0;
+
+    if (req == 1) {
+        scene                 = 1;
+        act1Runs             += 1;
+        act1Done              = 0;
+        muzzleSpritesSpawned  = 0;
+        firedSlotMask         = 0;
+        distinctMuzzleOffsets = 0;
+        rotatedSweepOk        = 0;
+        bcRotAccum            = 0;
+        bcDirMask             = 0;
+        bcDirDistinct         = 0;
+        vanillaShots          = 0;
+        totalFiresByCooldown  = 0;
+        orbitIdx              = 0;
+        orbitTimer            = 0;
+        pendingBuild          = 1;
+        buildDelay            = 3;
+    } else if (req == 2) {
+        scene                 = 2;
+        act2Runs             += 1;
+        act2FlyDone           = 0;
+        act2Muzzles           = 0;
+        a2WP                  = 0;
+        pendingBuild          = 2;
+        buildDelay            = 3;
+    } else {
+        scene                 = 3;
+        resetCount           += 1;
+        cleanupOk             = 0;
+        pendingBuild          = 3;
+        buildDelay            = 4;
+    }
+    aimCamera();
+}
+
+function spawnCarrierAndShooters() {
+    // Apply Firebat elevation=16 BEFORE creating Firebats so sprite elevation initializes to 16 -> flame=17!
+    T.applyBatteryTables(BATT_RANGE, BATT_COOLDOWN);
+    stockRestored = T.isStockRestored();
+
+    carrier = spawnDir(UID_DROPSHIP, P1, PAD_X, PAD_Y, 0);
+    if (T.isAlive(carrier)) {
+        dwwrite(carrier + 0xDC, dwread(carrier + 0xDC) | INVINCIBLE);
+    }
+
+    for (var i = 0; i < 7; i++) {
+        var fb = spawnDir(UID_FIREBAT, P1, PAD_X + BOARD_DX[i], PAD_Y + BOARD_DY[i], 0);
+        shooters[i] = fb;
+        prevCd[i]   = 0;
+        if (T.isAlive(fb)) {
+            bwrite(fb + 0x55, 20);
+            boardCarrier(fb, carrier);
+        }
+    }
+    boardingPhase = 1;
+}
+
+function buildAct1() {
+    pendingBuild = 0;
+    spawnCarrierAndShooters();
+
+    // Left Vanilla Battlecruiser + 1 normal Air Mutalisk (InAir = 1 -> Firebats cannot touch it)
+    vanBC = spawnDir(UID_BC, P1, A1_VAN_BC_X, A1_VAN_BC_Y, 8);
+    vanTarget = spawnDir(UID_MUTALISK, P2, A1_VAN_TGT_X, A1_VAN_TGT_Y, 24);
+    if (T.isAlive(vanTarget)) {
+        holdNothing(vanTarget);
+        bwrite(vanTarget + 0x55, 16);
+        bwrite(vanTarget + 0x56, 16);
+    }
+    if (T.isAlive(vanBC) && T.isAlive(vanTarget)) {
+        issueAttack(vanBC, vanTarget);
+    }
+
+    // Right Experimental 7-Battery Battlecruiser + 7 Grounded Space Mutalisks (slots 0..6, NW open)
+    expBC = spawnDir(UID_BC, P1, A1_EXP_CX, A1_EXP_CY, 0);
+    if (T.isAlive(expBC)) {
+        bwrite(expBC + 0x55, 16);
+        bwrite(expBC + 0x56, 16);
+    }
+    for (var i = 0; i < 7; i++) {
+        var mt = spawnDir(UID_MUTALISK, P2, A1_TGT_X[i], A1_TGT_Y[i], ((i * 4 + 16) & 31));
+        targets[i] = mt;
+        if (T.isAlive(mt)) {
+            T.clearTargetInAir(mt);
+            holdNothing(mt);
+            bwrite(mt + 0x55, 16);
+            bwrite(mt + 0x56, 16);
+        }
+    }
+
+    captureFreeHead();
+    aimCamera();
+}
+
+function buildAct2() {
+    pendingBuild = 0;
+    spawnCarrierAndShooters();
+
+    // Experimental Battlecruiser starts on Left facing East for S-curve broadside sweep
+    expBC = spawnDir(UID_BC, P1, A2_START_X, A2_START_Y, 8);
+    if (T.isAlive(expBC)) {
+        bwrite(expBC + 0x55, 16);
+        bwrite(expBC + 0x56, 16);
+    }
+
+    // 7 flanking Mutalisks at valid sectors 0..6 around start position
+    for (var i = 0; i < 7; i++) {
+        var mx = A2_START_X + A2_ESC_DX[i];
+        var my = A2_START_Y + A2_ESC_DY[i];
+        if (mx < 726) mx = 726;
+        if (mx > 1316) mx = 1316;
+        if (my < 878) my = 878;
+        if (my > 1068) my = 1068;
+        var mt = spawnDir(UID_MUTALISK, P2, mx, my, 8);
+        targets[i] = mt;
+        if (T.isAlive(mt)) {
+            T.clearTargetInAir(mt);
+            holdNothing(mt);
+            bwrite(mt + 0x55, 16);
+            bwrite(mt + 0x56, 16);
+        }
+    }
+
+    captureFreeHead();
+    aimCamera();
+}
+
+function verifyResetCleanup() {
+    pendingBuild = 0;
+    stockRestored = T.isStockRestored();
+    dyingTail     = dwread(DYING_TAIL);
+    var uNow      = dwread(UNIT_CNT);
+    if (shootersArmed == 0 && stockRestored == 1 && uNow <= baseUnits && errors == 0) {
+        cleanupOk = 1;
+    } else {
+        cleanupOk = 0;
+    }
+    ready = 1;
+}
+
+// ---------- Per-Tick Execution ----------
+
+function maintainTargetsAndBC() {
+    if (T.isAlive(vanBC)) {
+        keepHpAtLeast(vanBC, 450);
+        var vcd = bread(vanBC + 0x56);
+        if (vcd > prevVanCd + 12) vanillaShots += 1;
+        prevVanCd = vcd;
+        if (T.isAlive(vanTarget) && dwread(vanBC + 0x5C) != vanTarget) {
+            issueAttack(vanBC, vanTarget);
+        }
+    }
+    if (T.isAlive(vanTarget)) {
+        keepHpAtLeast(vanTarget, 100);
+        bwrite(vanTarget + 0x55, 16);
+        bwrite(vanTarget + 0x56, 16);
+    }
+
+    if (T.isAlive(expBC)) {
+        expBcAlive = 1;
+        keepHpAtLeast(expBC, 450);
+        // Keep Experimental BC's own nose laser quiet so the 7 hull gunports stand out cleanly
+        bwrite(expBC + 0x55, 16);
+        bwrite(expBC + 0x56, 16);
+        bcX = wread(expBC + 0x28);
+        bcY = wread(expBC + 0x2A);
+    } else {
+        expBcAlive = 0;
+    }
+
+    for (var i = 0; i < 7; i++) {
+        var mt = targets[i];
+        if (T.isAlive(mt)) {
+            keepHpAtLeast(mt, 100);
+            bwrite(mt + 0x55, 16);
+            bwrite(mt + 0x56, 16);
+        }
+    }
+}
+
+function tickBoardingAndShooters() {
+    var spawned378 = pollNewFlamerSprites();
+
+    if (boardingPhase == 1) {
+        // Wait for all 7 Firebats to board offscreen Dropship (clear transport load cooldown for fast boarding)
+        if (T.isAlive(carrier)) bwrite(carrier + 0x54, 0);
+        var loaded = 0;
+        for (var i = 0; i < 7; i++) {
+            var fb = shooters[i];
+            if (T.isAlive(fb)) {
+                bwrite(fb + 0x55, 20);
+                if ((dwread(fb + 0xDC) & 0x40) != 0) loaded += 1;
+                else if ((tick & 1) == 1) boardCarrier(fb, carrier);
+            }
+        }
+        if (loaded == 7 && T.isAlive(expBC)) {
+            holdNothing(carrier);
+            for (var j = 0; j < 7; j++) {
+                // Stagger initial cooldowns by 1 tick (1..7) for crisp per-slot flame streams
+                T.armBatteryShooter(shooters[j], expBC, targets[j], 1 + j);
+                prevCd[j] = 1 + j;
+            }
+            boardingPhase = 2;
+        }
+        return;
+    }
+
+    if (boardingPhase == 2 || boardingPhase == 3) {
+        if (!T.isAlive(expBC)) return;
+
+        // First count real flamer (378) spawns and check shooter cooldown jumps from the tick just executed
+        if (boardingPhase == 3 && spawned378 > 0) {
+            muzzleSpritesSpawned += spawned378;
+            if (scene == 2) act2Muzzles += spawned378;
+        }
+
+        var armed = 0;
+        var lockedOnHull = 0;
+        var hx = wread(expBC + 0x28);
+        var hy = wread(expBC + 0x2A);
+
+        for (var i = 0; i < 7; i++) {
+            var fb = shooters[i];
+            if (T.isShooterArmedFor(fb, expBC) != 0) armed += 1;
+
+            if (boardingPhase == 3 && T.isAlive(fb)) {
+                var cd = bread(fb + 0x55);
+                if (cd > prevCd[i] + 3) {
+                    totalFiresByCooldown += 1;
+                    var slot = T.getOverlaySlot(fb);
+                    if (slot == 7) {
+                        uVar7Violation += 1;
+                    } else if (T.isShooterArmedFor(fb, expBC) != 0) {
+                        firedSlotMask |= (1 << slot);
+                        distinctMuzzleOffsets = popcount16(firedSlotMask);
+                    }
+                }
+                prevCd[i] = cd;
+            }
+
+            var res = T.syncBatteryShooter(fb, expBC, targets[i]);
+            if (res == 2) uVar7GuardedTicks += 1;
+
+            if (T.isAlive(fb)) {
+                var dx = diffAbs(wread(fb + 0x28), hx);
+                var dy = diffAbs(wread(fb + 0x2A), hy);
+                if (dx <= 14 && dy <= 14) lockedOnHull += 1;
+            }
+        }
+        shootersArmed = armed;
+
+        if (boardingPhase == 2 && armed == 7 && lockedOnHull == 7) {
+            boardingPhase = 3;
+            ready         = 1;
+            sceneAge      = 0;
+            bcDirInit     = 0;
+            // Begin Battlecruiser motion immediately once all 7 batteries lock onto the hull
+            if (scene == 1) {
+                orbitIdx   = 1;
+                orbitTimer = 0;
+                issueMove(expBC, A1_ORB_X[1], A1_ORB_Y[1]);
+            } else if (scene == 2) {
+                a2WP = 0;
+                issueMove(expBC, A2_WP_X[0], A2_WP_Y[0]);
+            }
+        }
+    }
+}
+
+function tickAct1Motion() {
+    if (boardingPhase != 3 || !T.isAlive(expBC)) return;
+
+    // Smooth continuous clockwise orbit so Battlecruiser turns smoothly 360+ degrees
+    orbitTimer += 1;
+    var tx = A1_ORB_X[orbitIdx];
+    var ty = A1_ORB_Y[orbitIdx];
+    var dx = diffAbs(wread(expBC + 0x28), tx);
+    var dy = diffAbs(wread(expBC + 0x2A), ty);
+    if ((dx <= 24 && dy <= 24) || orbitTimer >= 18) {
+        orbitIdx   = (orbitIdx + 1) & 7;
+        orbitTimer = 0;
+        issueMove(expBC, A1_ORB_X[orbitIdx], A1_ORB_Y[orbitIdx]);
+    }
+
+    // Track cumulative rotation while firing
+    var curDir = bread(expBC + 0x21);
+    if (bcDirInit == 0) {
+        prevBcDir = curDir;
+        bcDirInit = 1;
+    } else if (muzzleSpritesSpawned > 0) {
+        var step = (curDir - prevBcDir) & 0xFF;
+        if (step > 128) step = 256 - step;
+        bcRotAccum += step;
+        bcDirMask |= (1 << (curDir >> 4));
+        bcDirDistinct = popcount16(bcDirMask);
+        if (bcRotAccum >= 96 && bcDirDistinct >= 6) rotatedSweepOk = 1;
+        prevBcDir = curDir;
+    } else {
+        prevBcDir = curDir;
+    }
+
+    if (sceneAge >= 170 && rotatedSweepOk == 1 && distinctMuzzleOffsets >= 5 && muzzleSpritesSpawned >= 35) {
+        act1Done = 1;
+    }
+}
+
+function tickAct2Motion() {
+    if (boardingPhase != 3 || !T.isAlive(expBC)) return;
+
+    var bx = wread(expBC + 0x28);
+    var by = wread(expBC + 0x2A);
+
+    if (a2WP < A2_WP_CNT) {
+        var wx = A2_WP_X[a2WP];
+        var wy = A2_WP_Y[a2WP];
+        if (diffAbs(bx, wx) <= 22 && diffAbs(by, wy) <= 22) {
+            a2WP += 1;
+            if (a2WP < A2_WP_CNT) {
+                issueMove(expBC, A2_WP_X[a2WP], A2_WP_Y[a2WP]);
+            }
+        } else if (bread(expBC + 0x4D) != ORD_MOVE) {
+            issueMove(expBC, wx, wy);
+        }
+    }
+
+    // Keep the 7 flanking Mutalisks flying smoothly beside the moving cruiser at slots 0..6
+    if ((sceneAge % 6) == 1) {
+        var leadX = 14;
+        if (a2WP >= A2_WP_CNT) leadX = 0;
+        for (var i = 0; i < 7; i++) {
+            var mt = targets[i];
+            if (!T.isAlive(mt)) continue;
+            var gx = bx + leadX + A2_ESC_DX[i];
+            var gy = by + A2_ESC_DY[i];
+            if (gx < 724) gx = 724;
+            if (gx > 1318) gx = 1318;
+            if (gy < 878) gy = 878;
+            if (gy > 1068) gy = 1068;
+            issueMove(mt, gx, gy);
+        }
+    }
+
+    if ((bx >= 1200 || a2WP >= A2_WP_CNT) && act2Muzzles >= 25) {
+        act2FlyDone = 1;
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 4 && scene == 0) {
+        baseUnits = dwread(UNIT_CNT);
+        startRequest(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        startRequest(r);
+        return;
+    }
+
+    if (pendingBuild != 0) {
+        if (buildDelay > 0) {
+            buildDelay -= 1;
+            return;
+        }
+        if (pendingBuild == 1) buildAct1();
+        else if (pendingBuild == 2) buildAct2();
+        else if (pendingBuild == 3) verifyResetCleanup();
+        return;
+    }
+
+    if (scene == 1 || scene == 2) {
+        if (ready != 0) sceneAge += 1;
+        maintainTargetsAndBC();
+        tickBoardingAndShooters();
+        if (scene == 1) tickAct1Motion();
+        else tickAct2Motion();
+    }
+
+    dyingTail = dwread(DYING_TAIL);
+}
+
+// ---------- Stage Boot ----------
+
+function initStage() {
+    T.saveStockTables();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // Switch P2 to Human so computer AI never overrides target Mutalisks
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+
+    // Full stage vision via off-stage revealers
+    setBox(768,  960, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(1024, 960, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(1280, 960, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(1024, 960, 16); CreateUnit(1, UID_REVEALER, WORK, P2);
+
+    // Off-screen invincible Supply Depots on the platform keep P1 and P2 alive across resets
+    var dep1 = makeRaw(UID_DEPOT, P1, 128, 128);
+    if (dep1 != 0) dwwrite(dep1 + 0xDC, dwread(dep1 + 0xDC) | INVINCIBLE);
+    var dep2 = makeRaw(UID_DEPOT, P2, 256, 128);
+    if (dep2 != 0) dwwrite(dep2 + 0xDC, dwread(dep2 + 0xDC) | INVINCIBLE);
+
+    aimCamera();
+}
+
+// ---------- Telemetry & 2-Line English HUD ----------
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                  200);
+    SetDeaths(P8, SetTo, scene,                 201);
+    SetDeaths(P8, SetTo, ready,                 202);
+    SetDeaths(P8, SetTo, act1Runs,              203);
+    SetDeaths(P8, SetTo, act2Runs,              204);
+    SetDeaths(P8, SetTo, resetCount,            205);
+    SetDeaths(P8, SetTo, shootersArmed,         206);
+    SetDeaths(P8, SetTo, uVar7Violation,        207);
+    SetDeaths(P8, SetTo, muzzleSpritesSpawned,  208);
+    SetDeaths(P8, SetTo, distinctMuzzleOffsets, 209);
+    SetDeaths(P8, SetTo, firedSlotMask,         210);
+    SetDeaths(P8, SetTo, rotatedSweepOk,        211);
+    SetDeaths(P8, SetTo, bcRotAccum,            212);
+    SetDeaths(P8, SetTo, bcDirDistinct,         213);
+    SetDeaths(P8, SetTo, act1Done,              214);
+    SetDeaths(P8, SetTo, act2FlyDone,           215);
+    SetDeaths(P8, SetTo, act2Muzzles,           216);
+    SetDeaths(P8, SetTo, cleanupOk,             217);
+    SetDeaths(P8, SetTo, vanillaShots,          218);
+    SetDeaths(P8, SetTo, expBcAlive,            219);
+    SetDeaths(P8, SetTo, stockRestored,         220);
+    SetDeaths(P8, SetTo, uVar7GuardedTicks,     221);
+    SetDeaths(P8, SetTo, bcX,                   222);
+    SetDeaths(P8, SetTo, bcY,                   223);
+    SetDeaths(P8, SetTo, errors,                224);
+    SetDeaths(P8, SetTo, sceneAge,              225);
+    SetDeaths(P8, SetTo, totalFiresByCooldown,  226);
+    SetDeaths(P8, SetTo, dyingTail,             227);
+}
+
+function drawHud() {
+    observe();
+    if (scene == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == 1) {
+        hud.printfAt(9, "\x03Broadside: \x077-Battery Spin\x04 | Left Vanilla vs Right 7 Gunports | Plumes: \x07{}",
+            muzzleSpritesSpawned);
+        hud.printAt(10, "\x07[J] 7-Battery Spin   \x04[K] Mobile Sweep   \x04[L] Reset");
+    } else if (scene == 2) {
+        hud.printfAt(9, "\x03Broadside: \x07Mobile Sweep\x04 | 7-Gunport Moving Wake | Plumes: \x07{}",
+            act2Muzzles);
+        hud.printAt(10, "\x04[J] 7-Battery Spin   \x07[K] Mobile Sweep   \x04[L] Reset");
+    } else {
+        hud.printAt(9, "\x03Reset: \x07Stock Restored\x04 | All 7 Hull Batteries Disarmed Safely");
+        hud.printAt(10, "\x04[J] 7-Battery Spin   \x04[K] Mobile Sweep   \x07[L] Reset");
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,1060 @@
+// Two-act showcase for directional persistent shield petals on flat dark Twilight terrain:
+//   [J] Act 1 (Stock vs Petal Crown + Tandem Glide):
+//       Left P1 Dark Archon takes hits under stock image 424 (turns=0, draw=9, iscript=276 -> brief
+//       north-only blue flicker) while Right P1 Dark Archon takes hits under directional petal mode
+//       (turns=1, iscript=73, draw cycled 0/16/13/12/10/6). Strictly bracketed fire prevents any
+//       cross-contamination between Left and Right.
+//       Progression: materialize -> 4 cardinal paired shots (N/E/S/W) -> 16-angle ring -> 32-petal
+//       full stained-glass lotus crown -> remove Marines -> tandem diagonal glide (139 px) with all
+//       32 tangent petal angles locked in place.
+//   [K] Act 2 (3-Shape Gallery):
+//       Three P1 Dark Archons side by side receive directional volleys from different sectors only:
+//       Hero 1 = North 180-deg Umbrella (15 petals), Hero 2 = East/West Twin Wings (14 petals),
+//       Hero 3 = 360-deg Full Lotus Crown (32 petals), then Marines clear for a clean gallery view.
+//   [L] Stock Reset & Zero-Leak Cleanup:
+//       Clears all stage actors, restores image 424 to exact stock (0, 9, 276), and verifies
+//       unit count return to baseline, zero dying-list tail, zero bullets, and zero active petals.
+import tech as T;
+
+const WORK = $L("Location 1");
+const DEST = $L("Location 2");
+
+// Camera and safe HUD-cropped viewport (video_y 42..380 -> world_y in [860, 1085])
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Act 1 geometry (Left Stock vs Right Petal Crown, R=82 Marine ring, then 139px diagonal glide)
+const A1_LEFT_X   = 844;
+const A1_RIGHT_X  = 1108;
+const A1_START_Y  = 964;
+const GLIDE_STEPS = 44;         // dx=+3, dy=+1 per frame -> dx=132, dy=44, dist=139 px
+const GLIDE_DX    = 3;
+const GLIDE_DY    = 1;
+
+// Act 2 geometry (3 Dark Archons side by side, R=76 Marine rings, zero overlap)
+const A2_H1_X = 832;            // North 180-deg Umbrella
+const A2_H2_X = 1024;           // East/West Twin Wings
+const A2_H3_X = 1216;           // 360-deg Full Crown
+const A2_Y    = 972;
+
+// Unit and order IDs
+const UID_MARINE   = 0;
+const UID_DARCHON  = 63;        // Dark Archon: 73x73 crimson orb, has_shield=1, mshield.los, weaponless
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_PYLON    = 156;
+
+const ORD_ATTACK  = 10;
+const ORD_NOTHING = 23;
+const INVINCIBLE  = 0x04000000;
+
+const MAX_SHIELD_RAW = 200 * 256;   // Dark Archon max shield = 200
+const MAX_HP_RAW     = 25 * 256;    // Dark Archon max HP = 25
+const SHOT_DMG_RAW   = 6 * 256;     // Marine Gauss Rifle = 6 damage
+
+// Standard memory addresses
+const UNIT_START_DIR = 0x6605F0;    // units.dat start direction (1B x 228)
+const UNIT_CNT       = 0x6283F0;    // live unit count
+const DYING_TAIL     = 0x62842C;    // dying unit list tail (0 = no stuck dying units)
+const NEXT_UNIT      = 0x628438;    // first free unit pointer
+const ALLIES         = 0x58D634;    // P1 alliance row
+const KEYS           = 0x596A18;    // local virtual key state array
+const BULLET_CNT     = 0x64DEBC;    // active bullet count
+
+// 32-direction polar offsets (+128 bias for clean unsigned arithmetic), clockwise from North (0)
+// Act 1 ring (R = 82 px): verified 32/32 exact impact angle match, min spacing 31.1 px
+const R1_DX = [
+    128, 144, 159, 174, 186, 196, 204, 208,
+    210, 208, 204, 196, 186, 174, 159, 144,
+    128, 112,  97,  82,  70,  60,  52,  48,
+     46,  48,  52,  60,  70,  82,  97, 112
+];
+const R1_DY = [
+     46,  48,  52,  60,  70,  82,  97, 112,
+    128, 144, 159, 174, 186, 196, 204, 208,
+    210, 208, 204, 196, 186, 174, 159, 144,
+    128, 112,  97,  82,  70,  60,  52,  48
+];
+
+// Act 2 ring (R = 76 px): verified 32/32 exact impact angle match, min spacing 29.5 px
+const R2_DX = [
+    128, 143, 157, 170, 182, 191, 198, 203,
+    204, 203, 198, 191, 182, 170, 157, 143,
+    128, 113,  99,  86,  74,  65,  58,  53,
+     52,  53,  58,  65,  74,  86,  99, 113
+];
+const R2_DY = [
+     52,  53,  58,  65,  74,  86,  99, 113,
+    128, 143, 157, 170, 182, 191, 198, 203,
+    204, 203, 198, 191, 182, 170, 157, 143,
+    128, 113,  99,  86,  74,  65,  58,  53
+];
+
+// Act 1 Wave 1 remaining 12 even-ring indices (skipping cardinals 0, 4, 8, 12)
+const A1_W1_ORDER = [1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15];
+
+// Act 2 directional sector angle tables (dir32 in 0..31)
+const A2_H1_W1 = [26, 28, 30, 0, 2, 4, 6];                  // 7 North arc even
+const A2_H1_W2 = [25, 27, 29, 31, 1, 3, 5, 7];              // 8 North arc odd -> 15 Umbrella
+const A2_H2_W1 = [6, 8, 10, 22, 24, 26];                    // 6 E/W flank even
+const A2_H2_W2 = [5, 7, 9, 11, 21, 23, 25, 27];             // 8 E/W flank odd -> 14 Twin Wings
+
+const INPUT = Db(8);
+const keyDown = EUDArray(3);
+const hud = StringBuffer(1024);
+
+// Act 1 actors
+var leftHero = 0;
+var rightHero = 0;
+const leftM      = EUDArray(4);
+const leftMDir   = EUDArray(4);
+const leftMDone  = EUDArray(4);
+const rightM     = EUDArray(16);
+const rightMDir  = EUDArray(16);
+const rightMDone = EUDArray(16);
+var leftMCount = 0;
+var rightMCount = 0;
+
+// Act 2 actors
+const a2Hero = EUDArray(3);
+const a2M0      = EUDArray(8);
+const a2M0Dir   = EUDArray(8);
+const a2M0Done  = EUDArray(8);
+const a2M1      = EUDArray(8);
+const a2M1Dir   = EUDArray(8);
+const a2M1Done  = EUDArray(8);
+const a2M2      = EUDArray(16);
+const a2M2Dir   = EUDArray(16);
+const a2M2Done  = EUDArray(16);
+var a2M0Count = 0;
+var a2M1Count = 0;
+var a2M2Count = 0;
+
+// Global stage state
+var tick = 0;
+var scene = 0;              // 1 = Act 1, 2 = Act 2, 3 = [L] Stock Reset
+var ready = 0;
+var age = 0;
+var request = 0;
+var pendingAction = 0;      // 1 = build Act 1, 2 = build Act 2, 3 = verify Reset
+var baseUnits = 0;
+
+// Color cycling state
+var curColorSlot = 0;
+
+// Act 1 state machine
+var act1Phase = 0;          // 1 materialize, 2 4-cardinal, 3 16-ring, 4 32-crown, 5 glide, 6 done
+var phaseAge = 0;
+var subStep = 0;
+var subAge = 0;
+var cardStep = 0;
+var waveIdx = 0;
+var burstTarget = 0;
+var waveTarget = 0;
+var leftWaitHit = 0;
+var rightWaitHit = 0;
+var flightStartX = 0;
+var flightStartY = 0;
+var glideCount = 0;
+
+// Act 2 state machine
+var act2Phase = 0;          // 1 materialize, 2 wave 1, 3 wave 2, 4 gallery showcase
+
+// Telemetry exported via P8 Deaths 200..227
+var leftHits = 0;
+var rightHits = 0;
+var colorMask = 0;
+var colorCycles = 0;
+var flightDist = 0;
+var flightDone = 0;
+var heroShieldOk = 1;
+var act2H1Hits = 0;
+var act2H2Hits = 0;
+var act2H3Hits = 0;
+var act2Done = 0;
+var activePetals = 0;
+var unitDelta = 0;
+var dyingTail = 0;
+var bulletCnt = 0;
+var cleanupOk = 0;
+var contamErr = 0;
+var errors = 0;
+
+function aimCamera() {
+    setloc(WORK, CAM_X - 16, CAM_Y - 16, CAM_X + 16, CAM_Y + 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function diffAbs(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function exactDist(x1, y1, x2, y2) {
+    var dx = diffAbs(x1, x2);
+    var dy = diffAbs(y1, y2);
+    var n = dx * dx + dy * dy;
+    if (n == 0) return 0;
+    var g = dx + dy;
+    for (var i = 0; i < 8; i++) {
+        g = (g + n / g) / 2;
+    }
+    return g;
+}
+
+function makeRaw(uid, owner, x, y) {
+    setloc(WORK, x - 4, y - 4, x + 4, y + 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function freezeUnit(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+// Spawns a unit facing dir32 (0..31) while immediately restoring units.dat start direction.
+function spawnFacing(uid, owner, x, y, dir32) {
+    var origDir = bread(UNIT_START_DIR + uid);
+    bwrite(UNIT_START_DIR + uid, dir32);
+    var u = makeRaw(uid, owner, x, y);
+    bwrite(UNIT_START_DIR + uid, origDir);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    var dir256 = (dir32 * 8) & 0xFF;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    freezeUnit(u);
+    return u;
+}
+
+function fireMarine(m, tgt, shooterDir32) {
+    if (!alive(m) || !alive(tgt)) return;
+    var aimDir32 = (shooterDir32 + 16) % 32;
+    var aim256 = (aimDir32 * 8) & 0xFF;
+    bwrite(m + 0x21, aim256);
+    bwrite(m + 0x23, aim256);
+    bwrite(m + 0x4A, aim256);
+    bwrite(m + 0x4B, aim256);
+    wwrite(m + 0x58, wread(tgt + 0x28));
+    wwrite(m + 0x5A, wread(tgt + 0x2A));
+    dwwrite(m + 0x5C, tgt);
+    bwrite(m + 0x4E, 0);
+    bwrite(m + 0x54, 0);
+    bwrite(m + 0x55, 0);
+    bwrite(m + 0x56, 0);
+    bwrite(m + 0x85, 0);
+    bwrite(m + 0x4D, ORD_ATTACK);
+}
+
+// Glides a Dark Archon to exact pixel (nx, ny) via MoveUnit so attached directional petals
+// keep all 32 tangent angles intact while traveling smoothly with the sprite.
+function glideHero(u, nx, ny) {
+    if (!alive(u)) return;
+    var cx = wread(u + 0x28);
+    var cy = wread(u + 0x2A);
+    setloc(WORK, cx - 8, cy - 8, cx + 8, cy + 8);
+    setloc(DEST, nx - 1, ny - 1, nx + 1, ny + 1);
+    MoveUnit(1, UID_DARCHON, P1, WORK, DEST);
+    freezeUnit(u);
+}
+
+// Synchronized key input: P1 encodes [J]=1, [K]=2, [L]=3 into unused P7/P8 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var key = 0; key < 3; key++) {
+            if (bread(KEYS + 0x4A + key) != 0) {
+                if (!keyDown[key]) sendRequest(key + 1);
+                keyDown[key] = 1;
+            } else {
+                keyDown[key] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearMarines() {
+    RemoveUnit(UID_MARINE, P2);
+    for (var i = 0; i < 4; i++) {
+        leftM[i] = 0;
+        leftMDone[i] = 0;
+    }
+    for (var j = 0; j < 16; j++) {
+        rightM[j] = 0;
+        rightMDone[j] = 0;
+        a2M2[j] = 0;
+        a2M2Done[j] = 0;
+    }
+    for (var k = 0; k < 8; k++) {
+        a2M0[k] = 0;
+        a2M0Done[k] = 0;
+        a2M1[k] = 0;
+        a2M1Done[k] = 0;
+    }
+    leftMCount = 0;
+    rightMCount = 0;
+    a2M0Count = 0;
+    a2M1Count = 0;
+    a2M2Count = 0;
+}
+
+function clearAllActors() {
+    clearMarines();
+    RemoveUnit(UID_DARCHON, P1);
+    leftHero = 0;
+    rightHero = 0;
+    for (var i = 0; i < 3; i++) a2Hero[i] = 0;
+    activePetals = 0;
+}
+
+// Polls one Marine array: lets GndAttkInit finish windup until nobrkcodestart + attackwith 1
+// executes (CUnit+0xDD bit 0x20 turns on), then freezes the Marine so it fires exactly 1 shot.
+function clampFiredMarines(arr: EUDArray, doneArr: EUDArray, cnt) {
+    for (var i = 0; i < cnt; i++) {
+        var m = arr[i];
+        if (m == 0) continue;
+        if (!alive(m)) continue;
+        var st = doneArr[i];
+        if (st == 2) {
+            if (bread(m + 0x4D) != ORD_NOTHING) freezeUnit(m);
+            bwrite(m + 0x55, 60);
+            continue;
+        }
+        var nobrk = bread(m + 0xDD) & 0x20;
+        if (st == 0) {
+            if (bread(m + 0x55) > 0) {
+                if (nobrk != 0) {
+                    doneArr[i] = 2;
+                    freezeUnit(m);
+                    bwrite(m + 0x55, 60);
+                } else {
+                    doneArr[i] = 1;
+                }
+            }
+        } else if (st == 1) {
+            if (nobrk != 0) {
+                doneArr[i] = 2;
+                freezeUnit(m);
+                bwrite(m + 0x55, 60);
+            }
+        }
+    }
+}
+
+// Checks shield damage on hero u, refills shield & HP to full, and returns shot count hit this tick.
+function pollHeroHits(u) {
+    if (!alive(u)) {
+        heroShieldOk = 0;
+        errors += 1;
+        return 0;
+    }
+    var hits = 0;
+    var sh = dwread(u + 0x60);
+    if (sh == 0) heroShieldOk = 0;
+    if (sh < MAX_SHIELD_RAW) {
+        var dmg = MAX_SHIELD_RAW - sh;
+        if (dmg >= 256) {
+            hits = (dmg + 768) / SHOT_DMG_RAW;
+            if (hits == 0) hits = 1;
+        }
+        dwwrite(u + 0x60, MAX_SHIELD_RAW);
+    }
+    if (dwread(u + 0x08) < MAX_HP_RAW) {
+        dwwrite(u + 0x08, MAX_HP_RAW);
+    }
+    return hits;
+}
+
+function recordPetalColorBit(slot) {
+    var s = slot % 6;
+    if (s == 0) colorMask |= 1;
+    else if (s == 1) colorMask |= 2;
+    else if (s == 2) colorMask |= 4;
+    else if (s == 3) colorMask |= 8;
+    else if (s == 4) colorMask |= 16;
+    else colorMask |= 32;
+}
+
+// ---------- Act 1: Stock Left vs Directional Petal Crown Right + Tandem Glide ----------
+
+function spawnAct1Marines(oddRight) {
+    clearMarines();
+    // 4 cardinal Marines (N, E, S, W) around Left Stock hero
+    for (var i = 0; i < 4; i++) {
+        var dL = i * 8;
+        var lx = A1_LEFT_X + R1_DX[dL] - 128;
+        var ly = A1_START_Y + R1_DY[dL] - 128;
+        leftM[i] = spawnFacing(UID_MARINE, P2, lx, ly, (dL + 16) % 32);
+        leftMDir[i] = dL;
+        leftMDone[i] = 0;
+    }
+    leftMCount = 4;
+
+    // 16 Marines around Right Petal Crown hero (even angles 0,2..30 or odd angles 1,3..31)
+    for (var j = 0; j < 16; j++) {
+        var dR = j * 2 + oddRight;
+        var rx = A1_RIGHT_X + R1_DX[dR] - 128;
+        var ry = A1_START_Y + R1_DY[dR] - 128;
+        rightM[j] = spawnFacing(UID_MARINE, P2, rx, ry, (dR + 16) % 32);
+        rightMDir[j] = dR;
+        rightMDone[j] = 0;
+    }
+    rightMCount = 16;
+}
+
+function buildAct1() {
+    pendingAction = 0;
+    clearAllActors();
+
+    curColorSlot = 0;
+    T.applyPetal(T.paletteColor(curColorSlot));
+
+    leftHero  = spawnFacing(UID_DARCHON, P1, A1_LEFT_X,  A1_START_Y, 16);
+    rightHero = spawnFacing(UID_DARCHON, P1, A1_RIGHT_X, A1_START_Y, 16);
+    if (alive(leftHero))  dwwrite(leftHero  + 0x60, MAX_SHIELD_RAW);
+    if (alive(rightHero)) dwwrite(rightHero + 0x60, MAX_SHIELD_RAW);
+
+    spawnAct1Marines(0);
+
+    act1Phase = 1;
+    phaseAge = 0;
+    subStep = 0;
+    subAge = 0;
+    cardStep = 0;
+    waveIdx = 0;
+    leftWaitHit = 0;
+    rightWaitHit = 0;
+    glideCount = 0;
+
+    if (alive(leftHero) && alive(rightHero) && leftMCount == 4 && rightMCount == 16) ready = 1;
+    else ready = 0;
+}
+
+function checkAct1Shields() {
+    var lh = pollHeroHits(leftHero);
+    if (lh > 0) {
+        leftHits += lh;
+        leftWaitHit = 0;
+        if (!T.isStockRestored()) contamErr += 1;
+    }
+    var rh = pollHeroHits(rightHero);
+    if (rh > 0) {
+        rightHits += rh;
+        activePetals += rh;
+        rightWaitHit = 0;
+        if (!T.isPetalApplied()) {
+            contamErr += 1;
+        } else {
+            recordPetalColorBit(curColorSlot);
+            colorCycles += rh;
+            curColorSlot = (curColorSlot + 1) % 6;
+            T.setPetalColor(curColorSlot);
+        }
+    }
+}
+
+function tickAct1() {
+    if (act1Phase == 0) return;
+    phaseAge += 1;
+    subAge += 1;
+
+    // Keep heroes stationary during firing phases and clamp every fired Marine to 1 shot
+    if (act1Phase < 5) {
+        if (alive(leftHero) && bread(leftHero + 0x4D) != ORD_NOTHING) freezeUnit(leftHero);
+        if (alive(rightHero) && bread(rightHero + 0x4D) != ORD_NOTHING) freezeUnit(rightHero);
+        clampFiredMarines(leftM, leftMDone, leftMCount);
+        clampFiredMarines(rightM, rightMDone, rightMCount);
+    }
+
+    checkAct1Shields();
+
+    // Phase 1: materialize both Dark Archons (18f birth + 6f clean static contrast hold)
+    if (act1Phase == 1) {
+        if (phaseAge >= 24) {
+            act1Phase = 2;
+            phaseAge = 0;
+            cardStep = 0;
+            subStep = 0;
+            subAge = 0;
+        }
+        return;
+    }
+
+    // Phase 2: 4-Cardinal Paired Showdown (N -> E -> S -> W), zero-contamination bracketed fire
+    if (act1Phase == 2) {
+        if (subStep == 0) {
+            T.applyStock();
+            leftWaitHit = 1;
+            fireMarine(leftM[cardStep], leftHero, leftMDir[cardStep]);
+            subStep = 1;
+            subAge = 0;
+            return;
+        }
+        if (subStep == 1) {
+            if (leftWaitHit == 0 || subAge >= 14) {
+                T.applyPetal(T.paletteColor(curColorSlot));
+                rightWaitHit = 1;
+                var rIdx = cardStep * 4;
+                fireMarine(rightM[rIdx], rightHero, rightMDir[rIdx]);
+                subStep = 2;
+                subAge = 0;
+            }
+            return;
+        }
+        if (subStep == 2) {
+            if (rightWaitHit == 0 || subAge >= 14) {
+                cardStep += 1;
+                if (cardStep < 4) {
+                    subStep = 0;
+                    subAge = 0;
+                } else {
+                    subStep = 3;
+                    subAge = 0;
+                }
+            }
+            return;
+        }
+        // Hold 10f after all 4 cardinal petals lock on Right vs bare Left
+        if (subAge >= 10) {
+            act1Phase = 3;
+            phaseAge = 0;
+            subStep = 0;
+            subAge = 0;
+        }
+        return;
+    }
+
+    // Phase 3: Left 4-Marine Stock Volley -> Right 12-Marine Staggered Wave (16-petal ring)
+    if (act1Phase == 3) {
+        if (subStep == 0) {
+            T.applyStock();
+            burstTarget = leftHits + 4;
+            for (var i = 0; i < 4; i++) {
+                leftMDone[i] = 0;
+                fireMarine(leftM[i], leftHero, leftMDir[i]);
+            }
+            subStep = 1;
+            subAge = 0;
+            return;
+        }
+        if (subStep == 1) {
+            if (leftHits >= burstTarget || subAge >= 14) {
+                T.applyPetal(T.paletteColor(curColorSlot));
+                waveIdx = 0;
+                waveTarget = rightHits + 12;
+                subStep = 2;
+                subAge = 0;
+            }
+            return;
+        }
+        if (subStep == 2) {
+            if (waveIdx < 12 && (subAge % 2 == 1)) {
+                var idx = A1_W1_ORDER[waveIdx];
+                fireMarine(rightM[idx], rightHero, rightMDir[idx]);
+                waveIdx += 1;
+            }
+            if (waveIdx >= 12 && (rightHits >= waveTarget || subAge >= 44)) {
+                subStep = 3;
+                subAge = 0;
+            }
+            return;
+        }
+        // Hold 6f on the 16-petal multi-color ring
+        if (subAge >= 6) {
+            act1Phase = 4;
+            phaseAge = 0;
+            subStep = 0;
+            subAge = 0;
+        }
+        return;
+    }
+
+    // Phase 4: Respawn Odd Angles -> Left Stock Volley -> Right 16 Odd Angles (32-petal full crown)
+    if (act1Phase == 4) {
+        if (subStep == 0) {
+            spawnAct1Marines(1);
+            T.applyStock();
+            burstTarget = leftHits + 4;
+            for (var i = 0; i < 4; i++) {
+                leftMDone[i] = 0;
+                fireMarine(leftM[i], leftHero, leftMDir[i]);
+            }
+            subStep = 1;
+            subAge = 0;
+            return;
+        }
+        if (subStep == 1) {
+            if (leftHits >= burstTarget || subAge >= 14) {
+                curColorSlot = (curColorSlot + 1) % 6;
+                T.applyPetal(T.paletteColor(curColorSlot));
+                waveIdx = 0;
+                waveTarget = rightHits + 16;
+                subStep = 2;
+                subAge = 0;
+            }
+            return;
+        }
+        if (subStep == 2) {
+            if (waveIdx < 16 && (subAge % 2 == 1)) {
+                fireMarine(rightM[waveIdx], rightHero, rightMDir[waveIdx]);
+                waveIdx += 1;
+            }
+            if (waveIdx >= 16 && (rightHits >= waveTarget || subAge >= 52)) {
+                clearMarines();
+                subStep = 3;
+                subAge = 0;
+            }
+            return;
+        }
+        // Clean 14f unobstructed showcase of 32-petal lotus crown before tandem flight
+        if (subAge >= 14) {
+            if (alive(rightHero)) {
+                flightStartX = wread(rightHero + 0x28);
+                flightStartY = wread(rightHero + 0x2A);
+            }
+            glideCount = 0;
+            act1Phase = 5;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // Phase 5: Smooth tandem diagonal glide (139 px) preserving all 32 tangent petal angles
+    if (act1Phase == 5) {
+        if (glideCount < GLIDE_STEPS) {
+            if (alive(leftHero)) {
+                glideHero(leftHero, wread(leftHero + 0x28) + GLIDE_DX, wread(leftHero + 0x2A) + GLIDE_DY);
+            }
+            if (alive(rightHero)) {
+                glideHero(rightHero, wread(rightHero + 0x28) + GLIDE_DX, wread(rightHero + 0x2A) + GLIDE_DY);
+                flightDist = exactDist(flightStartX, flightStartY,
+                    wread(rightHero + 0x28), wread(rightHero + 0x2A));
+            }
+            glideCount += 1;
+        } else {
+            if (alive(leftHero) && alive(rightHero) && flightDist >= 120 && heroShieldOk == 1) {
+                flightDone = 1;
+            }
+            act1Phase = 6;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // Phase 6: Hold arrival formation cleanly
+    if (alive(leftHero) && bread(leftHero + 0x4D) != ORD_NOTHING) freezeUnit(leftHero);
+    if (alive(rightHero) && bread(rightHero + 0x4D) != ORD_NOTHING) freezeUnit(rightHero);
+}
+
+// ---------- Act 2: Three Heroes Side-by-Side (Umbrella / Twin-Wings / Full Crown) ----------
+
+function spawnAct2WaveMarines(waveNum) {
+    clearMarines();
+    if (waveNum == 1) {
+        for (var i = 0; i < 7; i++) {
+            var d0 = A2_H1_W1[i];
+            a2M0[i] = spawnFacing(UID_MARINE, P2,
+                A2_H1_X + R2_DX[d0] - 128, A2_Y + R2_DY[d0] - 128, (d0 + 16) % 32);
+            a2M0Dir[i] = d0;
+            a2M0Done[i] = 0;
+        }
+        a2M0Count = 7;
+
+        for (var j = 0; j < 6; j++) {
+            var d1 = A2_H2_W1[j];
+            a2M1[j] = spawnFacing(UID_MARINE, P2,
+                A2_H2_X + R2_DX[d1] - 128, A2_Y + R2_DY[d1] - 128, (d1 + 16) % 32);
+            a2M1Dir[j] = d1;
+            a2M1Done[j] = 0;
+        }
+        a2M1Count = 6;
+
+        for (var k = 0; k < 16; k++) {
+            var d2 = k * 2;
+            a2M2[k] = spawnFacing(UID_MARINE, P2,
+                A2_H3_X + R2_DX[d2] - 128, A2_Y + R2_DY[d2] - 128, (d2 + 16) % 32);
+            a2M2Dir[k] = d2;
+            a2M2Done[k] = 0;
+        }
+        a2M2Count = 16;
+    } else {
+        for (var i = 0; i < 8; i++) {
+            var d0 = A2_H1_W2[i];
+            a2M0[i] = spawnFacing(UID_MARINE, P2,
+                A2_H1_X + R2_DX[d0] - 128, A2_Y + R2_DY[d0] - 128, (d0 + 16) % 32);
+            a2M0Dir[i] = d0;
+            a2M0Done[i] = 0;
+        }
+        a2M0Count = 8;
+
+        for (var j = 0; j < 8; j++) {
+            var d1 = A2_H2_W2[j];
+            a2M1[j] = spawnFacing(UID_MARINE, P2,
+                A2_H2_X + R2_DX[d1] - 128, A2_Y + R2_DY[d1] - 128, (d1 + 16) % 32);
+            a2M1Dir[j] = d1;
+            a2M1Done[j] = 0;
+        }
+        a2M1Count = 8;
+
+        for (var k = 0; k < 16; k++) {
+            var d2 = k * 2 + 1;
+            a2M2[k] = spawnFacing(UID_MARINE, P2,
+                A2_H3_X + R2_DX[d2] - 128, A2_Y + R2_DY[d2] - 128, (d2 + 16) % 32);
+            a2M2Dir[k] = d2;
+            a2M2Done[k] = 0;
+        }
+        a2M2Count = 16;
+    }
+}
+
+function buildAct2() {
+    pendingAction = 0;
+    clearAllActors();
+
+    curColorSlot = 0;
+    T.applyPetal(T.paletteColor(curColorSlot));
+
+    a2Hero[0] = spawnFacing(UID_DARCHON, P1, A2_H1_X, A2_Y, 16);
+    a2Hero[1] = spawnFacing(UID_DARCHON, P1, A2_H2_X, A2_Y, 16);
+    a2Hero[2] = spawnFacing(UID_DARCHON, P1, A2_H3_X, A2_Y, 16);
+    for (var i = 0; i < 3; i++) {
+        if (alive(a2Hero[i])) dwwrite(a2Hero[i] + 0x60, MAX_SHIELD_RAW);
+    }
+
+    spawnAct2WaveMarines(1);
+
+    act2Phase = 1;
+    phaseAge = 0;
+    subAge = 0;
+    waveIdx = 0;
+
+    if (alive(a2Hero[0]) && alive(a2Hero[1]) && alive(a2Hero[2])) ready = 1;
+    else ready = 0;
+}
+
+function checkAct2Shields() {
+    var h0 = pollHeroHits(a2Hero[0]);
+    var h1 = pollHeroHits(a2Hero[1]);
+    var h2 = pollHeroHits(a2Hero[2]);
+    var tot = h0 + h1 + h2;
+    if (tot > 0) {
+        act2H1Hits += h0;
+        act2H2Hits += h1;
+        act2H3Hits += h2;
+        activePetals += tot;
+        if (!T.isPetalApplied()) {
+            contamErr += 1;
+        } else {
+            recordPetalColorBit(curColorSlot);
+            colorCycles += tot;
+        }
+    }
+}
+
+function tickAct2() {
+    if (act2Phase == 0) return;
+    phaseAge += 1;
+    subAge += 1;
+
+    for (var i = 0; i < 3; i++) {
+        if (alive(a2Hero[i]) && bread(a2Hero[i] + 0x4D) != ORD_NOTHING) freezeUnit(a2Hero[i]);
+    }
+    clampFiredMarines(a2M0, a2M0Done, a2M0Count);
+    clampFiredMarines(a2M1, a2M1Done, a2M1Count);
+    clampFiredMarines(a2M2, a2M2Done, a2M2Count);
+
+    checkAct2Shields();
+
+    // Phase 1: Wait 22f for all 3 Dark Archons to finish materialize animation
+    if (act2Phase == 1) {
+        if (phaseAge >= 22) {
+            act2Phase = 2;
+            phaseAge = 0;
+            subAge = 0;
+            waveIdx = 0;
+        }
+        return;
+    }
+
+    // Phase 2: Parallel staggered Wave 1 across all 3 shapes
+    if (act2Phase == 2) {
+        if (subAge % 2 == 1) {
+            curColorSlot = (curColorSlot + 1) % 6;
+            T.setPetalColor(curColorSlot);
+            if (waveIdx < a2M0Count) fireMarine(a2M0[waveIdx], a2Hero[0], a2M0Dir[waveIdx]);
+            if (waveIdx < a2M1Count) fireMarine(a2M1[waveIdx], a2Hero[1], a2M1Dir[waveIdx]);
+            if (waveIdx < a2M2Count) fireMarine(a2M2[waveIdx], a2Hero[2], a2M2Dir[waveIdx]);
+            if (waveIdx < 16) waveIdx += 1;
+        }
+        if (waveIdx >= 16 && ((act2H1Hits >= 7 && act2H2Hits >= 6 && act2H3Hits >= 16) || subAge >= 48)) {
+            spawnAct2WaveMarines(2);
+            curColorSlot = (curColorSlot + 1) % 6;
+            T.setPetalColor(curColorSlot);
+            act2Phase = 3;
+            phaseAge = 0;
+            subAge = 0;
+            waveIdx = 0;
+        }
+        return;
+    }
+
+    // Phase 3: Parallel staggered Wave 2 (odd angles) completing Umbrella 15 / Wings 14 / Crown 32
+    if (act2Phase == 3) {
+        if (subAge % 2 == 1) {
+            curColorSlot = (curColorSlot + 1) % 6;
+            T.setPetalColor(curColorSlot);
+            if (waveIdx < a2M0Count) fireMarine(a2M0[waveIdx], a2Hero[0], a2M0Dir[waveIdx]);
+            if (waveIdx < a2M1Count) fireMarine(a2M1[waveIdx], a2Hero[1], a2M1Dir[waveIdx]);
+            if (waveIdx < a2M2Count) fireMarine(a2M2[waveIdx], a2Hero[2], a2M2Dir[waveIdx]);
+            if (waveIdx < 16) waveIdx += 1;
+        }
+        if (waveIdx >= 16 && ((act2H1Hits >= 15 && act2H2Hits >= 14 && act2H3Hits >= 32) || subAge >= 48)) {
+            clearMarines();
+            act2Done = 1;
+            act2Phase = 4;
+            phaseAge = 0;
+        }
+        return;
+    }
+}
+
+// ---------- Mode / Scene Switching ----------
+
+function startAct1() {
+    scene = 1;
+    ready = 0;
+    age = 0;
+    leftHits = 0;
+    rightHits = 0;
+    colorMask = 0;
+    colorCycles = 0;
+    flightDist = 0;
+    flightDone = 0;
+    heroShieldOk = 1;
+    cleanupOk = 0;
+    act1Phase = 0;
+    act2Phase = 0;
+    clearAllActors();
+    T.applyPetal(T.paletteColor(0));
+    pendingAction = 1;
+    aimCamera();
+}
+
+function startAct2() {
+    scene = 2;
+    ready = 0;
+    age = 0;
+    act2H1Hits = 0;
+    act2H2Hits = 0;
+    act2H3Hits = 0;
+    act2Done = 0;
+    heroShieldOk = 1;
+    cleanupOk = 0;
+    act1Phase = 0;
+    act2Phase = 0;
+    clearAllActors();
+    T.applyPetal(T.paletteColor(0));
+    pendingAction = 2;
+    aimCamera();
+}
+
+function startReset() {
+    scene = 3;
+    ready = 0;
+    age = 0;
+    cleanupOk = 0;
+    act1Phase = 0;
+    act2Phase = 0;
+    clearAllActors();
+    T.applyStock();
+    pendingAction = 3;
+    aimCamera();
+}
+
+function updatePoolMetrics() {
+    var uNow = dwread(UNIT_CNT);
+    if (uNow >= baseUnits) unitDelta = uNow - baseUnits;
+    else unitDelta = 0;
+    dyingTail = dwread(DYING_TAIL);
+    bulletCnt = dwread(BULLET_CNT);
+}
+
+function tickReset() {
+    updatePoolMetrics();
+    if (age >= 4 && T.isStockRestored() && unitDelta == 0 && dyingTail == 0 &&
+        bulletCnt == 0 && activePetals == 0) {
+        cleanupOk = 1;
+        ready = 1;
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 6) {
+        startAct1();
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            startAct1();
+            return;
+        }
+        if (r == 2) {
+            startAct2();
+            return;
+        }
+        if (r == 3) {
+            startReset();
+            return;
+        }
+    }
+
+    if (pendingAction == 1) {
+        buildAct1();
+        updatePoolMetrics();
+        return;
+    }
+    if (pendingAction == 2) {
+        buildAct2();
+        updatePoolMetrics();
+        return;
+    }
+    if (pendingAction == 3) {
+        pendingAction = 0;
+        updatePoolMetrics();
+        return;
+    }
+
+    age += 1;
+    if (scene == 1) tickAct1();
+    else if (scene == 2) tickAct2();
+    else if (scene == 3) tickReset();
+    updatePoolMetrics();
+}
+
+function initStage() {
+    T.init();
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+
+    // Off-screen map revealers for both players (outside hero and Marine footprints)
+    makeRaw(UID_REVEALER, P1, 704, 960);
+    makeRaw(UID_REVEALER, P1, 1344, 960);
+    makeRaw(UID_REVEALER, P1, 1024, 704);
+    makeRaw(UID_REVEALER, P2, 704, 960);
+    makeRaw(UID_REVEALER, P2, 1344, 960);
+    makeRaw(UID_REVEALER, P2, 1024, 704);
+
+    // Off-screen invincible anchor buildings prevent defeat during scene resets
+    const b1 = makeRaw(UID_DEPOT, P1, 160, 160);
+    if (b1 != 0) dwwrite(b1 + 0xDC, dwread(b1 + 0xDC) | INVINCIBLE);
+    const b2 = makeRaw(UID_PYLON, P2, 288, 160);
+    if (b2 != 0) dwwrite(b2 + 0xDC, dwread(b2 + 0xDC) | INVINCIBLE);
+
+    baseUnits = dwread(UNIT_CNT);
+    updatePoolMetrics();
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                200);
+    SetDeaths(P8, SetTo, scene,               201);
+    SetDeaths(P8, SetTo, ready,               202);
+    SetDeaths(P8, SetTo, T.curTurns(),        203);
+    SetDeaths(P8, SetTo, T.curIscript(),      204);
+    SetDeaths(P8, SetTo, T.curDraw(),         205);
+    SetDeaths(P8, SetTo, T.isPetalApplied(),  206);
+    SetDeaths(P8, SetTo, T.isStockRestored(), 207);
+    SetDeaths(P8, SetTo, leftHits,            208);
+    SetDeaths(P8, SetTo, rightHits,           209);
+    SetDeaths(P8, SetTo, colorMask,           210);
+    SetDeaths(P8, SetTo, colorCycles,         211);
+    SetDeaths(P8, SetTo, flightDist,          212);
+    SetDeaths(P8, SetTo, flightDone,          213);
+    SetDeaths(P8, SetTo, heroShieldOk,        214);
+    SetDeaths(P8, SetTo, act1Phase,           215);
+    SetDeaths(P8, SetTo, act2H1Hits,          216);
+    SetDeaths(P8, SetTo, act2H2Hits,          217);
+    SetDeaths(P8, SetTo, act2H3Hits,          218);
+    SetDeaths(P8, SetTo, act2Done,            219);
+    SetDeaths(P8, SetTo, activePetals,        220);
+    SetDeaths(P8, SetTo, unitDelta,           221);
+    SetDeaths(P8, SetTo, dyingTail,           222);
+    SetDeaths(P8, SetTo, bulletCnt,           223);
+    SetDeaths(P8, SetTo, cleanupOk,           224);
+    SetDeaths(P8, SetTo, contamErr,           225);
+    SetDeaths(P8, SetTo, errors,              226);
+    SetDeaths(P8, SetTo, age,                 227);
+}
+
+function drawHud() {
+    observe();
+    if (scene == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 1) {
+        hud.printfAt(9, "\x03Shield Crown: \x04Left Stock ({})  |  \x07Right Petals ({}/32)  |  Glide: {} px",
+            leftHits, rightHits, flightDist);
+        hud.printAt(10, "\x07[J] Stock vs Petal Crown   \x04[K] 3-Shape Gallery   \x04[L] Reset");
+    } else if (scene == 2) {
+        hud.printfAt(9, "\x033-Shape Shield: \x07Umbrella {}  |  Twin-Wing {}  |  Full Crown {}",
+            act2H1Hits, act2H2Hits, act2H3Hits);
+        hud.printAt(10, "\x04[J] Stock vs Petal Crown   \x07[K] 3-Shape Gallery   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Shield Crown: \x07Stock Restored\x04  |  Active Petals: {}  |  Clean Reset",
+            activePetals);
+        hud.printAt(10, "\x04[J] Stock vs Petal Crown   \x04[K] 3-Shape Gallery   \x07[L] Reset");
+    }
+    setcurpl(cp);
+}

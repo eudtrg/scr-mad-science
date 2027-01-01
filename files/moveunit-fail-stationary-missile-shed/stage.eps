@@ -1,0 +1,266 @@
+import tech as T;
+
+// First eleven slots face the right lane, the cue eleven face the control.
+const actors=EUDArray(22);
+const old=EUDArray(22);
+const times=EUDArray(22);
+const types=[12,12,12,45,45,1,1,66,66,66,66];
+var tick, tank, gun, bio, marine, a, b, c;
+var found;
+var pulse, total, first, second, cue, leftDrag, peak, initialShots;
+var wave=1;
+var lock, births, dead, breaches, drift, retarget, shots, prev, focus;
+var lowTank=38400;
+var lowMarine=10240;
+var lasers, lastShot, leftLoss, rightLoss, shed; var leftAlive=3; var rightAlive=3;
+var ready, destroyed, proofStart, inspected;
+var maxDelta, selected, tankFrames, marineFrames, bioFrames, lastSelect, wrongGroup;
+var firstClear, secondClear, leftStart, rightStart;
+const hud=StringBuffer(256);
+var lowBio=102400;
+var right, left, leftLock, leftBirths, leftDeaths; var lowLeft=38400;
+var lt, lm, lb, after;
+function control(){
+    lt=T.findUnit(1,30,704,1024);
+    lm=T.findUnit(1,0,704,1024);
+    lb=T.findUnit(1,39,704,1024);
+}
+function setup(){
+    // Explicit spell and attack commands only. Suppress incidental basic attacks.
+    for(var p=0;p<6;p++){
+        setcurpl(p);
+        for(var q=0;q<6;q++) if(q!=p) SetAllianceStatus(q,Ally);
+    }
+    setcurpl(P4); SetAllianceStatus(P3,Enemy);
+    setcurpl(P2); SetAllianceStatus(P3,Enemy);
+    setcurpl(P1); CenterView(1);
+    for(var j=0;j<7;j++){
+        Order(types[j],P1,24+j,Move,31+j);
+        Order(types[j],P1,10+j,Move,17+j);
+    }
+    for(var k=0;k<4;k++){
+        Order(66,P1,51+k,Move,55+k);
+        Order(66,P1,43+k,Move,47+k);
+    }
+    tank=T.findUnit(3,30,1024,1344);
+    marine=T.findUnit(3,0,1024,1344);
+    bio=T.findUnit(3,39,1024,1344);
+    control();
+    if(tank && marine && bio){
+        gun=dwread(tank+0x70);
+        a=T.pos(tank); b=T.pos(marine); c=T.pos(bio);
+    }
+    var u=dwread(0x628430);
+    while(u>=0x59CCA8 && u<0x630000){
+        if(bread(u+0x4C)==0){
+            var base=0;
+            if(wread(u+0x28)<1024) base=11;
+            for(var i=0;i<11;i++){
+                if(!actors[base+i] && wread(u+0x64)==types[i]){
+                    actors[base+i]=u; found++; break;
+                }
+            }
+        }
+        u=dwread(u+4);
+    }
+}
+function observe(){
+    right=0; left=0;
+    for(var i=0;i<22;i++){
+        var u=actors[i];
+        if(!u)continue;
+        var k=i;
+        if(i>=11)k-=11;
+        if(k<3 && bread(u+0x55))lasers++;
+        var v=wread(u+0xA2);
+        if(k>=7)v=bread(u+0x55);
+        if((k<7 && v+5000<old[i]) || (k>=7 && v>old[i])){
+            if(!times[i]){
+                times[i]=tick;
+                if(i<3 && !cue){
+                    cue=tick+30;
+                    if(!rightStart)rightStart=tick;
+                }
+                if(i>=11 && i<14 && !leftStart)leftStart=tick;
+                if(i>=18 && !leftDrag)leftDrag=tick;
+            } else breaches++;
+        }
+        old[i]=v;
+        if(times[i]){
+            if(i<11) right|=1<<k;
+            else left|=1<<k;
+        }
+    }
+    if(cue && tick>=cue)SetDeaths(P8,SetTo,wave,201);
+    // Keep the control's four dragoons from starting a second attack.
+    if(leftDrag && tick==leftDrag+17){
+        for(var j=0;j<4;j++)Order(66,P1,47+j,Move,47+j);
+    }
+    const live=dwread(0x64DEBC);
+    if(!pulse && cue && tick>=cue && !leftDrag && live>peak)peak=live;
+    if(!pulse && right==2047 && live==11 && !leftDrag){
+        pulse=tick;
+        total++;
+        if(wave==1)first=tick;
+        else second=tick;
+        initialShots=shots;
+        // One standard action for all three ground targets, once per salvo.
+        MoveUnit(All,229,P4,3,4);
+    }
+    if(pulse && tick>=pulse+18 && !live && !after){
+        after=1;
+        if(wave==1)firstClear=tick;
+        else secondClear=tick;
+    }
+}
+function delta(x,y){
+    if(x>=y)return x-y;
+    return y-x;
+}
+function travel(u,origin){
+    const d=delta(wread(u+0x28),origin&65535)+delta(wread(u+0x2A),origin>>16);
+    if(d>maxDelta)maxDelta=d;
+}
+function compare(){
+    travel(tank,a); travel(marine,b); travel(bio,c);
+    if(T.pos(tank)!=a || T.pos(marine)!=b || T.pos(bio)!=c)drift++;
+    const ht=dwread(tank+8);
+    const hm=dwread(marine+8);
+
+    const hb=dwread(bio+8);
+    if(ht<lowTank)lowTank=ht;
+    if(hm<lowMarine)lowMarine=hm;
+    if(hb<lowBio)lowBio=hb;
+    rightAlive=0;
+    if(ht && T.orderId(tank))rightAlive++;
+    if(hm && T.orderId(marine))rightAlive++;
+    if(hb && T.orderId(bio))rightAlive++;
+    rightLoss=590-(lowTank+lowMarine+lowBio+255)/256;
+    if(!T.orderId(tank) || !T.orderId(marine) || !T.orderId(bio))dead++;
+    const r=bread(tank+0x117);
+    if(r>lock)lock=r;
+    // Detect a right-side birth before the control pair is registered.
+    // Also reject any third broodling, including a simultaneous second pair.
+    if((!leftBirths && Bring(P1,AtLeast,1,40,3)) || Command(P1,AtLeast,3,40)) births++;
+    if(lt && lm && lb){
+        const l=bread(lt+0x117);
+        if(l>leftLock)leftLock=l;
+        if(dwread(lt+8)<lowLeft)lowLeft=dwread(lt+8);
+        if(!T.orderId(lb))leftDeaths|=1;
+        if(!T.orderId(lm))leftDeaths|=2;
+        leftAlive=0;
+        leftLoss=590;
+        if(T.orderId(lt)){leftAlive++;leftLoss-=(dwread(lt+8)+255)/256;}
+        if(!(leftDeaths&1)){leftAlive++;leftLoss-=(dwread(lb+8)+255)/256;}
+        if(!(leftDeaths&2)){leftAlive++;leftLoss-=(dwread(lm+8)+255)/256;}
+        if(!leftBirths && Bring(P1,Exactly,2,40,2)){
+            leftBirths=2;
+            Order(40,P1,2,Move,50);
+        }
+    }
+    const cd=bread(gun+0x55);
+    if(cd>prev){
+        lastShot=tick;
+        if(total)shots++;
+        if(!focus)focus=T.target(gun);
+    }
+    // Target continuity is required until the last shell destroys the depot.
+    if(focus && !destroyed && (!dwread(focus+8) || !T.orderId(focus)))destroyed=tick;
+    if(total && !destroyed && (!focus || T.target(gun)!=focus))retarget++;
+    prev=cd;
+}
+function nextSalvo(){
+    ModifyUnitEnergy(All,12,P1,3,100);
+    ModifyUnitEnergy(All,45,P1,3,100);
+    ModifyUnitEnergy(All,1,P1,3,100);
+    wave=2; inspected=0; proofStart=0; leftDrag=0; cue=0; pulse=0; after=0; peak=0;
+    for(var i=0;i<11;i++)times[i]=0;
+}
+function selection(){
+    const sel=dwread(0x6284E8);
+    if(sel==tank)tankFrames++;
+    if(sel==marine)marineFrames++;
+    if(sel==bio)bioFrames++;
+    if(pulse && sel==tank)inspected|=1;
+    if(pulse && sel==marine && inspected==1)inspected|=2;
+    if(pulse && sel==bio && inspected==3){inspected=7;proofStart=tick;}
+    if(sel==tank || sel==marine || sel==bio)lastSelect=tick;
+    selected=0;
+    for(var j=0;j<12;j++){
+        const u=dwread(0x6284E8+4*j);
+        if(!u)break;
+        if(wread(u+0x64)==66)selected|=1;
+        if(wread(u+0x64)==12)selected|=2;
+    }
+    if(selected==3)wrongGroup++;
+}
+function stepStage(){
+    tick++;
+    setcurpl(P1);
+    SetDeaths(P8,SetTo,tick,200);
+    if(tick==1 && T.findUnit(1,30,704,1024) && T.findUnit(3,30,1024,1344))ready=1;
+    if(tick==2)setup();
+    SetDeaths(P8,SetTo,found,225);
+    if(!gun)return;
+    if(tick==241)nextSalvo();
+    selection();
+    observe();
+    compare();
+    if(after && !drift && !rightLoss && !lock && !births && !dead && !lasers && !breaches)shed=total*11;
+    SetDeaths(P8,SetTo,right,202);
+    SetDeaths(P8,SetTo,left,203);
+    SetDeaths(P8,SetTo,peak,204);
+    SetDeaths(P8,SetTo,total,205);
+    SetDeaths(P8,SetTo,first,206);
+    SetDeaths(P8,SetTo,second,207);
+    SetDeaths(P8,SetTo,lowTank,208);
+    SetDeaths(P8,SetTo,lowMarine,209);
+    SetDeaths(P8,SetTo,shed,210);
+    SetDeaths(P8,SetTo,lowBio,211);
+    SetDeaths(P8,SetTo,drift,212);
+    SetDeaths(P8,SetTo,lock,213);
+    SetDeaths(P8,SetTo,births,214);
+    SetDeaths(P8,SetTo,dead,215);
+    SetDeaths(P8,SetTo,shots,216);
+    SetDeaths(P8,SetTo,retarget,217);
+    SetDeaths(P8,SetTo,lowLeft,218);
+    SetDeaths(P8,SetTo,leftLock,219);
+    SetDeaths(P8,SetTo,leftBirths,220);
+    SetDeaths(P8,SetTo,leftDeaths,221);
+    SetDeaths(P8,SetTo,breaches,222);
+    SetDeaths(P8,SetTo,after,223);
+    SetDeaths(P8,SetTo,dwread(0x64DEBC),224);
+    SetDeaths(P8,SetTo,shots-initialShots,226);
+    SetDeaths(P8,SetTo,cue,227);
+    SetDeaths(P7,SetTo,lasers,128);
+    SetDeaths(P7,SetTo,lastShot,129);
+    SetDeaths(P7,SetTo,tankFrames,130);
+    SetDeaths(P7,SetTo,marineFrames,131);
+    SetDeaths(P7,SetTo,bioFrames,132);
+    SetDeaths(P7,SetTo,wrongGroup,133);
+    SetDeaths(P7,SetTo,firstClear,134);
+    SetDeaths(P7,SetTo,secondClear,135);
+    SetDeaths(P7,SetTo,leftStart,136);
+    SetDeaths(P7,SetTo,rightStart,137);
+    SetDeaths(P7,SetTo,leftLoss,138);
+    SetDeaths(P7,SetTo,rightLoss,139);
+    SetDeaths(P7,SetTo,lastSelect,140);
+    SetDeaths(P7,SetTo,dwread(0x5821D4),141);
+    SetDeaths(P7,SetTo,dwread(0x582204),142);
+    SetDeaths(P7,SetTo,maxDelta,143);
+    SetDeaths(P7,SetTo,dwread(0x640B60+218*8),144);
+    SetDeaths(P7,SetTo,dwread(0x640B60+218*9),145);
+    if(focus)SetDeaths(P7,SetTo,dwread(focus+8),152);
+    SetDeaths(P7,SetTo,ready,146);
+    SetDeaths(P7,SetTo,destroyed,147);
+    SetDeaths(P7,SetTo,inspected,148);
+    SetDeaths(P7,SetTo,proofStart,149);
+    SetDeaths(P7,SetTo,tick-lastShot,150);
+    SetDeaths(P7,SetTo,tick-proofStart,151);
+}
+function drawHud(){
+    setcurpl(P1);
+    hud.printAt(9,"\x03Fail-MoveUnit Missile Shed  \x04|  \x07Right: ",rightAlive,"/3 alive  ",rightLoss," dmg  ",maxDelta," px  \x04HP ",lowTank/256,"/",lowMarine/256,"/",lowBio/256);
+    hud.printAt(10,"\x04Left: ",leftAlive,"/3 alive  ",leftLoss," dmg  |  \x07",shed,"/22 shed  \x03Siege shots: ",shots);
+}
+

@@ -1,0 +1,647 @@
+// Three acts share one pose bank and a single set of neutral controllers.
+import tech as T;
+
+const CAM = $L("Location 3");
+const CAM_X = 960;
+const CAM_Y = 980;
+const ZEALOT = 65;
+const DRAGOON = 66;
+const MARINE = 0;
+const REVEAL = 101;
+const DEPOT = 109;
+const ALLIES = 0x58D634;
+const SELECTION = 0x6284E8;
+const KEYS = 0x596A18;
+const BALL_SPEED = 2304;
+const INPUT = Db(8);
+const keyDown = EUDArray(3);
+const hud = StringBuffer(1024);
+
+var tick, act, age, request, squad, infrastructure, prepPeak, invariantErrors;
+const START = 1;
+const OPENING = START + 18;
+const PREPARED = START + T.ROWS + 20;
+const FLIGHT_TICKS = 42;
+const SQUAD_COST = 9 + T.CHANNELS;
+var ready, whiteUp, melee, ranged, moved, struck, hurt, selected, directed, heroTurns;
+var wave, clock, fired, impacts, liveBalls, liveHits, peakBalls, peakHits, cleanWave;
+var missiles, maxUnits, finished, held, sceneChanges, formations;
+var whiteIdle, whiteFacing, stationaryTurns, longestPause, samePool, shotBase, targets;
+var meleeLoss, rangeLoss, flightErrors, displayCount, activeSlots, phaseChanges;
+const received = EUDArray(9);
+const pause = EUDArray(9);
+const previousPose = EUDArray(T.CHANNELS);
+const hero = EUDArray(9);
+const foe = EUDArray(9);
+const startPos = EUDArray(9);
+const tookStep = EUDArray(9);
+const swung = EUDArray(9);
+const releaseAt = EUDArray(9);
+const armed = EUDArray(9);
+const fireAt = EUDArray(9);
+const hitAt = EUDArray(9);
+const cdAt = EUDArray(9);
+const hpAtStart = EUDArray(9);
+const prevDirection = EUDArray(9);
+const travel = EUDArray(9);
+const prevPos = EUDArray(9);
+
+function aimCamera() {
+    setloc(CAM, CAM_X, CAM_Y);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(CAM);
+    setcurpl(cp);
+}
+
+function point(x, y) {
+    setloc(T.TEMP, x - 4, y - 4, x + 4, y + 4);
+}
+
+// P7 and P8 have no units. Send two bits via P1's normal alliance command.
+function sendAct(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var key = 0; key < 3; key++) {
+            if (bread(KEYS + 0x4A + key) != 0) {
+                if (!keyDown[key]) sendAct(key + 1);
+                keyDown[key] = 1;
+            } else keyDown[key] = 0;
+        }
+    }
+    const n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function initStage() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P3, Enemy);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+    RemoveUnit(DEPOT, P1);
+    RemoveUnit(DEPOT, P3);
+    RemoveUnit(REVEAL, P1);
+    RemoveUnit(REVEAL, P12);
+    point(960, 980);
+    CreateUnit(1, REVEAL, T.TEMP, P1);
+    point(488, 352);
+    CreateUnit(1, REVEAL, T.TEMP, P3);
+    point(288, 224);
+    CreateUnit(1, REVEAL, T.TEMP, P3);
+    point(1664, 1792);
+    CreateUnit(1, DEPOT, T.TEMP, P1);
+    point(320, 96);
+    CreateUnit(1, DEPOT, T.TEMP, P3);
+    T.initBank(128, 320, 128, 208, 80, 80);
+    T.planPoses();
+    aimCamera();
+}
+
+function fixedTarget(i, uid, x, y, hp) {
+    point(x, y);
+    const oldDir = bread(T.START_DIR + uid);
+    bwrite(T.START_DIR + uid, (act == 1) ? 1 : 24);
+    const u = T.create(uid, P3);
+    bwrite(T.START_DIR + uid, oldDir);
+    if (u == 0) { invariantErrors += 1; return; }
+    dwwrite(u + 8, hp * 256);
+    dwwrite(u + 0x60, 0);
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xF7FDFFFF) | T.NO_COLLIDE);
+    T.idle(u);
+    targets += 1;
+    hpAtStart[i] = hp * 256;
+    foe[i] = u;
+}
+
+function spawnHero(i, uid, x, y, dir) {
+    point(x, y);
+    const img = (uid == ZEALOT) ? 151 : 122;
+    var u = 0;
+    if (i < 4) u = T.directBody(uid, img, T.COLORS[i], dir);
+    else if (uid == ZEALOT) u = T.shadowBody(ZEALOT, 201, 163, dir);
+    else u = T.shadowBody(DRAGOON, 191, 153, dir);
+    if (!T.alive(u)) { invariantErrors += 1; return; }
+    var flags = dwread(u + 0xDC) | T.INVINCIBLE;
+    if (act != 3) flags |= T.NO_COLLIDE;
+    dwwrite(u + 0xDC, flags);
+    T.idle(u);
+    if (act == 2) {
+        bwrite(u + 0x55, 12);
+        bwrite(u + 0x56, 12);
+    }
+    if (act == 3) bwrite(u + 0x4D, 107);
+    hero[i] = u;
+    startPos[i] = dwread(u + 0x28);
+    prevPos[i] = startPos[i];
+    prevDirection[i] = ((bread(u + 0x21) + 4) / 8) & 31;
+    squad += 1;
+}
+
+function command(u, target, xy, order) {
+    if (!T.alive(u)) return;
+    dwwrite(u + 0x58, xy);
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x57, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, order);
+}
+
+function attack(i) {
+    const tgt = foe[i];
+    if (T.alive(tgt)) command(hero[i], tgt, dwread(tgt + 0x28), 10);
+}
+
+function clearArena() {
+    T.endWeapon();
+    T.clearPoses();
+    for (var k = 0; k < T.CHANNELS; k++) T.hideEffect(k);
+    RemoveUnit(ZEALOT, P1);
+    RemoveUnit(DRAGOON, P1);
+    RemoveUnit(ZEALOT, P3);
+    RemoveUnit(MARINE, P3);
+    for (var i = 0; i < 9; i++) {
+        hero[i] = 0;
+        foe[i] = 0;
+        tookStep[i] = 0;
+        swung[i] = 0;
+        travel[i] = 0;
+        received[i] = 0;
+        pause[i] = 0;
+        fireAt[i] = 0;
+        hitAt[i] = 0;
+        cdAt[i] = 0;
+        armed[i] = 0;
+    }
+    squad = 0;
+    targets = 0;
+    formations = 0;
+    liveBalls = 0;
+    liveHits = 0;
+    whiteIdle = 0;
+    stationaryTurns = 0;
+    longestPause = 0;
+    phaseChanges = 0;
+    for (var z = 0; z < T.CHANNELS; z++) previousPose[z] = 0;
+    moved = 0;
+    struck = 0;
+    hurt = 0;
+    selected = 0;
+    directed = 0;
+    heroTurns = 0;
+    whiteUp = 0;
+    held = 0;
+    ready = 0;
+    age = 0;
+    activeSlots = 0;
+    sceneChanges += 1;
+}
+
+function startLine() {
+    for (var i = 0; i < 9; i++) {
+        const arc = (i < 5) ? i : (8 - i);
+        const x = 704 + i * 46;
+        spawnHero(i, ZEALOT, x, 837 + arc * 3, 8);
+        fixedTarget(i, ZEALOT, x + 120, 1002 + arc * 3, 560);
+    }
+    meleeLoss = 0;
+    melee = 0;
+}
+
+function startControl() {
+    for (var i = 0; i < 9; i++) spawnHero(i, ZEALOT, 744 + i * 54, 959, 16);
+    // The practice targets are east of the opening view.
+    for (var m = 0; m < 4; m++) fixedTarget(m, MARINE, 1352, 856 + 44 * m, 120);
+}
+
+function delta(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+// A common ground order for all nine spreads about its original target.
+// Partial selections, unit targets, attack orders and queued destinations stay native.
+function groupMove() {
+    if (squad != 9 || dwread(SELECTION + 32) == 0) return;
+    const goal = dwread(hero[4] + 0x58);
+    const x = goal & 65535;
+    const y = goal >> 16;
+    if (x < 200 || x >= wread(0x57F1D4) * 32 - 200 || y < 64 || y >= wread(0x57F1D6) * 32 - 64) return;
+    for (var i = 0; i < 9; i++) {
+        const u = hero[i];
+        if (!T.alive(u) || bread(u + 0x4D) != 6 || dwread(u + 0x58) != goal || dwread(u + 0x5C) != 0) return;
+    }
+    for (var j = 0; j < 9; j++) {
+        const side = (j < 5) ? (4 - j) : (j - 4);
+        command(hero[j], 0, goal + j * 42 - 168 + (side * 6 << 16), 6);
+    }
+    formations += 1;
+}
+
+// Sample actual damage before restoring the training targets for the next strike.
+function targetDamage(i) {
+    const t = foe[i];
+    if (!T.alive(t)) { invariantErrors += 1; return 0; }
+    if (bread(t + 0x4D) != T.STILL) T.idle(t);
+    if (act == 1) dwwrite(t + 0x60, 0);
+    const hp = dwread(t + 8);
+    if (hp >= hpAtStart[i]) return 0;
+    const taken = hpAtStart[i] - hp;
+    received[i] += taken;
+    dwwrite(t + 8, hpAtStart[i]);
+    return taken;
+}
+
+function tickBlades() {
+    if (act == 3) groupMove();
+    if (act == 1 && age == 22) {
+        for (var m = 0; m < 9; m++) {
+            command(hero[m], 0, startPos[m] + 156, 6);
+        }
+    }
+    if (act == 1 && age == 53) {
+        for (var a = 0; a < 9; a++) attack(a);
+    }
+    var countHit = 0;
+    var moving = 0;
+    var sel = 0;
+    for (var i = 0; i < 9; i++) {
+        const u = hero[i];
+        if (!T.alive(u)) { invariantErrors += 1; continue; }
+        const xy = dwread(u + 0x28);
+        const p = prevPos[i];
+        if (p != xy) {
+            travel[i] += delta(xy & 65535, p & 65535) + delta(xy >> 16, p >> 16);
+            prevPos[i] = xy;
+            moving += 1;
+        }
+        if (!tookStep[i] && travel[i] >= 96) {
+            tookStep[i] = 1;
+            moved += 1;
+        }
+        const dir = ((bread(u + 0x21) + 4) / 8) & 31;
+        if (dir != prevDirection[i]) {
+            heroTurns += 1;
+            prevDirection[i] = dir;
+        }
+        if (!swung[i] && bread(u + 0x55) >= 15) {
+            swung[i] = 1;
+            struck += 1;
+        }
+        if (i >= 4) {
+            const k = i - 4;
+            T.followZealot(k, u);
+            if (previousPose[k] != T.shown[k]) phaseChanges += 1;
+            previousPose[k] = T.shown[k];
+        }
+        if (i == 4) {
+            if (p == xy && (bread(u + 0x20) & 0x0A) == 0 && bread(u + 0x55) == 0) {
+                if (whiteIdle > 3 && dir != whiteFacing) stationaryTurns += 1;
+                whiteIdle += 1;
+            } else whiteIdle = 0;
+            whiteFacing = dir;
+        }
+        if (act == 1) {
+            if (age >= 25 && !swung[i] && p == xy) {
+                pause[i] += 1;
+                if (pause[i] > longestPause) longestPause = pause[i];
+            } else pause[i] = 0;
+            meleeLoss += targetDamage(i);
+            if (received[i]) countHit += 1;
+        }
+        if (act == 3 && dwread(SELECTION + i * 4) != 0) sel += 1;
+    }
+    if (act == 1) {
+        melee = meleeLoss / 256;
+        hurt = countHit;
+    } else {
+        selected = sel;
+        if (sel == 9 && moving == 9) directed += 1;
+        if (moving == 0) held += 1;
+        else held = 0;
+    }
+}
+
+function prepareWave() {
+    wave += 1;
+    clock = 0;
+    fired = 0;
+    impacts = 0;
+    missiles = 0;
+    finished = 0;
+    for (var i = 0; i < 9; i++) {
+        fireAt[i] = 0;
+        hitAt[i] = 0;
+        armed[i] = 0;
+        cdAt[i] = 0;
+        if (wave == 1) releaseAt[i] = 12 + i * 6;
+        else releaseAt[i] = 12 + ((i < 4) ? i : 4);
+    }
+}
+
+function startRanges() {
+    T.startWeapon(352, BALL_SPEED);
+    for (var i = 0; i < 9; i++) {
+        const x = 846 - (i % 3) * 62;
+        const y = 834 + i * 22;
+        spawnHero(i, DRAGOON, x, y, 8);
+        fixedTarget(i, MARINE, x + 372, y, 4000);
+    }
+    wave = 0;
+    rangeLoss = 0;
+    ranged = 0;
+    shotBase = 0;
+    samePool = 0;
+    peakBalls = 0;
+    peakHits = 0;
+    cleanWave = 0;
+    maxUnits = 0;
+    T.orbs = 0;
+    T.bursts = 0;
+    prepareWave();
+}
+
+function fire(i) {
+    const u = hero[i];
+    if (!T.alive(u) || !T.alive(foe[i])) { invariantErrors += 1; return; }
+    armed[i] = 1;
+    bwrite(u + 0x55, 0);
+    bwrite(u + 0x56, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    if (bread(u + 0x4D) != 10) attack(i);
+}
+
+function dragoonPose(i) {
+    if (!cdAt[i]) {
+        if (wave > 1) return 13;
+        return ((age + 2 * i) / 2) & 7;
+    }
+    const dt = clock - cdAt[i];
+    if (wave == 1 && dt < 7) return 9 + dt;
+    if (wave > 1 && dt == 0) return 15;
+    if (clock == fireAt[i]) return 14;
+    return 13;
+}
+
+function tickRanges() {
+    clock += 1;
+    var windingUp = 0;
+    var hitSound = 0;
+    var due = 9;
+    var hitDue = 9;
+    var balls = 0;
+    var hits = 0;
+    for (var i = 0; i < 9; i++) {
+        const u = hero[i];
+        const t = foe[i];
+        if (!T.alive(u) || !T.alive(t)) { invariantErrors += 1; continue; }
+        if (!request && releaseAt[i] == clock) fire(i);
+        const cd = bread(u + 0x55);
+        if (armed[i] && cd >= 20) {
+            armed[i] = 0;
+            cdAt[i] = clock;
+            // The cooldown is sampled after the first attack animation step.
+            fireAt[i] = clock + ((wave == 1) ? 7 : 1);
+            fired += 1;
+        }
+        if (!armed[i]) {
+            if (cd < 12) bwrite(u + 0x55, 12);
+            if (bread(u + 0x56) < 12) bwrite(u + 0x56, 12);
+        }
+        if (armed[i]) windingUp += 1;
+        const taken = targetDamage(i);
+        if (taken) {
+            rangeLoss += taken;
+            const elapsed = clock - fireAt[i];
+            if (hitAt[i] || !fireAt[i] || elapsed != FLIGHT_TICKS) flightErrors += 1;
+            hitAt[i] = clock;
+            impacts += 1;
+            if (i >= 4) hitSound = 1;
+        }
+        if (i >= 4) T.showDragoon(i - 4, u, dragoonPose(i));
+        if (fireAt[i] && clock < fireAt[i] && due == 9) due = i;
+        if (!fireAt[i] || clock < fireAt[i]) continue;
+        const dt = clock - fireAt[i];
+        if (dt == 0) missiles += 1;
+        const tx = wread(t + 0x28);
+        const ty = wread(t + 0x2A);
+        if (!hitAt[i]) {
+            balls += 1;
+            if (hitDue == 9 && dt >= FLIGHT_TICKS - 2) hitDue = i;
+            if (i >= 4) {
+                if (dt == 0) T.launch(i - 4, wread(u + 0x28));
+                T.fly(i - 4, dt, ty, tx, BALL_SPEED);
+            }
+        } else {
+            const burstAge = clock - hitAt[i];
+            if (burstAge < 14) hits += 1;
+            if (i >= 4 && burstAge <= 14) T.burst(i - 4, burstAge, tx, ty);
+        }
+    }
+    // The hidden hit image no longer plays its sound. One sample covers simultaneous hits.
+    if (hitSound) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        PlayWAV("sound\\Misc\\ExploMed.wav");
+        setcurpl(cp);
+    }
+    if (due != 9) T.bracketShot(due);
+    if (hitDue != 9) T.bracketHit(hitDue);
+    ranged = rangeLoss / 256;
+    liveBalls = balls;
+    liveHits = hits;
+    if (balls > peakBalls) peakBalls = balls;
+    if (hits > peakHits) peakHits = hits;
+    if (age >= 5) {
+        const count = dwread(T.UNIT_COUNT);
+        if (!shotBase) shotBase = count;
+        if (count > maxUnits) maxUnits = count;
+        if (count == shotBase) samePool += 1;
+        else invariantErrors += 1;
+    }
+    // On an early keypress, drain only the shots already committed.
+    if (request && !windingUp && fired == impacts && !hits) finished = clock;
+    if (!finished && clock > 144) {
+        invariantErrors += 1;
+        finished = clock;
+    }
+    if (impacts == 9 && !hits) {
+        if (!finished) {
+            cleanWave = wave;
+            finished = clock;
+        }
+        if (clock >= finished + 28 && !request) prepareWave();
+    }
+}
+
+function startScene(n) {
+    clearArena();
+    act = n;
+    if (act == 1) startLine();
+    else if (act == 2) startRanges();
+    else startControl();
+    aimCamera();
+}
+
+function runScene() {
+    readInput();
+    if (tick == OPENING) startScene(1);
+    if (act == 0) return;
+    if (request && tick >= PREPARED && (act != 2 || finished || clock < 12)) {
+        startScene(request);
+        request = 0;
+    }
+    age += 1;
+    if (act == 2) tickRanges();
+    else tickBlades();
+    whiteUp = T.alive(hero[4]);
+    displayCount = 0;
+    for (var k = 0; k < T.CHANNELS; k++) {
+        if (T.shown[k] && T.alive(T.pilot[k])) displayCount += 1;
+    }
+    if (age >= 5 && tick >= PREPARED) {
+        if (act == 3) {
+            // Practice targets can die, so count the selected squad independently.
+            var bodies = 0;
+            for (var j = 0; j < 9; j++) {
+                if (T.alive(hero[j])) bodies += 1;
+            }
+            activeSlots = bodies + displayCount;
+        } else activeSlots = dwread(T.UNIT_COUNT) - infrastructure - targets;
+        if (activeSlots != SQUAD_COST || displayCount != T.CHANNELS || !whiteUp) invariantErrors += 1;
+    }
+    if (age >= 3 && squad == 9 && displayCount == T.CHANNELS) ready = 1;
+}
+
+function stepStage() {
+    T.restoreEffects();
+    T.resetAll();
+    if (!T.tablesClean() || !T.weaponClean()) invariantErrors += 1;
+    tick += 1;
+    if (tick == START) infrastructure = dwread(T.UNIT_COUNT) - T.CHANNELS;
+    if (tick >= START && tick < START + T.ROWS + 18) {
+        T.prepareRow(tick - START);
+        const n = dwread(T.UNIT_COUNT);
+        if (n > prepPeak) prepPeak = n;
+    }
+    runScene();
+    if (tick >= START + 17 && tick < START + T.ROWS + 17) {
+        const row = tick - START - 17;
+        T.saveRow(row);
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, activeSlots, 180);
+    SetDeaths(P8, SetTo, shotBase, 181);
+    SetDeaths(P8, SetTo, maxUnits, 182);
+    SetDeaths(P8, SetTo, samePool, 183);
+    SetDeaths(P8, SetTo, flightErrors, 184);
+    SetDeaths(P8, SetTo, T.activeEffects(), 185);
+    SetDeaths(P8, SetTo, liveBalls, 186);
+    SetDeaths(P8, SetTo, liveHits, 187);
+    SetDeaths(P8, SetTo, whiteIdle, 188);
+    SetDeaths(P8, SetTo, stationaryTurns, 189);
+    SetDeaths(P8, SetTo, phaseChanges, 190);
+    SetDeaths(P8, SetTo, longestPause, 191);
+    SetDeaths(P8, SetTo, T.loans, 192);
+    SetDeaths(P8, SetTo, T.casts, 193);
+    SetDeaths(P8, SetTo, displayCount, 194);
+    SetDeaths(P8, SetTo, sceneChanges, 195);
+    SetDeaths(P8, SetTo, missiles, 196);
+    SetDeaths(P8, SetTo, held, 197);
+    SetDeaths(P8, SetTo, formations, 198);
+    SetDeaths(P8, SetTo, T.nudges, 199);
+    SetDeaths(P8, SetTo, tick, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, ready, 202);
+    SetDeaths(P8, SetTo, moved, 203);
+    SetDeaths(P8, SetTo, melee, 204);
+    SetDeaths(P8, SetTo, struck, 205);
+    SetDeaths(P8, SetTo, hurt, 206);
+    SetDeaths(P8, SetTo, fired, 207);
+    SetDeaths(P8, SetTo, impacts, 208);
+    SetDeaths(P8, SetTo, T.orbs, 209);
+    SetDeaths(P8, SetTo, ranged, 210);
+    SetDeaths(P8, SetTo, cleanWave, 211);
+    SetDeaths(P8, SetTo, selected, 212);
+    SetDeaths(P8, SetTo, directed, 213);
+    SetDeaths(P8, SetTo, invariantErrors, 214);
+    SetDeaths(P8, SetTo, whiteUp, 215);
+    SetDeaths(P8, SetTo, T.faults, 216);
+    SetDeaths(P8, SetTo, T.bankSize, 217);
+    SetDeaths(P8, SetTo, T.bursts, 218);
+    SetDeaths(P8, SetTo, heroTurns, 219);
+    SetDeaths(P8, SetTo, peakBalls, 220);
+    SetDeaths(P8, SetTo, peakHits, 221);
+    SetDeaths(P8, SetTo, dwread(T.UNIT_COUNT), 222);
+    SetDeaths(P8, SetTo, infrastructure, 223);
+    SetDeaths(P8, SetTo, prepPeak, 224);
+    SetDeaths(P8, SetTo, T.walked, 225);
+    SetDeaths(P8, SetTo, T.swung, 226);
+    SetDeaths(P8, SetTo, T.checkedTurns, 227);
+    for (var i = 0; i < 9; i++) {
+        SetDeaths(P8, SetTo, travel[i], 100 + i);
+        SetDeaths(P8, SetTo, received[i] / 256, 110 + i);
+        SetDeaths(P8, SetTo, fireAt[i], 120 + i);
+        SetDeaths(P8, SetTo, hitAt[i], 130 + i);
+    }
+}
+
+// The wireframes lead the synchronized orders by a few ticks. Read them only for the HUD.
+function panelSelection() {
+    if (getuserplayerid() != 0) return selected;
+    var count = 0;
+    for (var i = 0; i < 9; i++) {
+        const u = dwread(0x6284B8 + i * 4);
+        if (u == 0) break;
+        for (var j = 0; j < 9; j++) {
+            if (hero[j] == u) { count += 1; break; }
+        }
+    }
+    return count;
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act < 2) {
+        if (!act) hud.printfAt(9, "\x03[ACT 1/3] \x04Nine-color squad");
+        else hud.printfAt(9, "\x03[ACT 1/3] \x049 Zealots (\x07{} units total\x04)   |   Melee: {}/9   |   Dmg: {}", squad + displayCount, hurt, melee);
+        hud.printAt(10, "\x07[J] Squad   \x04[K] Projectiles & impacts   \x04[L] Take control");
+    } else if (act == 2) {
+        hud.printfAt(9, "\x03[ACT 2/3] \x04Lanes: {}/9   |   Hits: {}/9   |   \x07+0 units/shot\x04   |   Dmg: {}", fired, impacts, ranged);
+        hud.printAt(10, "\x04[J] Squad   \x07[K] Projectiles & impacts   \x04[L] Take control");
+    } else {
+        const visible = panelSelection();
+        if (visible == 9) {
+            hud.printfAt(9, "\x03[ACT 3/3] \x04Selected: \x07{}/9\x04   |   Right-click to march   |   Practice targets east", visible);
+        } else if (visible) {
+            hud.printfAt(9, "\x03[ACT 3/3] \x04Selected: \x07{}/9\x04   |   Drag to select, right-click to move", visible);
+        } else {
+            hud.printfAt(9, "\x03[ACT 3/3] \x04{} Zealots   |   Drag to select, right-click to move", squad);
+        }
+        hud.printAt(10, "\x04[J] Squad   \x04[K] Projectiles & impacts   \x07[L] Take control");
+    }
+    setcurpl(cp);
+}

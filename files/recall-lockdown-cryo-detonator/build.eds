@@ -1,0 +1,8 @@
+[main]
+input: recall-lockdown-cryo-detonator-base.scx
+output: recall-lockdown-cryo-detonator.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: infested-cc-5slot-fortress-printer-base.scx
+output: infested-cc-5slot-fortress-printer.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

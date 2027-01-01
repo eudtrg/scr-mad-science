@@ -1,0 +1,1109 @@
+// Side-by-side arena for Stasis Baptism permanent invincibility:
+//   Left lane  (Vanilla)   : P1 Blue Marine (uid 0) x6 (4 front + 2 sacrifice) vs P2 Red Battery
+//   Right lane (Baptized)  : P3 Blue Jim Raynor Marine (uid 20) x6 (identical sprite & 40 HP) vs P4 Red Battery
+//
+// Sequence (~15.5s):
+//   1. Both 6-unit squads spawn mortal (unit trait bit 0x20000000 clear). Right after spawn, the
+//      unit trait bit is lit once for uid 20. Both Red Siege Tanks blow up the 2 sacrifice Marines
+//      on each side, proving right-side uid 20 is still completely mortal before Stasis.
+//   2. Left and Right Blue Arbiters fly in and cast real Stasis Field on both 4-unit front squads.
+//      Stasis timer is trimmed identically on all 8 frozen units so natural thaw runs in ~4 seconds.
+//   3. While frozen, both Red Ghosts paint twin real Nuclear Strikes directly on the frozen squads.
+//   4. Natural thaw fires simultaneously: Left wakes mortal, Right retains permanent invincibility
+//      directly from the engine (zero trigger writes to unit status flags). The unit trait bit is
+//      immediately restored to vanilla 0 right after thaw.
+//   5. Twin Psionic Storms and twin Nuclear Missiles detonate on both squads: Left is vaporized
+//      (0/4), while Right emerges completely unscathed (4/4 at full 40 HP) and counterattacks
+//      through fire and lightning to wipe out the Right Red enemy battery.
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+
+// Camera and safe playfield bounds (all units & explosions stay inside world_y in [844, 1012]).
+const CAM_X = 1024;
+const CAM_Y = 984;
+
+// Left Blue Vanilla Marine (P1) formation
+const LF_X = [762, 790, 762, 790];
+const LF_Y = [982, 982, 1004, 1004];
+const LS_X = [862, 880];
+const LS_Y = [992, 992];
+const LEFT_SQUAD_CX = 776;
+const LEFT_SQUAD_CY = 993;
+const LEFT_NUKE_X   = 754;
+const LEFT_NUKE_Y   = 1012;
+
+// Right Blue Baptized Raynor Marine (P3) exact mirror formation across x = 1024
+const RF_X = [1286, 1258, 1286, 1258];
+const RF_Y = [982, 982, 1004, 1004];
+const RS_X = [1186, 1168];
+const RS_Y = [992, 992];
+const RIGHT_SQUAD_CX = 1272;
+const RIGHT_SQUAD_CY = 993;
+const RIGHT_NUKE_X   = 1294;
+const RIGHT_NUKE_Y   = 1012;
+
+// Blue Arbiters fly in from just above viewport (clear of Act 1 cloak range), cast Stasis, exit north.
+const ARB_START_Y = 756;
+const ARB_CAST_Y  = 872;
+const ARB_EXIT_Y  = 660;
+
+// Top-center Red Enemy Batteries (>262px from actual nuke detonation, <=288px Storm & Nuke range).
+const LTANK_X  = 1004; const LTANK_Y  = 846;
+const LHT_X    = 1008; const LHT_Y    = 880;
+const LGHOST_X = 1012; const LGHOST_Y = 910;
+
+const RTANK_X  = 1044; const RTANK_Y  = 846;
+const RHT_X    = 1040; const RHT_Y    = 880;
+const RGHOST_X = 1036; const RGHOST_Y = 910;
+
+// Off-screen top silos for P2 (Left Red) and P4 (Right Red)
+const P2_CC_X   = 160; const P2_CC_Y   = 112;
+const P2_SILO_X = 256; const P2_SILO_Y = 128;
+const P4_CC_X   = 480; const P4_CC_Y   = 112;
+const P4_SILO_X = 576; const P4_SILO_Y = 128;
+
+// Unit IDs
+const MARINE_UID   = 0;
+const GHOST_UID    = 1;
+const NUKE_UID     = 14;
+const RAYNOR_UID   = 20;
+const SIEGE_UID    = 30;
+const HT_UID       = 67;
+const ARBITER_UID  = 71;
+const REVEALER_UID = 101;
+const CC_UID       = 106;
+const SILO_UID     = 108;
+const DEPOT_UID    = 109;
+
+// Order IDs
+const ORDER_MOVE        = 6;
+const ORDER_ATTACK_UNIT = 10;
+const ORDER_ATTACK_MOVE = 14;
+const ORDER_NOTHING     = 23;
+const ORDER_TRAIN       = 38;
+const ORDER_HOLD        = 107;
+const ORDER_NUKE_LAUNCH = 125;
+const ORDER_NUKE_GROUND = 128;
+const ORDER_NUKE_TRACK  = 129;
+const ORDER_STORM       = 142;
+const ORDER_STASIS      = 147;
+
+// Tech & Upgrade IDs
+const TECH_STORM     = 19;
+const TECH_STASIS    = 22;
+const UPG_OCULAR     = 20;
+
+// Stats & Addresses
+const MARINE_HP_RAW   = 40 * 256; // 10240
+const FULL_ENERGY     = 200 * 256;
+const UNIT_MAX_HP     = 0x662350; // u32[228]
+const UNIT_ARMOR      = 0x65FEC8; // u8[228]
+const NEXT_UNIT       = 0x628438;
+const SHARED_VISION   = 0x57F1EC;
+const PLAYER_TYPE     = 0x57EEE8; // Player struct +0x08 (stride 36B): 2 = Human
+const TECH_SC_AVAIL   = 0x58CE24; // u8[12][24]
+const TECH_SC_RES     = 0x58CF44; // u8[12][24]
+const UPG_SC_LEVEL    = 0x58D2B0; // u8[12][46]
+const ALLIES          = 0x58D634;
+const KEYS            = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT          = 0;
+const PHASE_SETUP         = 1;
+const PHASE_STANDBY       = 2;
+const PHASE_MORTALITY     = 3;
+const PHASE_BAPTISM       = 4;
+const PHASE_FROZEN_NUKE   = 5;
+const PHASE_IMPACT        = 6;
+const PHASE_COUNTERATTACK = 7;
+const PHASE_DONE          = 8;
+
+// Pacing constants (24fps Fastest -> ~15.0-16.5s total)
+const STASIS_SHORT_TIMER  = 12; // ~96 frames (~4.0s) from freeze to natural thaw
+const NUKE_DROP_AT_STASIS = 6;  // release orbiting nukes ~48f before thaw -> impact ~0.9s after thaw
+const POST_MORTALITY_HOLD = 10; // brief beat to show both back-row pairs dead
+const POST_NUKE_HOLD      = 24; // let twin mushroom clouds bloom before counterattack
+const VICTORY_HOLD_FRAMES = 36; // hold victorious aftermath
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Persistent off-screen silos
+var leftCC    = 0;
+var leftSilo  = 0;
+var rightCC   = 0;
+var rightSilo = 0;
+var leftRearmDelay  = 0;
+var rightRearmDelay = 0;
+
+// Arena unit handles
+const leftFront  = EUDArray(4);
+const rightFront = EUDArray(4);
+const leftSac    = EUDArray(2);
+const rightSac   = EUDArray(2);
+
+var leftArbiter  = 0;
+var rightArbiter = 0;
+var leftTank     = 0;
+var rightTank    = 0;
+var leftHT       = 0;
+var rightHT      = 0;
+var leftGhost    = 0;
+var rightGhost   = 0;
+var leftNuke     = 0;
+var rightNuke    = 0;
+
+// Phase sub-state
+var tick         = 0;
+var phase        = 0;
+var phaseAge     = 0;
+var age          = 0;
+var autoRun      = 1;
+var ready        = 0;
+var request      = 0;
+var pendingSetup = 0;
+var runCount     = 0;
+var resetCount   = 0;
+
+var mortDoneAge      = 0;
+var stasisOrdered    = 0;
+var leftNukeOrdered  = 0;
+var rightNukeOrdered = 0;
+var nukesReleased    = 0;
+var nukeImpactAge    = 0;
+var secondStormCast  = 0;
+var counterDoneAge   = 0;
+var leftHTWasCasting = 0;
+var rightHTWasCasting = 0;
+
+// Telemetry (Deaths P8 200..227)
+var preInvincRight        = 0;
+var armedFlagActive       = 0;
+var preMortalityLeft      = 2;
+var preMortalityRight     = 2;
+var mortalityProven       = 0;
+var stasisFrozenLeft      = 0;
+var stasisFrozenRight     = 0;
+var leftInvincAfter       = 0;
+var rightInvincAfter      = 0;
+var flagRestoredAfterThaw = 0;
+var nukesLaunched         = 0;
+var nukesImpacted         = 0;
+var stormsCast            = 0;
+var leftSurvivors         = 0;
+var rightSurvivors        = 0;
+var rightFullHpCount      = 0;
+var rightEnemiesAlive     = 0;
+var rightEnemiesCleared   = 0;
+var leftEnemiesAlive      = 0;
+var siloArmedMask         = 0;
+var errors                = 0;
+var thawAge               = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    return T.isAliveUnit(u);
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    var curUid = wread(u + 0x64);
+    if (uid == SIEGE_UID && curUid == 31) u = dwread(u + 0x70);
+    if (wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Sync key request via empty P7/P8 alliance bits in P1's alliance row.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function setHold(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORDER_HOLD);
+}
+
+function setNothing(u) {
+    if (!alive(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORDER_NOTHING);
+}
+
+function orderGround(u, ord, tx, ty) {
+    if (!alive(u)) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function holdTankFire(tankBody) {
+    if (!alive(tankBody)) return;
+    var turret = dwread(tankBody + 0x70);
+    if (turret != 0) bwrite(turret + 0x55, 16);
+}
+
+function aimTankAt(tankBody, tgt) {
+    if (!alive(tankBody) || !alive(tgt)) return;
+    var turret = dwread(tankBody + 0x70);
+    if (turret != 0) {
+        wwrite(turret + 0x58, wread(tgt + 0x28));
+        wwrite(turret + 0x5A, wread(tgt + 0x2A));
+        dwwrite(turret + 0x5C, tgt);
+        bwrite(turret + 0x4E, 0);
+        bwrite(turret + 0x55, 0);
+        bwrite(turret + 0x85, 0);
+        bwrite(turret + 0x4D, ORDER_ATTACK_UNIT);
+    }
+}
+
+function pauseWeapon(u) {
+    if (!alive(u)) return;
+    bwrite(u + 0x55, 16);
+    bwrite(u + 0x56, 16);
+}
+
+// Fast vanilla silo arming via Order 38 (Train Nuke) + Order 124 (NukeTrain).
+function tickSiloArm(silo, isRight) {
+    if (!alive(silo) || wread(silo + 0x64) != SILO_UID) return 0;
+    if (dwread(silo + 0xD4) != 0) return 1;
+    if (isRight == 0) {
+        if (leftRearmDelay > 0) { leftRearmDelay -= 1; return 0; }
+    } else {
+        if (rightRearmDelay > 0) { rightRearmDelay -= 1; return 0; }
+    }
+    var bNuke = dwread(silo + 0xEC);
+    if (bNuke != 0 && dwread(bNuke + 0x0C) != 0 && wread(bNuke + 0x64) == NUKE_UID) {
+        if (bread(silo + 0x4E) == 1 && wread(bNuke + 0xAC) > 1) {
+            wwrite(bNuke + 0xAC, 1);
+        }
+        return 0;
+    }
+    if (bread(silo + 0x4E) == 0 && bread(silo + 0xA6) != ORDER_TRAIN) {
+        var slot = bread(silo + 0xA4);
+        wwrite(silo + 0x98 + slot * 2, NUKE_UID);
+        bwrite(silo + 0xA6, ORDER_TRAIN);
+    }
+    return 0;
+}
+
+function isSiloArmed(silo) {
+    if (!alive(silo) || wread(silo + 0x64) != SILO_UID) return 0;
+    if (dwread(silo + 0xD4) != 0) return 1;
+    return 0;
+}
+
+function cancelInFlightNuke(ghost, nuke) {
+    if (alive(nuke) && wread(nuke + 0x64) == NUKE_UID && bread(nuke + 0x4D) == ORDER_NUKE_LAUNCH) {
+        if (bread(nuke + 0x4E) < 5) dwwrite(nuke + 0x80, 0);
+    }
+    if (alive(ghost) && bread(ghost + 0x4D) == ORDER_NUKE_TRACK) {
+        dwwrite(ghost + 0x80, 0);
+    }
+}
+
+function clearArena() {
+    // Always restore unit-type trait bit before cleanup / fresh spawning.
+    T.disarmStasisBaptism(RAYNOR_UID);
+    cancelInFlightNuke(leftGhost, leftNuke);
+    cancelInFlightNuke(rightGhost, rightNuke);
+
+    RemoveUnit(MARINE_UID,  P1);
+    RemoveUnit(ARBITER_UID, P1);
+    RemoveUnit(SIEGE_UID,   P2);
+    RemoveUnit(HT_UID,      P2);
+    RemoveUnit(GHOST_UID,   P2);
+
+    RemoveUnit(RAYNOR_UID,  P3);
+    RemoveUnit(ARBITER_UID, P3);
+    RemoveUnit(SIEGE_UID,   P4);
+    RemoveUnit(HT_UID,      P4);
+    RemoveUnit(GHOST_UID,   P4);
+
+    for (var i = 0; i < 4; i++) {
+        leftFront[i]  = 0;
+        rightFront[i] = 0;
+    }
+    for (var k = 0; k < 2; k++) {
+        leftSac[k]  = 0;
+        rightSac[k] = 0;
+    }
+    leftArbiter  = 0; rightArbiter = 0;
+    leftTank     = 0; rightTank    = 0;
+    leftHT       = 0; rightHT      = 0;
+    leftGhost    = 0; rightGhost   = 0;
+    leftNuke     = 0; rightNuke    = 0;
+}
+
+function resetMetrics() {
+    ready                 = 0;
+    age                   = 0;
+    phaseAge              = 0;
+    mortDoneAge           = 0;
+    stasisOrdered         = 0;
+    leftNukeOrdered       = 0;
+    rightNukeOrdered      = 0;
+    nukesReleased         = 0;
+    nukeImpactAge         = 0;
+    secondStormCast       = 0;
+    counterDoneAge        = 0;
+    leftHTWasCasting      = 0;
+    rightHTWasCasting     = 0;
+
+    preInvincRight        = 0;
+    armedFlagActive       = 0;
+    preMortalityLeft      = 2;
+    preMortalityRight     = 2;
+    mortalityProven       = 0;
+    stasisFrozenLeft      = 0;
+    stasisFrozenRight     = 0;
+    leftInvincAfter       = 0;
+    rightInvincAfter      = 0;
+    flagRestoredAfterThaw = 0;
+    nukesLaunched         = 0;
+    nukesImpacted         = 0;
+    stormsCast            = 0;
+    leftSurvivors         = 0;
+    rightSurvivors        = 0;
+    rightFullHpCount      = 0;
+    rightEnemiesAlive     = 0;
+    rightEnemiesCleared   = 0;
+    leftEnemiesAlive      = 0;
+    thawAge               = 0;
+}
+
+function startScene(runAuto) {
+    autoRun = runAuto;
+    if (runAuto) runCount += 1;
+    else resetCount += 1;
+    clearArena();
+    resetMetrics();
+    phase = PHASE_SETUP;
+    pendingSetup = 3;
+    aimCamera();
+}
+
+function buildScene() {
+    // Wait until both off-screen silos are armed before starting the showcase.
+    if (!isSiloArmed(leftSilo) || !isSiloArmed(rightSilo)) return;
+    pendingSetup = 0;
+
+    // Ensure unit-type invincible trait bit is CLEAR before spawning right-side uid 20 units
+    // so every single unit enters play completely mortal.
+    T.disarmStasisBaptism(RAYNOR_UID);
+
+    // 1) Spawn Left (Vanilla uid 0) and Right (Raynor uid 20) 6-unit squads (4 front + 2 sacrifice).
+    var rInvAtSpawn = 0;
+    for (var i = 0; i < 4; i++) {
+        var lf = spawn(MARINE_UID, P1, LF_X[i], LF_Y[i]);
+        leftFront[i] = lf;
+        setHold(lf);
+
+        var rf = spawn(RAYNOR_UID, P3, RF_X[i], RF_Y[i]);
+        rightFront[i] = rf;
+        setHold(rf);
+        if (T.isRuntimeInvincible(rf)) rInvAtSpawn += 1;
+    }
+    for (var k = 0; k < 2; k++) {
+        var ls = spawn(MARINE_UID, P1, LS_X[k], LS_Y[k]);
+        leftSac[k] = ls;
+        setNothing(ls);
+
+        var rs = spawn(RAYNOR_UID, P3, RS_X[k], RS_Y[k]);
+        rightSac[k] = rs;
+        setNothing(rs);
+        if (T.isRuntimeInvincible(rs)) rInvAtSpawn += 1;
+    }
+    preInvincRight = rInvAtSpawn;
+
+    // 2) One-time technique setup AFTER spawn: light unit-type invincible trait bit for uid 20.
+    //    Existing uid 20 units remain completely mortal (runtime status bit 0x04000000 is untouched).
+    T.armStasisBaptism(RAYNOR_UID);
+    armedFlagActive = T.isBaptismArmed(RAYNOR_UID);
+
+    // 3) Spawn Left and Right Blue Arbiters just north of viewport (outside cloak range during Act 1).
+    leftArbiter = spawn(ARBITER_UID, P1, LEFT_SQUAD_CX, ARB_START_Y);
+    if (alive(leftArbiter)) {
+        wwrite(leftArbiter + 0xA2, FULL_ENERGY);
+        setHold(leftArbiter);
+    }
+    rightArbiter = spawn(ARBITER_UID, P3, RIGHT_SQUAD_CX, ARB_START_Y);
+    if (alive(rightArbiter)) {
+        wwrite(rightArbiter + 0xA2, FULL_ENERGY);
+        setHold(rightArbiter);
+    }
+
+    // 4) Spawn Top-Center Red Enemy Batteries (Siege Tank + High Templar + Ghost on each side).
+    leftTank  = spawn(SIEGE_UID, P2, LTANK_X,  LTANK_Y);
+    leftHT    = spawn(HT_UID,    P2, LHT_X,    LHT_Y);
+    leftGhost = spawn(GHOST_UID, P2, LGHOST_X, LGHOST_Y);
+
+    rightTank  = spawn(SIEGE_UID, P4, RTANK_X,  RTANK_Y);
+    rightHT    = spawn(HT_UID,    P4, RHT_X,    RHT_Y);
+    rightGhost = spawn(GHOST_UID, P4, RGHOST_X, RGHOST_Y);
+
+    holdTankFire(leftTank);
+    holdTankFire(rightTank);
+    if (alive(leftHT))    { wwrite(leftHT + 0xA2, FULL_ENERGY); setNothing(leftHT); }
+    if (alive(rightHT))   { wwrite(rightHT + 0xA2, FULL_ENERGY); setNothing(rightHT); }
+    if (alive(leftGhost)) { setNothing(leftGhost); pauseWeapon(leftGhost); }
+    if (alive(rightGhost)){ setNothing(rightGhost); pauseWeapon(rightGhost); }
+
+    ready = 1;
+    if (autoRun != 0) phase = PHASE_MORTALITY;
+    else phase = PHASE_STANDBY;
+    phaseAge = 0;
+}
+
+function countSacAlive(isRight) {
+    var c = 0;
+    for (var k = 0; k < 2; k++) {
+        var u = leftSac[k];
+        if (isRight != 0) u = rightSac[k];
+        if (alive(u)) c += 1;
+    }
+    return c;
+}
+
+function tickMortality() {
+    // Keep Ghosts and High Templars quiet during Act 1 Siege barrage.
+    pauseWeapon(leftGhost);
+    pauseWeapon(rightGhost);
+    if (alive(leftSac[0])) pauseWeapon(leftSac[0]);
+    if (alive(leftSac[1])) pauseWeapon(leftSac[1]);
+    if (alive(rightSac[0])) pauseWeapon(rightSac[0]);
+    if (alive(rightSac[1])) pauseWeapon(rightSac[1]);
+
+    var lSac = countSacAlive(0);
+    var rSac = countSacAlive(1);
+    preMortalityLeft  = lSac;
+    preMortalityRight = rSac;
+
+    if (phaseAge < 12) {
+        holdTankFire(leftTank);
+        holdTankFire(rightTank);
+        return;
+    }
+
+    if (phaseAge == 12) {
+        aimTankAt(leftTank, leftSac[0]);
+        aimTankAt(rightTank, rightSac[0]);
+    } else if (phaseAge == 30) {
+        // If second sacrifice Marine survived splash with low HP, brisk follow-up shot finishes it.
+        if (alive(leftSac[1]))  aimTankAt(leftTank, leftSac[1]);
+        else if (alive(leftSac[0])) aimTankAt(leftTank, leftSac[0]);
+        if (alive(rightSac[1])) aimTankAt(rightTank, rightSac[1]);
+        else if (alive(rightSac[0])) aimTankAt(rightTank, rightSac[0]);
+    }
+
+    if (lSac == 0) holdTankFire(leftTank);
+    if (rSac == 0) holdTankFire(rightTank);
+
+    if (lSac == 0 && rSac == 0) {
+        if (mortDoneAge == 0) {
+            mortDoneAge = phaseAge;
+            // Verify all 8 front-row Marines are untouched at full 40 HP.
+            var frontFull = 0;
+            for (var i = 0; i < 4; i++) {
+                if (alive(leftFront[i]) && dwread(leftFront[i] + 0x08) == MARINE_HP_RAW) frontFull += 1;
+                if (alive(rightFront[i]) && dwread(rightFront[i] + 0x08) == MARINE_HP_RAW) frontFull += 1;
+            }
+            if (frontFull == 8) mortalityProven = 1;
+        }
+        if (phaseAge - mortDoneAge >= POST_MORTALITY_HOLD) {
+            // Launch Act 2: both Arbiters fly into screen to cast Stasis Field.
+            orderGround(leftArbiter,  ORDER_MOVE, LEFT_SQUAD_CX,  ARB_CAST_Y);
+            orderGround(rightArbiter, ORDER_MOVE, RIGHT_SQUAD_CX, ARB_CAST_Y);
+            stasisOrdered = 0;
+            phase = PHASE_BAPTISM;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    if (phaseAge == 110) errors += 1;
+}
+
+function tickBaptism() {
+    holdTankFire(leftTank);
+    holdTankFire(rightTank);
+    pauseWeapon(leftGhost);
+    pauseWeapon(rightGhost);
+
+    if (stasisOrdered == 0) {
+        var lIn = 0;
+        var rIn = 0;
+        if (alive(leftArbiter) && wread(leftArbiter + 0x2A) >= ARB_CAST_Y - 20) lIn = 1;
+        if (alive(rightArbiter) && wread(rightArbiter + 0x2A) >= ARB_CAST_Y - 20) rIn = 1;
+        if ((lIn != 0 && rIn != 0) || phaseAge >= 28) {
+            if (alive(leftArbiter))  wwrite(leftArbiter + 0xA2, FULL_ENERGY);
+            if (alive(rightArbiter)) wwrite(rightArbiter + 0xA2, FULL_ENERGY);
+            orderGround(leftArbiter,  ORDER_STASIS, LEFT_SQUAD_CX,  LEFT_SQUAD_CY);
+            orderGround(rightArbiter, ORDER_STASIS, RIGHT_SQUAD_CX, RIGHT_SQUAD_CY);
+            stasisOrdered = 1;
+        }
+    }
+
+    var lFrz = 0;
+    var rFrz = 0;
+    for (var i = 0; i < 4; i++) {
+        if (T.isStasisFrozen(leftFront[i]))  lFrz += 1;
+        if (T.isStasisFrozen(rightFront[i])) rFrz += 1;
+    }
+    if (lFrz > stasisFrozenLeft)  stasisFrozenLeft  = lFrz;
+    if (rFrz > stasisFrozenRight) stasisFrozenRight = rFrz;
+
+    if (lFrz == 4 && rFrz == 4) {
+        // Trim stasis timer identically on all 8 frozen units so natural thaw runs in ~3.7s.
+        for (var k = 0; k < 4; k++) {
+            bwrite(leftFront[k] + 0x119,  STASIS_SHORT_TIMER);
+            bwrite(rightFront[k] + 0x119, STASIS_SHORT_TIMER);
+        }
+        // Fly both Arbiters north out of cloak range and blast radius.
+        orderGround(leftArbiter,  ORDER_MOVE, LEFT_SQUAD_CX,  ARB_EXIT_Y);
+        orderGround(rightArbiter, ORDER_MOVE, RIGHT_SQUAD_CX, ARB_EXIT_Y);
+
+        // Immediately order both Red Ghosts to call real Nuclear Strikes on the frozen squads.
+        orderGround(leftGhost,  ORDER_NUKE_GROUND, LEFT_NUKE_X,  LEFT_NUKE_Y);
+        orderGround(rightGhost, ORDER_NUKE_GROUND, RIGHT_NUKE_X, RIGHT_NUKE_Y);
+        leftNukeOrdered  = 1;
+        rightNukeOrdered = 1;
+        leftNuke  = 0;
+        rightNuke = 0;
+        nukesReleased = 0;
+
+        phase = PHASE_FROZEN_NUKE;
+        phaseAge = 0;
+        return;
+    }
+
+    if (phaseAge == 100) errors += 1;
+}
+
+function trackAndPrepNuke(ghost, isRight) {
+    if (!alive(ghost)) return;
+    var ord = bread(ghost + 0x4D);
+    if (ord == ORDER_NUKE_TRACK) {
+        var nPtr = dwread(ghost + 0x80);
+        if (alive(nPtr) && wread(nPtr + 0x64) == NUKE_UID) {
+            if (isRight == 0) {
+                if (leftNuke == 0) {
+                    leftNuke = nPtr;
+                    nukesLaunched += 1;
+                    leftRearmDelay = 30;
+                }
+            } else {
+                if (rightNuke == 0) {
+                    rightNuke = nPtr;
+                    nukesLaunched += 1;
+                    rightRearmDelay = 30;
+                }
+            }
+        }
+    } else if (ord == ORDER_NUKE_GROUND) {
+        bwrite(ghost + 0x85, 0);
+    }
+
+    var n = leftNuke;
+    if (isRight != 0) n = rightNuke;
+    if (alive(n) && wread(n + 0x64) == NUKE_UID && bread(n + 0x4D) == ORDER_NUKE_LAUNCH) {
+        var st = bread(n + 0x4E);
+        // Compress off-screen silo launch countdown so both missiles reach orbit (state 4)
+        // quickly and hold with blinking red laser dots until synchronized pre-thaw drop.
+        if (st == 1 && bread(n + 0x54) > 45) bwrite(n + 0x54, 45);
+        else if (st == 2 && bread(n + 0x54) > 0) bwrite(n + 0x54, 0);
+    }
+}
+
+function isNukeInOrbit(n) {
+    if (!alive(n) || wread(n + 0x64) != NUKE_UID) return 0;
+    if (bread(n + 0x4D) != ORDER_NUKE_LAUNCH) return 0;
+    if (bread(n + 0x4E) == 4) return 1;
+    return 0;
+}
+
+function releaseOrbitingNuke(n) {
+    if (!isNukeInOrbit(n)) return 0;
+    bwrite(n + 0x4F, bread(n + 0x4F) | 2);
+    return 1;
+}
+
+function tickFrozenNuke() {
+    holdTankFire(leftTank);
+    holdTankFire(rightTank);
+
+    trackAndPrepNuke(leftGhost, 0);
+    trackAndPrepNuke(rightGhost, 1);
+
+    // Track remaining stasis timer and count naturally thawed units.
+    var thawed = 0;
+    var maxStasis = 0;
+    for (var i = 0; i < 4; i++) {
+        if (alive(leftFront[i])) {
+            var ls = bread(leftFront[i] + 0x119);
+            if (ls == 0) thawed += 1;
+            else if (ls > maxStasis) maxStasis = ls;
+        }
+        if (alive(rightFront[i])) {
+            var rs = bread(rightFront[i] + 0x119);
+            if (rs == 0) thawed += 1;
+            else if (rs > maxStasis) maxStasis = rs;
+        }
+    }
+
+    // Release both orbiting nukes in lockstep once stasis reaches NUKE_DROP_AT_STASIS (~48f before thaw)
+    // so the ~70-frame vertical dive slams down ~22 frames (~0.9s) right after natural thaw!
+    if (nukesReleased == 0 && maxStasis > 0 && maxStasis <= NUKE_DROP_AT_STASIS) {
+        if (isNukeInOrbit(leftNuke) && isNukeInOrbit(rightNuke)) {
+            if (releaseOrbitingNuke(leftNuke))  nukesReleased |= 1;
+            if (releaseOrbitingNuke(rightNuke)) nukesReleased |= 2;
+        }
+    }
+
+    if (thawed == 8) {
+        thawAge = age;
+
+        // 1) Snapshot engine-preserved invincibility BEFORE any post-thaw damage.
+        var lInv = 0;
+        var rInv = 0;
+        for (var k = 0; k < 4; k++) {
+            if (T.hasPermanentInvincibility(leftFront[k]))  lInv += 1;
+            if (T.hasPermanentInvincibility(rightFront[k])) rInv += 1;
+        }
+        leftInvincAfter  = lInv;
+        rightInvincAfter = rInv;
+
+        // 2) Restore unit-type trait bit to vanilla 0 right after thaw!
+        //    Right squad stays permanently invincible forever and displays clean HP bars.
+        T.disarmStasisBaptism(RAYNOR_UID);
+        if (!T.isBaptismArmed(RAYNOR_UID)) flagRestoredAfterThaw = 1;
+
+        // 3) Fallback release if either nuke was still finishing climb before thaw.
+        if ((nukesReleased & 1) == 0 && releaseOrbitingNuke(leftNuke))  nukesReleased |= 1;
+        if ((nukesReleased & 2) == 0 && releaseOrbitingNuke(rightNuke)) nukesReleased |= 2;
+
+        // 4) Unleash twin Psionic Storms immediately onto both thawed squads.
+        if (alive(leftHT)) {
+            wwrite(leftHT + 0xA2, FULL_ENERGY);
+            orderGround(leftHT, ORDER_STORM, LEFT_SQUAD_CX, LEFT_SQUAD_CY);
+        }
+        if (alive(rightHT)) {
+            wwrite(rightHT + 0xA2, FULL_ENERGY);
+            orderGround(rightHT, ORDER_STORM, RIGHT_SQUAD_CX, RIGHT_SQUAD_CY);
+        }
+
+        nukeImpactAge = 0;
+        phase = PHASE_IMPACT;
+        phaseAge = 0;
+        return;
+    }
+
+    if (phaseAge == 180) errors += 1;
+}
+
+function trackStormCast(ht, isRight) {
+    if (!alive(ht)) return;
+    var casting = 0;
+    if (bread(ht + 0x4D) == ORDER_STORM) casting = 1;
+    if (isRight == 0) {
+        if (casting != 0 && leftHTWasCasting == 0) leftHTWasCasting = 1;
+        else if (leftHTWasCasting != 0 && (casting == 0 || wread(ht + 0xA2) <= 150 * 256)) {
+            stormsCast += 1;
+            leftHTWasCasting = 0;
+            setNothing(ht);
+        }
+    } else {
+        if (casting != 0 && rightHTWasCasting == 0) rightHTWasCasting = 1;
+        else if (rightHTWasCasting != 0 && (casting == 0 || wread(ht + 0xA2) <= 150 * 256)) {
+            stormsCast += 1;
+            rightHTWasCasting = 0;
+            setNothing(ht);
+        }
+    }
+}
+
+function tickImpact() {
+    holdTankFire(leftTank);
+    holdTankFire(rightTank);
+    pauseWeapon(leftGhost);
+    pauseWeapon(rightGhost);
+
+    // If either nuke was still finishing its climb at thaw frame, release as soon as state 4 hits.
+    if ((nukesReleased & 1) == 0 && releaseOrbitingNuke(leftNuke))  nukesReleased |= 1;
+    if ((nukesReleased & 2) == 0 && releaseOrbitingNuke(rightNuke)) nukesReleased |= 2;
+
+    trackStormCast(leftHT, 0);
+    trackStormCast(rightHT, 1);
+
+    // Count nuke detonations as the Nuclear Missile units expire on impact.
+    var lDet = 0;
+    var rDet = 0;
+    if (leftNuke != 0 && !alive(leftNuke)) lDet = 1;
+    if (rightNuke != 0 && !alive(rightNuke)) rDet = 1;
+    nukesImpacted = lDet + rDet;
+
+    if (nukesImpacted == 2) {
+        if (nukeImpactAge == 0) nukeImpactAge = phaseAge;
+        if (phaseAge - nukeImpactAge >= POST_NUKE_HOLD) {
+            // Launch Act 5: Right immortal squad charges out of the nuclear crater to wipe out enemies!
+            for (var i = 0; i < 4; i++) {
+                orderGround(rightFront[i], ORDER_ATTACK_MOVE, RTANK_X, RTANK_Y);
+            }
+            secondStormCast = 0;
+            counterDoneAge  = 0;
+            phase = PHASE_COUNTERATTACK;
+            phaseAge = 0;
+            return;
+        }
+    }
+
+    if (phaseAge == 120) errors += 1;
+}
+
+function tickCounterattack() {
+    trackStormCast(leftHT, 0);
+    trackStormCast(rightHT, 1);
+
+    // Desperate second Psionic Storm from Right Red High Templar onto the advancing immortals!
+    if (secondStormCast == 0 && phaseAge == 14 && alive(rightHT) && alive(rightFront[0])) {
+        wwrite(rightHT + 0xA2, FULL_ENERGY);
+        var tx = wread(rightFront[0] + 0x28);
+        var ty = wread(rightFront[0] + 0x2A);
+        orderGround(rightHT, ORDER_STORM, tx, ty);
+        secondStormCast = 1;
+    }
+
+    // Re-issue Attack-Move if any immortal Marine goes idle before all Right Red enemies fall.
+    if (phaseAge == 24 || phaseAge == 56 || phaseAge == 88) {
+        var tgtX = RTANK_X;
+        var tgtY = RTANK_Y;
+        if (alive(rightGhost))     { tgtX = wread(rightGhost + 0x28); tgtY = wread(rightGhost + 0x2A); }
+        else if (alive(rightHT))   { tgtX = wread(rightHT + 0x28);    tgtY = wread(rightHT + 0x2A); }
+        else if (alive(rightTank)) { tgtX = wread(rightTank + 0x28);  tgtY = wread(rightTank + 0x2A); }
+        for (var i = 0; i < 4; i++) {
+            var rf = rightFront[i];
+            if (alive(rf) && bread(rf + 0x4D) != ORDER_ATTACK_UNIT && bread(rf + 0x4D) != ORDER_ATTACK_MOVE) {
+                orderGround(rf, ORDER_ATTACK_MOVE, tgtX, tgtY);
+            }
+        }
+    }
+
+    if (rightEnemiesCleared >= 3) {
+        if (counterDoneAge == 0) counterDoneAge = phaseAge;
+        if (phaseAge - counterDoneAge >= VICTORY_HOLD_FRAMES) {
+            phase = PHASE_DONE;
+            phaseAge = 0;
+            return;
+        }
+    } else if (phaseAge >= 168) {
+        phase = PHASE_DONE;
+        phaseAge = 0;
+        return;
+    }
+}
+
+function refreshCounts() {
+    var lSurv = 0;
+    var rSurv = 0;
+    var rFull = 0;
+    for (var i = 0; i < 4; i++) {
+        if (alive(leftFront[i])) lSurv += 1;
+        var rf = rightFront[i];
+        if (alive(rf)) {
+            rSurv += 1;
+            if (dwread(rf + 0x08) == MARINE_HP_RAW) rFull += 1;
+        }
+    }
+    leftSurvivors    = lSurv;
+    rightSurvivors   = rSurv;
+    rightFullHpCount = rFull;
+
+    var rEn = 0;
+    if (alive(rightTank))  rEn += 1;
+    if (alive(rightHT))    rEn += 1;
+    if (alive(rightGhost)) rEn += 1;
+    rightEnemiesAlive   = rEn;
+    rightEnemiesCleared = 3 - rEn;
+
+    var lEn = 0;
+    if (alive(leftTank))  lEn += 1;
+    if (alive(leftHT))    lEn += 1;
+    if (alive(leftGhost)) lEn += 1;
+    leftEnemiesAlive = lEn;
+
+    var sm = 0;
+    if (isSiloArmed(leftSilo))  sm |= 1;
+    if (isSiloArmed(rightSilo)) sm |= 2;
+    siloArmedMask = sm;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    // Keep off-screen silos armed continuously across replays.
+    tickSiloArm(leftSilo, 0);
+    tickSiloArm(rightSilo, 1);
+
+    if (tick == 6 && phase == PHASE_BOOT) {
+        startScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1);
+        else startScene(0);
+        return;
+    }
+
+    if (phase == PHASE_BOOT) {
+        refreshCounts();
+        return;
+    }
+
+    if (phase == PHASE_SETUP) {
+        if (pendingSetup > 0) pendingSetup -= 1;
+        if (pendingSetup == 0) buildScene();
+        refreshCounts();
+        return;
+    }
+
+    age += 1;
+    phaseAge += 1;
+
+    if (phase == PHASE_STANDBY) {
+        holdTankFire(leftTank);
+        holdTankFire(rightTank);
+        pauseWeapon(leftGhost);
+        pauseWeapon(rightGhost);
+    } else if (phase == PHASE_MORTALITY) {
+        tickMortality();
+    } else if (phase == PHASE_BAPTISM) {
+        tickBaptism();
+    } else if (phase == PHASE_FROZEN_NUKE) {
+        tickFrozenNuke();
+    } else if (phase == PHASE_IMPACT) {
+        tickImpact();
+    } else if (phase == PHASE_COUNTERATTACK) {
+        tickCounterattack();
+    }
+
+    refreshCounts();
+}
+
+function setMutualAlly(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Ally);
+    setcurpl(b); SetAllianceStatus(a, Ally);
+    setcurpl(cp);
+}
+
+function setMutualEnemy(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Enemy);
+    setcurpl(b); SetAllianceStatus(a, Enemy);
+    setcurpl(cp);
+}
+
+function unlockTech(p, tid) {
+    bwrite(TECH_SC_AVAIL + p * 24 + tid, 1);
+    bwrite(TECH_SC_RES   + p * 24 + tid, 1);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+
+    // Match Jim Raynor Marine (uid 20) Max HP (40) and Armor (0) to standard Marine (uid 0)
+    // so both squads have identical durability before Stasis baptism.
+    dwwrite(UNIT_MAX_HP + RAYNOR_UID * 4, MARINE_HP_RAW);
+    bwrite(UNIT_ARMOR + RAYNOR_UID, 0);
+    T.disarmStasisBaptism(RAYNOR_UID);
+
+    // Switch P2..P4 to Human player type (2) to disable melee AI wandering / auto-spells.
+    for (var pt = 1; pt < 4; pt++) {
+        bwrite(PLAYER_TYPE + pt * 36, 2);
+    }
+
+    // Isolated left (P1 Blue vs P2 Red) and right (P3 Blue vs P4 Red) lanes; cross-lane Allied.
+    for (var a = 0; a < 4; a++) {
+        for (var b = a + 1; b < 4; b++) {
+            setMutualAlly(a, b);
+        }
+    }
+    setMutualEnemy(P1, P2);
+    setMutualEnemy(P3, P4);
+
+    // Share P3 vision with P1 so both Blue lanes are crisp from frame 1.
+    dwwrite(SHARED_VISION + 2 * 4, dwread(SHARED_VISION + 2 * 4) | 1);
+
+    // Grant Stasis Field (P1/P3), Psionic Storm (P2/P4), and Ghost Ocular Implants (P2/P4).
+    unlockTech(0, TECH_STASIS);
+    unlockTech(2, TECH_STASIS);
+    unlockTech(1, TECH_STORM);
+    unlockTech(3, TECH_STORM);
+    bwrite(UPG_SC_LEVEL + 1 * 46 + UPG_OCULAR, 1);
+    bwrite(UPG_SC_LEVEL + 3 * 46 + UPG_OCULAR, 1);
+
+    SetResources(P2, SetTo, 5000, OreAndGas);
+    SetResources(P4, SetTo, 5000, OreAndGas);
+    wwrite(ALLIES + 6, 0);
+
+    // Off-arena vision revealers for all 4 lane players.
+    for (var p = 0; p < 4; p++) {
+        setBox(LOC_SRC, 840,  760, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+        setBox(LOC_SRC, 1208, 760, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+        setBox(LOC_SRC, 1024, 960, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+    }
+
+    // Off-screen victory anchors (P1/P3) + Supply Depots + Nuclear Silos (P2/P4).
+    // Spawn addon Silo first, then Command Center so the engine attaches ownership cleanly.
+    make(DEPOT_UID, P1, 64,  224);
+    make(DEPOT_UID, P3, 192, 224);
+    make(DEPOT_UID, P2, 320, 224);
+    make(DEPOT_UID, P2, 448, 224);
+    make(DEPOT_UID, P4, 576, 224);
+    make(DEPOT_UID, P4, 704, 224);
+
+    leftSilo  = make(SILO_UID, P2, P2_SILO_X, P2_SILO_Y);
+    leftCC    = make(CC_UID,   P2, P2_CC_X,   P2_CC_Y);
+    rightSilo = make(SILO_UID, P4, P4_SILO_X, P4_SILO_Y);
+    rightCC   = make(CC_UID,   P4, P4_CC_X,   P4_CC_Y);
+
+    // Protect off-screen infrastructure via standard trigger action (zero arena unit writes).
+    setloc(LOC_SRC, 16, 16, 768, 288);
+    SetInvincibility(Enable, "(any unit)", AllPlayers, LOC_SRC);
+
+    tickSiloArm(leftSilo, 0);
+    tickSiloArm(rightSilo, 1);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                  200);
+    SetDeaths(P8, SetTo, phase,                 201);
+    SetDeaths(P8, SetTo, ready,                 202);
+    SetDeaths(P8, SetTo, runCount,              203);
+    SetDeaths(P8, SetTo, resetCount,            204);
+    SetDeaths(P8, SetTo, preInvincRight,        205);
+    SetDeaths(P8, SetTo, armedFlagActive,       206);
+    SetDeaths(P8, SetTo, preMortalityLeft,      207);
+    SetDeaths(P8, SetTo, preMortalityRight,     208);
+    SetDeaths(P8, SetTo, mortalityProven,       209);
+    SetDeaths(P8, SetTo, stasisFrozenLeft,      210);
+    SetDeaths(P8, SetTo, stasisFrozenRight,     211);
+    SetDeaths(P8, SetTo, leftInvincAfter,       212);
+    SetDeaths(P8, SetTo, rightInvincAfter,      213);
+    SetDeaths(P8, SetTo, flagRestoredAfterThaw, 214);
+    SetDeaths(P8, SetTo, nukesLaunched,         215);
+    SetDeaths(P8, SetTo, nukesImpacted,         216);
+    SetDeaths(P8, SetTo, stormsCast,            217);
+    SetDeaths(P8, SetTo, leftSurvivors,         218);
+    SetDeaths(P8, SetTo, rightSurvivors,        219);
+    SetDeaths(P8, SetTo, rightFullHpCount,      220);
+    SetDeaths(P8, SetTo, rightEnemiesAlive,     221);
+    SetDeaths(P8, SetTo, rightEnemiesCleared,   222);
+    SetDeaths(P8, SetTo, leftEnemiesAlive,      223);
+    SetDeaths(P8, SetTo, siloArmedMask,         224);
+    SetDeaths(P8, SetTo, errors,                225);
+    SetDeaths(P8, SetTo, age,                   226);
+    SetDeaths(P8, SetTo, thawAge,               227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_SETUP || phase == PHASE_STANDBY) {
+        hud.printAt(9, "\x03Standby: \x04Left Vanilla Marines vs Right Baptized Marines (All Mortal 40 HP)");
+    } else if (phase == PHASE_MORTALITY) {
+        hud.printfAt(9, "\x03Mortality Check: \x04Left Back \x07{}/2\x04 | Right Back \x07{}/2\x04 (Both Mortal Before Stasis)",
+            preMortalityLeft, preMortalityRight);
+    } else if (phase == PHASE_BAPTISM) {
+        hud.printfAt(9, "\x03Stasis Baptism: \x04Left Frozen \x07{}/4\x04 | Right Frozen \x07{}/4",
+            stasisFrozenLeft, stasisFrozenRight);
+    } else if (phase == PHASE_FROZEN_NUKE) {
+        hud.printAt(9, "\x03Nuclear Lock: \x04Twin Red Laser Dots on Frozen Squads | Awaiting Natural Thaw");
+    } else if (phase == PHASE_IMPACT) {
+        hud.printfAt(9, "\x03Direct Impact: \x04Left Survivors \x07{}/4\x04 | Right Immortal \x07{}/4\x04 (Full HP)",
+            leftSurvivors, rightSurvivors);
+    } else if (phase == PHASE_COUNTERATTACK) {
+        hud.printfAt(9, "\x03Counterattack: \x04Left \x07{}/4\x04 | Right Immortal \x07{}/4\x04 | Right Enemies Cleared \x07{}/3",
+            leftSurvivors, rightSurvivors, rightEnemiesCleared);
+    } else {
+        hud.printfAt(9, "\x03Result: \x04Left Wiped \x07{}/4\x04 | Right Immortal \x07{}/4\x04 | Right Battery Cleared \x07{}/3",
+            leftSurvivors, rightSurvivors, rightEnemiesCleared);
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Run   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Run   \x07[L] Reset");
+    setcurpl(cp);
+}

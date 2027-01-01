@@ -1,0 +1,92 @@
+// Cursor Marker iscript hijack.
+//
+// The click confirmation marker (sprite 318, image 445) is allocated once at game start
+// as a persistent singleton in CSprite slot 0 (0x629D98). Its image caches the iscript
+// header offset on creation, so updating images.dat[7][445] (0x66F33C) alone does not
+// refresh the already-allocated singleton.
+//
+// Writing a validated iscript ID (< 411) to 0x66F33C and briefly binding an off-screen
+// helper unit's sprite pointer (+0x0C) to 0x629D98 for one Order 41 (ZergBirth) tick
+// causes the engine to rebuild image 445 on slot 0 from the updated table entry, while
+// keeping sprite 318 intact. The helper's original sprite pointer is restored on the
+// next tick so no pool slot leaks or double-updates.
+
+const IMG_ISCRIPT_CURSOR = 0x66F33C; // images.dat[7][445] (Cursor Marker)
+const CURSOR_SPRITE      = 0x629D98; // CSprite slot 0 (Cursor Marker singleton)
+const CURSOR_SPRITE_ID   = 318;      // sprites.dat index for Cursor Marker
+
+const SCRIPT_STOCK       = 288;      // Stock click ring (5-frame flash, auto-hides)
+const SCRIPT_YAMATO      = 247;      // Yamato Gun (giant blazing orange-gold flame pillar)
+const SCRIPT_PLASMA      = 232;      // Scarab / Anti-Matter (glowing cyan plasma orb)
+const ISCRIPT_LIMIT      = 411;      // Valid images.dat[7] range: 0..410
+
+const ORD_ZERG_BIRTH     = 41;
+const ORD_HOLD           = 107;
+
+var activeScript  = 288;
+var pendingHelper = 0;
+var savedSprite   = 0;
+var rebuildCount  = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function hasCursorSingleton() {
+    if (wread(CURSOR_SPRITE + 0x08) == CURSOR_SPRITE_ID) return 1;
+    return 0;
+}
+
+function readClickRingScript() {
+    return dwread(IMG_ISCRIPT_CURSOR);
+}
+
+// Updates images.dat[7][445] and schedules a single-tick sprite-image rebuild on
+// CSprite slot 0 via an off-screen helper unit.
+function setClickRingScript(helperUnit, helperUid, helperOwner, parkLoc, scriptId) {
+    if (scriptId >= ISCRIPT_LIMIT) return 0;
+    if (!hasCursorSingleton()) return 0;
+    if (!isAlive(helperUnit)) return 0;
+    if (pendingHelper != 0) return 0;
+
+    dwwrite(IMG_ISCRIPT_CURSOR, scriptId);
+
+    savedSprite   = dwread(helperUnit + 0x0C);
+    pendingHelper = helperUnit;
+
+    // Bind the helper to the singleton sprite, park it off-screen until the next click,
+    // and fire one Order 41 tick to rebuild image 445 with the new iscript entry.
+    dwwrite(helperUnit + 0x0C, CURSOR_SPRITE);
+    MoveUnit(1, helperUid, helperOwner, $L("Anywhere"), parkLoc);
+    bwrite(helperUnit + 0x4E, 0);
+    bwrite(helperUnit + 0x4F, bread(helperUnit + 0x4F) | 4);
+    bwrite(helperUnit + 0x4D, ORD_ZERG_BIRTH);
+    return 1;
+}
+
+// Restores the helper unit's own sprite pointer and spatial placement on the tick
+// immediately after Order 41 completes.
+function finishClickRingRebuild(helperUid, helperOwner, parkLoc) {
+    if (pendingHelper == 0) return 0;
+    var h = pendingHelper;
+    var s = savedSprite;
+    pendingHelper = 0;
+    savedSprite   = 0;
+
+    if (isAlive(h) && s != 0) {
+        dwwrite(h + 0x0C, s);
+        MoveUnit(1, helperUid, helperOwner, $L("Anywhere"), parkLoc);
+        bwrite(h + 0x4E, 0);
+        bwrite(h + 0x4D, ORD_HOLD);
+    }
+    rebuildCount += 1;
+    activeScript = readClickRingScript();
+    return 1;
+}
+
+function restoreClickRingScript(helperUnit, helperUid, helperOwner, parkLoc) {
+    return setClickRingScript(helperUnit, helperUid, helperOwner, parkLoc, SCRIPT_STOCK);
+}

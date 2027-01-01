@@ -1,0 +1,67 @@
+// order:97 (Idle Power-Up) Mineral Heist & Relocation library.
+//
+// Core mechanism (pure 1-byte write per Mineral Field, zero units.dat edits):
+//   - Writing 97 (0x61, Powerup Idle) to a Neutral Mineral Field Type 3 (UID 178)'s
+//     CUnit+0x4D (orderId) activates the native powerup pickup handler without setting
+//     the units.dat[22] 0x800 Powerup flag — preserving CUnit+0xD0 (1500 minerals).
+//   - When any worker approaches within 24 px, the Mineral Field hides itself,
+//     attaches to the worker (worker+0xC0 = mineral, worker+0xE0 |= 4), and spawns
+//     overlay images.dat #(178 + 177 = 355, zCirGlow) spinning above the worker.
+//   - When the carrier dies on clear ground, the native drop handler relocates the
+//     Mineral Field to the carrier's coordinates and restores order 97; on the next
+//     tick order 97 un-hides the full 1500-mineral patch in its new home.
+//   - lockReplanted() restores order 23 (stock Nothing) once un-hidden at the new
+//     site so other workers can harvest the relocated patch without picking it up again.
+
+const UID_MINERAL_3      = 178;
+const ORD_MINERAL_STOCK  = 23;   // 0x17 Nothing (Mineral Field stock idle order)
+const ORD_POWERUP_IDLE   = 97;   // 0x61 Idle Power-Up
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function armMineral(m) {
+    if (!isAlive(m)) return 0;
+    if (wread(m + 0x64) != UID_MINERAL_3) return 0;
+    bwrite(m + 0x4D, ORD_POWERUP_IDLE);
+    return 1;
+}
+
+function restoreMineral(m) {
+    if (!isAlive(m)) return 0;
+    if (wread(m + 0x64) != UID_MINERAL_3) return 0;
+    bwrite(m + 0x4D, ORD_MINERAL_STOCK);
+    return 1;
+}
+
+function isCarried(m) {
+    if (!isAlive(m)) return 0;
+    var carrier = dwread(m + 0xD4);
+    if (carrier == 0) return 0;
+    if (!isAlive(carrier)) return 0;
+    if (dwread(carrier + 0xC0) != m) return 0;
+    if ((bread(carrier + 0xE0) & 4) == 0) return 0;
+    return 1;
+}
+
+function getResourceAmount(m) {
+    if (!isAlive(m)) return 0;
+    return wread(m + 0xD0);
+}
+
+// Once a dropped mineral has un-hidden at the relocated site (visible == 1, carrier == 0,
+// shifted west by >= minShiftPx), restore its stock idle order (23) so it locks permanently
+// in place as a normal harvestable 1500-mineral patch.
+function lockReplanted(m, originX, minShiftPx, isVisible) {
+    if (!isAlive(m)) return 0;
+    if (isVisible == 0) return 0;
+    if (dwread(m + 0xD4) != 0) return 0;
+    if (bread(m + 0x4D) != ORD_POWERUP_IDLE) return 0;
+    var curX = wread(m + 0x28);
+    if (curX + minShiftPx > originX) return 0;
+    bwrite(m + 0x4D, ORD_MINERAL_STOCK);
+    return 1;
+}

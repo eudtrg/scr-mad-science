@@ -1,0 +1,654 @@
+// Bright golden Desert stage focused 100% on the 1998 Lost 4K HD4 Devourer Cocoon:
+//   Act 1 (0..4.0s)   : Identical live Mutalisks face off closely (Left 3 vs Right 6, only 104px apart).
+//                       At 1.0s Left 3 morph first into small stock oval cocoons (image 11); at 1.5s the
+//                       one-time unlock patch activates and Right 6 transform every 0.5s into giant spiked
+//                       1998 4K HD4 Devourer cocoons (image 917) right beside the stock cocoons!
+//   Act 2 (4.0..7.0s) : Close side-by-side pulsing comparison on bright Desert sand + direct mouse click
+//                       on the center hero 1998 cocoon to prove Clickable=1 selection ring & wireframe.
+//   Act 3 (7.0..10.8s): 3.1-second non-stop rolling staircase of 6 giant 370x312 biological shell bursts
+//                       (0.50s spacing, 0.625s per burst) hatching 6 Devourers alongside Left's 3 (9 total).
+//   Act 4 (10.8..15s) : All 9 hatched Devourers glide outward into an escort ring while 3 fresh Mutalisks
+//                       fly into center stage and morph once more into 3 pulsing 1998 Lost Cocoons!
+import tech as T;
+
+const WORK = $L("Location 1");
+
+// Camera framing: screen_x = world_x - 704, screen_y = world_y - 800.
+// Safe arena (between top resource bar and 2-line HUD): screen_y in [28..253] -> world_y in [828..1053].
+const CAM_X = 1024;
+const CAM_Y = 992;
+
+// Left control squad: 3 Mutalisks -> Stock Shared Cocoons (image 11)
+//   L0: (196, 84) | L1: (148, 148) | L2: (196, 212)  (only 104px from Right's L0/L2 counterparts!)
+const L_CNT = 3;
+const L_X   = [900, 852, 900];
+const L_Y   = [884, 948, 1012];
+
+// Act 4 Left escort glide destinations (screen (96,68), (72,148), (96,224))
+const L_ESC_X = [800, 776, 800];
+const L_ESC_Y = [868, 948, 1024];
+
+// Right showcase squad: 6 Mutalisks -> 1998 Lost Devourer Cocoons (image 917, staggered 12f = 0.50s apart)
+//   Order of staggered morph & burst:
+//     0: R0 (300,  84) [top-left, 104px beside L0]      -> actAge 36 -> burst 180..195
+//     1: R2 (300, 212) [bot-left, 104px beside L2]      -> actAge 48 -> burst 192..207
+//     2: R1 (384, 148) [center hero, direct click tgt]  -> actAge 60 -> burst 204..219
+//     3: R3 (476,  84) [top-right]                      -> actAge 72 -> burst 216..231
+//     4: R4 (540, 148) [far-right]                      -> actAge 84 -> burst 228..243
+//     5: R5 (476, 212) [bot-right]                      -> actAge 96 -> burst 240..255
+const R_CNT = 6;
+const R_X   = [1004, 1004, 1088, 1180, 1244, 1180];
+const R_Y   = [ 884, 1012,  948,  884,  948, 1012];
+const R_MORPH_TICK = [40, 52, 64, 76, 88, 100];
+
+// Act 4 Right escort glide destinations around outer perimeter
+//   screen (250,56), (380,56), (510,64), (556,148), (510,226), (320,232)
+const R_ESC_X = [954, 1084, 1214, 1260, 1214, 1024];
+const R_ESC_Y = [856,  856,  864,  948, 1026, 1032];
+
+// Act 4 Encore reinforcement: 3 fresh Mutalisks fly into center stage and morph into 3 Lost Cocoons
+//   Spawn -> Center triangle: (264, 116), (380, 148), (264, 184)
+const E_CNT     = 3;
+const E_SPAWN_X = [920, 1152, 920];
+const E_SPAWN_Y = [896,  948, 1004];
+const E_DST_X   = [968, 1084, 968];
+const E_DST_Y   = [916,  948, 984];
+
+// Unit IDs
+const UID_OVERLORD      = 42;
+const UID_MUTALISK      = 43;
+const UID_COCOON        = 59;
+const UID_DEVOURER      = 62;
+const UID_REVEALER      = 101;
+const UID_CC            = 106;
+const UID_HIVE          = 133;
+const UID_GREATER_SPIRE = 137;
+
+// Orders & flags
+const ORD_MOVE    = 6;
+const ORD_NOTHING = 23;
+const ORD_MORPH1  = 42;
+const ORD_HOLD    = 107;
+const INVINCIBLE  = 0x04000000;
+
+// Logical memory addresses
+const NEXT_UNIT   = 0x628438;
+const SEL_P1      = 0x6284E8;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8;
+
+const KEY_J = 0x4A;
+
+// Stage acts
+const ACT_BOOT   = 0;
+const ACT_MORPH  = 1;
+const ACT_BURST  = 2;
+const ACT_ENCORE = 3;
+const ACT_DONE   = 4;
+const ACT_MANUAL = 5;
+const ACT_STOCK  = 6;
+
+const START_MINERALS = 5000;
+const START_GAS      = 5000;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Tracked unit slots
+const lUnits       = EUDArray(L_CNT);
+const lWasCocoon   = EUDArray(L_CNT);
+const lOrder2Ticks = EUDArray(L_CNT);
+
+const rUnits       = EUDArray(R_CNT);
+const rWasCocoon   = EUDArray(R_CNT);
+const rOrder2Ticks = EUDArray(R_CNT);
+const rBurstDone   = EUDArray(R_CNT);
+
+const eUnits       = EUDArray(E_CNT);
+const eWasCocoon   = EUDArray(E_CNT);
+
+// State machine
+var tick         = 0;
+var act          = ACT_BOOT;
+var actAge       = 0;
+var ready        = 0;
+var mode         = 1;   // 1=Auto Show, 2=Manual Morph, 3=Stock Reset
+var request      = 0;
+var pendingBuild = 0;   // 1=Auto Show, 2=Manual Morph, 3=Stock Reset
+var runCount     = 0;
+var manualCount  = 0;
+var resetCount   = 0;
+var patchArmed   = 0;
+
+// Telemetry exported via P8 Deaths 200..227
+var mutalisksAlive       = 0;
+var leftCocoonsCreated   = 0;
+var rightCocoonsCreated  = 0;
+var leftCocoonsAlive     = 0;
+var rightCocoonsAlive    = 0;
+var leftOrder2MaxTicks   = 0;
+var rightOrder2MaxTicks  = 0;
+var rightBurstsObserved  = 0;
+var rightCocoonSelected  = 0;
+var leftDevourersAlive   = 0;
+var rightDevourersAlive  = 0;
+var devourersAlive       = 0;
+var encoreCocoonsCreated = 0;
+var encoreCocoonsAlive   = 0;
+var selectedUid          = 0;
+var errors               = 0;
+
+function setBox(x, y, r) {
+    setloc(WORK, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function makeUnit(uid, owner, x, y) {
+    setBox(x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function holdUnit(u, dir256) {
+    if (!isAlive(u)) return;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function moveUnitTo(u, x, y) {
+    if (!isAlive(u)) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+function orderMorphDevourer(u) {
+    if (!isAlive(u)) return;
+    if (wread(u + 0x64) != UID_MUTALISK) return;
+    bwrite(u + 0xA4, 0);
+    wwrite(u + 0x98, UID_DEVOURER);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_MORPH1);
+}
+
+// Synchronized [J]/[K]/[L] key relay via unused P7/P8 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + KEY_J + k) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearDynamicUnits() {
+    RemoveUnit(UID_MUTALISK, P1);
+    RemoveUnit(UID_COCOON,   P1);
+    RemoveUnit(UID_DEVOURER, P1);
+
+    for (var i = 0; i < L_CNT; i++) {
+        lUnits[i]       = 0;
+        lWasCocoon[i]   = 0;
+        lOrder2Ticks[i] = 0;
+    }
+    for (var j = 0; j < R_CNT; j++) {
+        rUnits[j]       = 0;
+        rWasCocoon[j]   = 0;
+        rOrder2Ticks[j] = 0;
+        rBurstDone[j]   = 0;
+    }
+    for (var e = 0; e < E_CNT; e++) {
+        eUnits[e]     = 0;
+        eWasCocoon[e] = 0;
+    }
+}
+
+function resetMetrics() {
+    ready                = 0;
+    actAge               = 0;
+    patchArmed           = 0;
+    mutalisksAlive       = 0;
+    leftCocoonsCreated   = 0;
+    rightCocoonsCreated  = 0;
+    leftCocoonsAlive     = 0;
+    rightCocoonsAlive    = 0;
+    leftOrder2MaxTicks   = 0;
+    rightOrder2MaxTicks  = 0;
+    rightBurstsObserved  = 0;
+    rightCocoonSelected  = 0;
+    leftDevourersAlive   = 0;
+    rightDevourersAlive  = 0;
+    devourersAlive       = 0;
+    encoreCocoonsCreated = 0;
+    encoreCocoonsAlive   = 0;
+    selectedUid          = 0;
+}
+
+function beginScene(nextMode) {
+    clearDynamicUnits();
+    resetMetrics();
+    mode = nextMode;
+
+    SetResources(P1, SetTo, START_MINERALS, Ore);
+    SetResources(P1, SetTo, START_GAS,      Gas);
+
+    if (nextMode == 1) {
+        runCount += 1;
+        T.prepareStockControl();
+        pendingBuild = 1;
+    } else if (nextMode == 2) {
+        manualCount += 1;
+        T.applyLostCocoon();
+        patchArmed = 1;
+        pendingBuild = 2;
+    } else {
+        resetCount += 1;
+        T.restoreStock();
+        pendingBuild = 3;
+    }
+
+    act = ACT_BOOT;
+    aimCamera();
+}
+
+function spawnInitialActors() {
+    var btype = pendingBuild;
+    pendingBuild = 0;
+
+    if (btype == 1 || btype == 3) {
+        for (var i = 0; i < L_CNT; i++) {
+            var lu = makeUnit(UID_MUTALISK, P1, L_X[i], L_Y[i]);
+            lUnits[i] = lu;
+            if (isAlive(lu)) holdUnit(lu, 64);
+            else errors += 1;
+        }
+    }
+
+    for (var j = 0; j < R_CNT; j++) {
+        var ru = makeUnit(UID_MUTALISK, P1, R_X[j], R_Y[j]);
+        rUnits[j] = ru;
+        if (isAlive(ru)) holdUnit(ru, 192);
+        else errors += 1;
+    }
+
+    ready  = 1;
+    actAge = 0;
+    if (btype == 1)      act = ACT_MORPH;
+    else if (btype == 2) act = ACT_MANUAL;
+    else                 act = ACT_STOCK;
+    aimCamera();
+}
+
+function startEncoreFinale() {
+    // Glide all 9 hatched Devourers smoothly into an outer escort ring
+    for (var i = 0; i < L_CNT; i++) {
+        var lu = lUnits[i];
+        if (isAlive(lu) && wread(lu + 0x64) == UID_DEVOURER) {
+            moveUnitTo(lu, L_ESC_X[i], L_ESC_Y[i]);
+        }
+    }
+    for (var j = 0; j < R_CNT; j++) {
+        var ru = rUnits[j];
+        if (isAlive(ru) && wread(ru + 0x64) == UID_DEVOURER) {
+            moveUnitTo(ru, R_ESC_X[j], R_ESC_Y[j]);
+        }
+    }
+
+    // Fly 3 fresh Mutalisks into open center stage for the 1998 Lost Cocoon encore
+    for (var e = 0; e < E_CNT; e++) {
+        var eu = makeUnit(UID_MUTALISK, P1, E_SPAWN_X[e], E_SPAWN_Y[e]);
+        eUnits[e] = eu;
+        if (isAlive(eu)) moveUnitTo(eu, E_DST_X[e], E_DST_Y[e]);
+        else errors += 1;
+    }
+}
+
+function updateTelemetry() {
+    var nMuta = 0;
+    var lCoc  = 0;
+    var rCoc  = 0;
+    var eCoc  = 0;
+    var lDev  = 0;
+    var rDev  = 0;
+
+    // 1) Selection check (verifies images.dat[2][917]=1 direct clickability on right restored cocoons)
+    var sel0 = dwread(SEL_P1);
+    if (isAlive(sel0)) {
+        selectedUid = wread(sel0 + 0x64);
+        if (selectedUid == UID_COCOON) {
+            for (var s = 0; s < R_CNT; s++) {
+                if (rUnits[s] == sel0 && rWasCocoon[s] != 0) {
+                    rightCocoonSelected = 1;
+                    break;
+                }
+            }
+        }
+    } else {
+        selectedUid = 0;
+    }
+
+    // 2) Left control group (3 Mutalisks -> Stock Shared Cocoons under sprite 137 == 11)
+    for (var i = 0; i < L_CNT; i++) {
+        var lu = lUnits[i];
+        if (isAlive(lu)) {
+            var luid = wread(lu + 0x64);
+            if (luid == UID_MUTALISK) {
+                nMuta += 1;
+            } else if (luid == UID_COCOON) {
+                lCoc += 1;
+                if (lWasCocoon[i] == 0) {
+                    lWasCocoon[i] = 1;
+                    if (patchArmed == 0 && T.getSpr137Img() == 11) {
+                        leftCocoonsCreated += 1;
+                    }
+                }
+                if (bread(lu + 0x4D) == ORD_MORPH1 && bread(lu + 0x4E) == 2) {
+                    lOrder2Ticks[i] += 1;
+                    if (lOrder2Ticks[i] > leftOrder2MaxTicks) {
+                        leftOrder2MaxTicks = lOrder2Ticks[i];
+                    }
+                }
+            } else if (luid == UID_DEVOURER) {
+                lDev += 1;
+            }
+        }
+    }
+
+    // 3) Right showcase group (6 Mutalisks -> 1998 Lost Devourer Cocoons under sprite 137 == 917)
+    for (var j = 0; j < R_CNT; j++) {
+        var ru = rUnits[j];
+        if (isAlive(ru)) {
+            var ruid = wread(ru + 0x64);
+            if (ruid == UID_MUTALISK) {
+                nMuta += 1;
+            } else if (ruid == UID_COCOON) {
+                rCoc += 1;
+                if (rWasCocoon[j] == 0) {
+                    rWasCocoon[j] = 1;
+                    if (patchArmed != 0 && T.isLostCocoonActive() != 0) {
+                        rightCocoonsCreated += 1;
+                    }
+                }
+                if (bread(ru + 0x4D) == ORD_MORPH1 && bread(ru + 0x4E) == 2) {
+                    rOrder2Ticks[j] += 1;
+                    if (rOrder2Ticks[j] > rightOrder2MaxTicks) {
+                        rightOrder2MaxTicks = rOrder2Ticks[j];
+                    }
+                    if (rOrder2Ticks[j] == 10 && rBurstDone[j] == 0) {
+                        rBurstDone[j] = 1;
+                        rightBurstsObserved += 1;
+                    }
+                }
+            } else if (ruid == UID_DEVOURER) {
+                rDev += 1;
+            }
+        }
+    }
+
+    // 4) Act 4 Encore reinforcement group (3 fresh Mutalisks -> 3 Lost Cocoons in center)
+    for (var e = 0; e < E_CNT; e++) {
+        var eu = eUnits[e];
+        if (isAlive(eu)) {
+            var euid = wread(eu + 0x64);
+            if (euid == UID_MUTALISK) {
+                nMuta += 1;
+            } else if (euid == UID_COCOON) {
+                eCoc += 1;
+                if (eWasCocoon[e] == 0) {
+                    eWasCocoon[e] = 1;
+                    if (patchArmed != 0 && T.isLostCocoonActive() != 0) {
+                        encoreCocoonsCreated += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    mutalisksAlive      = nMuta;
+    leftCocoonsAlive    = lCoc;
+    rightCocoonsAlive   = rCoc;
+    encoreCocoonsAlive  = eCoc;
+    leftDevourersAlive  = lDev;
+    rightDevourersAlive = rDev;
+    devourersAlive      = lDev + rDev;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2 && act == ACT_BOOT && pendingBuild == 0) {
+        beginScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1)      beginScene(1);
+        else if (r == 2) beginScene(2);
+        else             beginScene(3);
+        return;
+    }
+
+    if (pendingBuild != 0) {
+        spawnInitialActors();
+        return;
+    }
+
+    updateTelemetry();
+
+    if (act == ACT_BOOT || act == ACT_MANUAL || act == ACT_STOCK || act == ACT_DONE) return;
+
+    actAge += 1;
+
+    // Act 1 (0..1.17s): Identical live Mutalisks fly face-to-face on bright Desert sand.
+    // At 1.17s (actAge 28): Left 3 Mutalisks morph first under stock sprite 137 == 11 (image 11).
+    if (actAge == 28) {
+        for (var i = 0; i < L_CNT; i++) {
+            orderMorphDevourer(lUnits[i]);
+        }
+    }
+
+    // At 1.67s (actAge 40): Apply one-time 1998 Lost Cocoon unlock patch and start staggered
+    // 12-frame (0.50s) staircase morphs on Right 6 Mutalisks (actAge 40, 52, 64, 76, 88, 100).
+    if (actAge == 40) {
+        T.applyLostCocoon();
+        patchArmed = 1;
+    }
+    for (var j = 0; j < R_CNT; j++) {
+        if (actAge == R_MORPH_TICK[j]) {
+            orderMorphDevourer(rUnits[j]);
+        }
+    }
+
+    // Act 2 -> Act 3 (7.17s..11.0s): Left 3 hatch at 172, Right 6 roll through 6 consecutive
+    // 15-frame 370x312 biological bursts (184..259 -> 3.1s non-stop burst showcase!).
+    if (actAge == 172) {
+        act = ACT_BURST;
+    }
+
+    // Act 4 (11.0s..15.2s): Hatched Devourers glide outward into escort ring + 3 fresh Mutalisks
+    // fly into center stage and morph into 3 pulsing 1998 Lost Cocoons!
+    if (actAge == 264) {
+        act = ACT_ENCORE;
+        startEncoreFinale();
+    }
+    if (actAge == 288) {
+        for (var e = 0; e < E_CNT; e++) {
+            orderMorphDevourer(eUnits[e]);
+        }
+    }
+
+    if (actAge == 364) {
+        act = ACT_DONE;
+    }
+}
+
+function initStage() {
+    T.init();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Off-stage Map Revealers for full bright daylight vision
+    for (var p = 0; p < 2; p++) {
+        setBox( 768,  736, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+        setBox(1024,  736, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+        setBox(1280,  736, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+        setBox( 768, 1120, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+        setBox(1024, 1120, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+        setBox(1280, 1120, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+    }
+
+    // Off-screen invincible P1 Hive + Greater Spire + 8 Overlords (tech & ample supply)
+    var hive = makeUnit(UID_HIVE, P1, 160, 160);
+    if (hive != 0) {
+        dwwrite(hive + 0xDC, dwread(hive + 0xDC) | INVINCIBLE);
+        bwrite(hive + 0xA6, ORD_NOTHING);
+    }
+    var gspire = makeUnit(UID_GREATER_SPIRE, P1, 288, 160);
+    if (gspire != 0) dwwrite(gspire + 0xDC, dwread(gspire + 0xDC) | INVINCIBLE);
+
+    for (var o = 0; o < 8; o++) {
+        var ov = makeUnit(UID_OVERLORD, P1, 128 + (o % 4) * 56, 260 + (o / 4) * 56);
+        if (ov != 0) dwwrite(ov + 0xDC, dwread(ov + 0xDC) | INVINCIBLE);
+    }
+
+    // Off-screen invincible P2 keep-alive anchor
+    var p2cc = makeUnit(UID_CC, P2, 512, 160);
+    if (p2cc != 0) dwwrite(p2cc + 0xDC, dwread(p2cc + 0xDC) | INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, act,                  201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, T.getSpr137Img(),     203);
+    SetDeaths(P8, SetTo, T.getImg917Click(),   204);
+    SetDeaths(P8, SetTo, T.getU62ConstrImg(),  205);
+    SetDeaths(P8, SetTo, T.getU62BuildTime(),  206);
+    SetDeaths(P8, SetTo, T.isStockRestored(),  207);
+    SetDeaths(P8, SetTo, leftCocoonsCreated,   208);
+    SetDeaths(P8, SetTo, rightCocoonsCreated,  209);
+    SetDeaths(P8, SetTo, leftCocoonsAlive,     210);
+    SetDeaths(P8, SetTo, rightCocoonsAlive,    211);
+    SetDeaths(P8, SetTo, leftOrder2MaxTicks,   212);
+    SetDeaths(P8, SetTo, rightOrder2MaxTicks,  213);
+    SetDeaths(P8, SetTo, rightBurstsObserved,  214);
+    SetDeaths(P8, SetTo, rightCocoonSelected,  215);
+    SetDeaths(P8, SetTo, leftDevourersAlive,   216);
+    SetDeaths(P8, SetTo, rightDevourersAlive,  217);
+    SetDeaths(P8, SetTo, devourersAlive,       218);
+    SetDeaths(P8, SetTo, mutalisksAlive,       219);
+    SetDeaths(P8, SetTo, encoreCocoonsCreated, 220);
+    SetDeaths(P8, SetTo, encoreCocoonsAlive,   221);
+    SetDeaths(P8, SetTo, runCount,             222);
+    SetDeaths(P8, SetTo, resetCount,           223);
+    SetDeaths(P8, SetTo, manualCount,          224);
+    SetDeaths(P8, SetTo, errors,               225);
+    SetDeaths(P8, SetTo, actAge,               226);
+    SetDeaths(P8, SetTo, selectedUid,          227);
+}
+
+function drawHud() {
+    observe();
+    if (act == ACT_BOOT && ready == 0) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (act == ACT_MORPH) {
+        if (leftCocoonsAlive == 0 && rightCocoonsAlive == 0) {
+            hud.printfAt(9, "\x03Act 1: \x04Identical Mutalisks (\x07{}\x04) Ready -> Morphing Left Stock vs Right \x071998 Lost Cocoon",
+                mutalisksAlive);
+        } else {
+            hud.printfAt(9, "\x03Act 2: \x04Left Stock Cocoon (\x07{}\x04) vs Right \x071998 Lost Devourer Cocoon ({})",
+                leftCocoonsAlive, rightCocoonsAlive);
+        }
+    } else if (act == ACT_BURST) {
+        hud.printfAt(9, "\x03Act 3: \x07Staggered 1998 Cocoon Chain Burst \x04| Bursts: \x07{}/6 \x04| Devourers: \x07{}/9",
+            rightBurstsObserved, devourersAlive);
+    } else if (act == ACT_ENCORE || act == ACT_DONE) {
+        hud.printfAt(9, "\x03Act 4: \x079 Hatched Devourers \x04+ \x07{} Encore 1998 Lost Cocoons \x04Live in Center",
+            encoreCocoonsAlive);
+    } else if (act == ACT_MANUAL) {
+        hud.printfAt(9, "\x03Manual Mode: \x04Select Mutalisks -> Morph Devourer | Lost Cocoons: \x07{} \x04Devourers: \x07{}",
+            rightCocoonsAlive, devourersAlive);
+    } else {
+        hud.printAt(9, "\x03Stock Reset: \x04Original Cocoon sprite & clickability restored");
+    }
+
+    if (mode == 1)      hud.printAt(10, "\x07[J] Auto Show   \x04[K] Manual Morph   \x04[L] Stock Reset");
+    else if (mode == 2) hud.printAt(10, "\x04[J] Auto Show   \x07[K] Manual Morph   \x04[L] Stock Reset");
+    else                hud.printAt(10, "\x04[J] Auto Show   \x04[K] Manual Morph   \x07[L] Stock Reset");
+
+    setcurpl(cp);
+}

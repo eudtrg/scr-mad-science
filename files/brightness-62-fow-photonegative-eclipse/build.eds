@@ -1,0 +1,8 @@
+[main]
+input: brightness-62-fow-photonegative-eclipse-base.scx
+output: brightness-62-fow-photonegative-eclipse.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

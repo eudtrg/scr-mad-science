@@ -1,0 +1,8 @@
+[main]
+input: enemy-refinery-gas-heist-base.scx
+output: enemy-refinery-gas-heist.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

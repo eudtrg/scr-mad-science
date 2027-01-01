@@ -1,0 +1,8 @@
+[main]
+input: mineral-cost-oob-portrait-transmission-base.scx
+output: mineral-cost-oob-portrait-transmission.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

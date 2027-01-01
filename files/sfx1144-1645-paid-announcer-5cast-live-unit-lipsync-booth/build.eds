@@ -1,0 +1,8 @@
+[main]
+input: sfx1144-1645-paid-announcer-5cast-live-unit-lipsync-booth-base.scx
+output: sfx1144-1645-paid-announcer-5cast-live-unit-lipsync-booth.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

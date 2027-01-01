@@ -1,0 +1,8 @@
+[main]
+input: chk-thg2-id214-live-start-location-depot-base.scx
+output: chk-thg2-id214-live-start-location-depot.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

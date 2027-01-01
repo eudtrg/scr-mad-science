@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-50","table":"orders","index":50,"name":"Idle (Carrier)","does":"Carrier가 제자리에서 표적을 찾음. 찾으면 공격 오더로 바꾸고 격납고에서 체력이 가장 높은 Interceptor를 내보냄","ends":"표적을 잡으면 Attack Unit (Carrier)(56)으로 바로 바뀜(Reaver 종류는 61). 격납고 유닛이 없으면 다음 오더로, AI 유닛은 표적이 없으면 Script (Computer)(156)으로 넘어감","runs":"9프레임마다"}

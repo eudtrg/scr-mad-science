@@ -1,0 +1,550 @@
+// Two-scene stage on clean snow. Every unit on screen is invincible.
+//   [J] Scene 1: the same marching order for a normal lane (top) and a Larva-idle lane (bottom)
+//   [K] Scene 2: seven well-spaced units on a creep island that recedes from the rim to the middle
+//   [L] Reset the active scene
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+const LOC_PROBE = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const PLACE_BOX = 0x662860;   // building footprint, 4 bytes per type (width, height in px)
+const ABILITY   = 0x664080;   // ability flags, 4 bytes per type
+const GROUP     = 0x6637A0;   // race and group flags, 1 byte per type (bit 0 = Zerg)
+const PLAYER_T  = 0x57EEE8;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// The idle orders are stored per unit type. The top lane therefore uses the hero types that share the
+// same body, and those types keep their original idle orders.
+const UID_HYPERION   = 28;
+const UID_TORRASQUE  = 48;
+const UID_GANTRITHOR = 82;
+
+const UID_KAKARU   = 94;      // helper: lays creep, never visible
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_ACADEMY  = 112;     // helper: silent creep probe, never visible
+const UID_ENGBAY   = 122;     // helper: tells the engine where creep starts to recede, never visible
+
+const INVINCIBLE     = 0x04000000;
+const REQUIRES_CREEP = 0x20000;
+const LEASH          = 6;     // a twitching unit is called back to its slot beyond this distance
+const BOX_ONE_TILE   = (1 << 5) | (1 << 21);
+
+// ---------------------------------------------------------------------------
+// Scene 1: three slots on creep, then snow. Every command moves the whole lane by one slot.
+// ---------------------------------------------------------------------------
+const J_CAM_X  = 1024;
+const J_CAM_Y  = 303;
+const J_TOP_Y  = 167;
+const J_BOT_Y  = 298;
+const J_BORDER = 1024;        // creep ends here, screen x 320
+const J_INTRO  = 44;
+const J_BEAT   = 5;           // ticks between a death and the next command
+const J_HOLD   = 13;
+const J_LIMIT  = 110;
+const J_CLEAR  = 30;          // a unit sets off only after the one ahead has moved this far, in both lanes
+
+// Slot of each unit after 0, 1, 2 and 3 commands (front, middle, rear).
+const J_FRONT_X = [ 979, 1080, 1214, 1298];
+const J_MID_X   = [ 856,  956, 1088, 1178];
+const J_REAR_X  = [ 742,  842,  972, 1068];
+
+// Index 0 = front, 2 = rear.
+const J_TOP_UID = [UID_HYPERION,        UID_GANTRITHOR, UID_TORRASQUE];
+const J_BOT_UID = [T.UID_BATTLECRUISER, T.UID_CARRIER,  T.UID_ULTRALISK];
+
+// ---------------------------------------------------------------------------
+// Scene 2: 17x5 island, unit slots on tile centers.
+// ---------------------------------------------------------------------------
+const K_CAM_X = 1040;
+const K_CAM_Y = 943;
+const K_COL   = 32;           // middle tile of the island
+const K_ROW   = 27;
+const K_COUNT = 7;
+// Order of the domino: left tip, right tip, then around the ring, then the middle.
+const K_UID = [
+    T.UID_TANK, T.UID_DRAGOON,
+    T.UID_CARRIER, T.UID_ULTRALISK, T.UID_ZEALOT, T.UID_ARCHON,
+    T.UID_BATTLECRUISER,
+];
+const K_X = [808, 1272,  912, 1168, 1168,  912, 1040];
+const K_Y = [880,  880,  820,  820,  940,  940,  880];
+
+// Part of the island that starts to recede at each step: first column, width, and reach. A reach of
+// 12 stops above the middle row, 18 goes through to the bottom row.
+const K_PART_X = [24, 38, 27, 34, 34, 27, 31];
+const K_PART_W = [ 3,  3,  4,  4,  4,  4,  3];
+const K_PART_H = [18, 18, 12, 12, 18, 18, 18];
+const K_BEAT  = 8;            // ticks between a death and the next part
+const K_INTRO = 9;
+const K_HOLD  = 15;
+const K_LIMIT = 220;          // longest wait for one part
+
+// Creep recedes one tile at a time, thinnest rim first, and the engine works faster while many tiles
+// are waiting. A hidden field below the arena waits in the same line, so the island shrinks quickly.
+const HID_TX = 2;
+const HID_TY = 41;
+const HID_W  = 47;
+const HID_H  = 20;
+
+const hud    = StringBuffer(1024);
+const topU   = EUDArray(3);
+const botU   = EUDArray(3);
+const botX   = EUDArray(3);
+const botDed = EUDArray(3);
+const jSent  = EUDArray(3);   // number of marching orders each unit has received
+const kU     = EUDArray(K_COUNT);
+const kDed   = EUDArray(K_COUNT);
+const kLastX = EUDArray(K_COUNT);
+const kLastY = EUDArray(K_COUNT);
+var kBareMask;
+
+var tick, scene, sTick, ready, errors, camLeft, resets, restoredOk;
+var prevJ, prevK, prevL;
+var boxWait, savedBox, savedGroup;
+
+var jStep, jMark, jTopAlive, jBotAlive, jOffDeaths, jOnDeaths, jTopSnow, jDone, jDoneAt;
+var kStage, kMark, kAlive, kOuter, kMid, kCenter, kOrderOk, kBare, kProbe, kDone, kDoneAt;
+var kStart, kEnd, kDead, kMinGap, invDeaths;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    if (scene == 1) boxLoc(LOC_WORK, J_CAM_X, J_CAM_Y, 16);
+    else            boxLoc(LOC_WORK, K_CAM_X, K_CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    if (wread(u + 0x64) == uid) return u;
+    // Tanks may hand back the turret first; follow the link to the body.
+    var body = dwread(u + 0x70);
+    if (body != 0) {
+        if (wread(body + 0x64) == uid) return body;
+    }
+    errors += 1;
+    return 0;
+}
+
+function makeInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function tunePace(u) {
+    if (u == 0) return;
+    dwwrite(u + 0x34, 1400);
+    wwrite(u + 0x48, 200);
+}
+
+function faceEast(u) {
+    if (u == 0) return;
+    bwrite(u + 0x21, 64);
+    bwrite(u + 0x23, 64);
+}
+
+function moveTo(uid, x, y) {
+    setloc(LOC_ARENA, 512, 0, 1536, 1280);
+    boxLoc(LOC_DST, x, y, 4);
+    Order(uid, P1, LOC_ARENA, Move, LOC_DST);
+}
+
+function absDiff(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+// The Larva order lets a unit wander in small steps. Keep each one near its slot, so bodies never touch.
+function callBack(u, uid, x, y) {
+    if (T.getOrder(u) != T.ORD_IDLE_LARVA) return;
+    const dx = absDiff(T.getX(u), x);
+    const dy = absDiff(T.getY(u), y);
+    if (dx > 60) return;      // the next marching order is already on its way
+    if (dx > LEASH || dy > LEASH) moveTo(uid, x, y);
+}
+
+// ---------------------------------------------------------------------------
+// Creep helpers. All of them work inside a single tick, so nothing is ever drawn.
+// ---------------------------------------------------------------------------
+function layCreep(tx, ty, w, h) {
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return; }
+    var box  = dwread(PLACE_BOX + UID_KAKARU * 4);
+    var flag = dwread(ABILITY + UID_KAKARU * 4);
+    dwwrite(PLACE_BOX + UID_KAKARU * 4, (w << 5) | (h << 21));
+    dwwrite(ABILITY + UID_KAKARU * 4, flag | REQUIRES_CREEP);
+    boxLoc(LOC_WORK, ((tx + (w >> 1)) << 5) + 16, ((ty + (h >> 1)) << 5) + 16, 4);
+    CreateUnit(1, UID_KAKARU, LOC_WORK, P1);
+    dwwrite(PLACE_BOX + UID_KAKARU * 4, box);
+    dwwrite(ABILITY + UID_KAKARU * 4, flag);
+    if (dwread(NEXT_UNIT) == u) errors += 1;
+    RemoveUnit(UID_KAKARU, P1);
+}
+
+// When a Zerg building goes away, the creep on its footprint starts to recede. The helper borrows the
+// Zerg flag (which also lets it stand on creep) and a wide footprint for that moment; the retreat
+// itself is the engine's own.
+function putHelper(tx, ty) {
+    dwwrite(PLACE_BOX + UID_ENGBAY * 4, BOX_ONE_TILE);
+    bwrite(GROUP + UID_ENGBAY, savedGroup | 1);
+    spawnU(UID_ENGBAY, P1, (tx << 5) + 16, (ty << 5) + 16);
+}
+
+function dropHelpers(w, h) {
+    dwwrite(PLACE_BOX + UID_ENGBAY * 4, (w << 5) | (h << 21));
+    RemoveUnit(UID_ENGBAY, P1);
+    boxWait = 3;
+}
+
+function recedePart(n) {
+    putHelper(K_PART_X[n] + (K_PART_W[n] >> 1), 21);
+    dropHelpers(K_PART_W[n], K_PART_H[n]);
+}
+
+// 1 = creep on that tile, 0 = bare. A plain building refuses creep, so a one-tile probe tells.
+function hasCreep(x, y) {
+    var box = dwread(PLACE_BOX + UID_ACADEMY * 4);
+    dwwrite(PLACE_BOX + UID_ACADEMY * 4, BOX_ONE_TILE);
+    var u = spawnU(UID_ACADEMY, P1, 1424, 656);
+    var hit = 1;
+    if (u != 0) {
+        boxLoc(LOC_WORK, 1424, 656, 24);
+        boxLoc(LOC_PROBE, ((x >> 5) << 5) + 16, ((y >> 5) << 5) + 16, 4);
+        MoveUnit(1, UID_ACADEMY, P1, LOC_WORK, LOC_PROBE);
+        if ((wread(u + 0x28) >> 5) == (x >> 5) && (wread(u + 0x2A) >> 5) == (y >> 5)) hit = 0;
+    }
+    RemoveUnit(UID_ACADEMY, P1);
+    dwwrite(PLACE_BOX + UID_ACADEMY * 4, box);
+    return hit;
+}
+
+function clearArena() {
+    for (var i = 0; i < 3; i++) {
+        RemoveUnit(J_TOP_UID[i], P1);
+        RemoveUnit(J_BOT_UID[i], P1);
+        topU[i] = 0; botU[i] = 0; botDed[i] = 0; botX[i] = 0;
+    }
+    for (var k = 0; k < K_COUNT; k++) {
+        RemoveUnit(K_UID[k], P1);
+        kU[k] = 0; kDed[k] = 0;
+    }
+}
+
+function beginScene(n) {
+    ready = 0;
+    clearArena();
+    T.restoreAll();
+    if (T.isRestored()) restoredOk += 1;
+    T.enableLarvaIdle();
+    scene = n;
+    sTick = 0;
+    camLeft = 4;
+    aimCamera();
+}
+
+// =========================================================================
+// SCENE 1 [J]
+// =========================================================================
+function slotX(i, n) {
+    if (i == 0) return J_FRONT_X[n];
+    if (i == 1) return J_MID_X[n];
+    return J_REAR_X[n];
+}
+
+function startScene1() {
+    beginScene(1);
+    jStep = 0; jMark = 0; jTopAlive = 3; jBotAlive = 3; jOffDeaths = 0; jOnDeaths = 0;
+    jTopSnow = 0; jDone = 0; jDoneAt = 0; invDeaths = 0;
+    layCreep(18, 4, 14, 2);
+    layCreep(18, 9, 14, 2);
+    for (var i = 0; i < 3; i++) {
+        var x = slotX(i, 0);
+        var a = spawnU(J_TOP_UID[i], P1, x - 20, J_TOP_Y);
+        var b = spawnU(J_BOT_UID[i], P1, x - 20, J_BOT_Y);
+        makeInvincible(a);
+        makeInvincible(b);
+        faceEast(a);
+        faceEast(b);
+        // Both ships of a pair get the same brisk pace, so the lanes stay in step.
+        if (i != 2) {
+            tunePace(a);
+            tunePace(b);
+        }
+        jSent[i] = 0;
+        topU[i] = a;
+        botU[i] = b;
+        moveTo(J_TOP_UID[i], x, J_TOP_Y);
+        moveTo(J_BOT_UID[i], x, J_BOT_Y);
+    }
+    ready = 1;
+}
+
+function marchOneSlot() {
+    jStep += 1;
+    jMark = sTick;
+}
+
+// True once the unit ahead has left its old slot. Dead units do not block anyone.
+function hasLeft(u, x) {
+    if (T.isAlive(u) == 0) return 1;
+    if (T.getX(u) >= x + J_CLEAR) return 1;
+    return 0;
+}
+
+// Front goes first, then the middle, then the rear. Both lanes always get the order on the same tick.
+function runMarch() {
+    for (var i = 0; i < 3; i++) {
+        if (jSent[i] >= jStep) continue;
+        if (i != 0) {
+            var old = slotX(i - 1, jSent[i]);
+            if (hasLeft(topU[i - 1], old) == 0) continue;
+            if (hasLeft(botU[i - 1], old) == 0) continue;
+        }
+        jSent[i] += 1;
+        var x = slotX(i, jSent[i]);
+        if (T.isAlive(topU[i])) moveTo(J_TOP_UID[i], x, J_TOP_Y);
+        if (T.isAlive(botU[i])) moveTo(J_BOT_UID[i], x, J_BOT_Y);
+    }
+}
+
+function stepScene1() {
+    var ta = 0;
+    var ba = 0;
+    var snow = 0;
+    var lastDeath = 0;
+    for (var i = 0; i < 3; i++) {
+        if (T.isAlive(topU[i])) {
+            ta += 1;
+            if (T.getX(topU[i]) >= J_BORDER) snow += 1;
+        }
+        if (T.isAlive(botU[i])) {
+            ba += 1;
+            botX[i] = T.getX(botU[i]);
+            if (T.isInvincible(botU[i]) == 0) errors += 1;
+            callBack(botU[i], J_BOT_UID[i], slotX(i, jSent[i]), J_BOT_Y);
+        } else if (botDed[i] == 0) {
+            botDed[i] = sTick;
+            invDeaths += 1;
+            if (botX[i] >= J_BORDER) jOffDeaths += 1;
+            else                     jOnDeaths += 1;
+        }
+        if (botDed[i] > lastDeath) lastDeath = botDed[i];
+    }
+    jTopAlive = ta;
+    jBotAlive = ba;
+    jTopSnow  = snow;
+
+    if (jDone != 0) return;
+    runMarch();
+    if (jStep == 0) {
+        if (sTick >= J_INTRO) marchOneSlot();
+        return;
+    }
+    if (3 - ba >= jStep && sTick >= lastDeath + J_BEAT) {
+        if (jStep < 3) { marchOneSlot(); return; }
+        if (sTick >= lastDeath + J_HOLD) { jDone = 1; jDoneAt = sTick; }
+        return;
+    }
+    if (sTick >= jMark + J_LIMIT) { errors += 1; jDone = 2; }
+}
+
+// =========================================================================
+// SCENE 2 [K]
+// =========================================================================
+function startScene2() {
+    beginScene(2);
+    kStage = 0; kMark = 0; kAlive = K_COUNT; kOuter = 0; kMid = 0; kCenter = 0; kOrderOk = 1;
+    kBare = 0; kBareMask = 0; kDone = 0; kDoneAt = 0; kStart = 0; kEnd = 0; kDead = 0; kMinGap = 999; invDeaths = 0;
+    layCreep(K_COL - 8, K_ROW - 2, 17, 5);
+    kProbe = hasCreep(K_X[6], K_Y[6]);
+
+    // Hidden field: refilled on every run, one tile wider than the part that recedes.
+    layCreep(HID_TX - 1, HID_TY - 1, HID_W + 2, HID_H + 2);
+    putHelper(HID_TX + (HID_W >> 1), HID_TY + (HID_H >> 1));
+    dropHelpers(HID_W, HID_H);
+
+    for (var i = 0; i < K_COUNT; i++) {
+        var u = spawnU(K_UID[i], P1, K_X[i], K_Y[i]);
+        makeInvincible(u);
+        kU[i] = u;
+    }
+    ready = 2;
+}
+
+function measureGaps() {
+    for (var i = 0; i < K_COUNT; i++) {
+        if (T.isAlive(kU[i]) == 0) continue;
+        var x = T.getX(kU[i]);
+        var y = T.getY(kU[i]);
+        for (var j = i + 1; j < K_COUNT; j++) {
+            if (T.isAlive(kU[j]) == 0) continue;
+            var dx = absDiff(x, T.getX(kU[j]));
+            var dy = absDiff(y, T.getY(kU[j]));
+            if (dy > dx) dx = dy;
+            if (dx < kMinGap) kMinGap = dx;
+        }
+    }
+}
+
+function stepScene2() {
+    var alive = 0;
+    var lastDeath = 0;
+    for (var i = 0; i < K_COUNT; i++) {
+        var u = kU[i];
+        if (T.isAlive(u)) {
+            alive += 1;
+            if (T.isInvincible(u) == 0) errors += 1;
+            kLastX[i] = T.getX(u);
+            kLastY[i] = T.getY(u);
+            callBack(u, K_UID[i], K_X[i], K_Y[i]);
+        } else if (kDed[i] == 0) {
+            kDed[i] = sTick;
+            invDeaths += 1;
+            if (i != kDead) kOrderOk = 0;
+            kDead += 1;
+            if (i < 2)      kOuter += 1;
+            else if (i < 6) kMid += 1;
+            else            kCenter = 1;
+        } else if (sTick == kDed[i] + 3) {
+            if (hasCreep(kLastX[i], kLastY[i]) == 0) { kBare += 1; kBareMask |= 1 << i; }
+        }
+        if (kDed[i] > lastDeath) lastDeath = kDed[i];
+    }
+    kAlive = alive;
+    measureGaps();
+
+    if (kDone != 0) return;
+    if (kStage == 0) {
+        if (sTick >= K_INTRO) { recedePart(0); kStage = 1; kMark = sTick; kStart = sTick; }
+        return;
+    }
+    if (kDead == K_COUNT) {
+        if (kEnd == 0) kEnd = sTick;
+        if (sTick >= lastDeath + K_HOLD) { kDone = 1; kDoneAt = sTick; }
+        return;
+    }
+    if (kDead >= kStage && sTick >= lastDeath + K_BEAT) {
+        recedePart(kStage);
+        kStage += 1;
+        kMark = sTick;
+        return;
+    }
+    if (sTick >= kMark + K_LIMIT) { errors += 1; kDone = 2; }
+}
+
+// =========================================================================
+function initStage() {
+    T.backupOriginals();
+    savedBox   = dwread(PLACE_BOX + UID_ENGBAY * 4);
+    savedGroup = bread(GROUP + UID_ENGBAY);
+    bwrite(PLAYER_T + 36, 2);
+
+    for (var i = 0; i < 3; i++) {
+        var x = 768 + 256 * i;
+        boxLoc(LOC_WORK, x,   48, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x,  400, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x,  720, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 1040, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    makeInvincible(spawnU(UID_DEPOT, P1, 256, 672));
+    makeInvincible(spawnU(UID_DEPOT, P2, 384, 672));
+    startScene1();
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var j = 0;
+    var k = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_J) != 0) j = 1;
+    if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (j != 0 && prevJ == 0) startScene1();
+    else if (k != 0 && prevK == 0) startScene2();
+    else if (l != 0 && prevL == 0) {
+        resets += 1;
+        if (scene == 1) startScene1();
+        else            startScene2();
+    }
+    prevJ = j; prevK = k; prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    sTick += 1;
+    if (boxWait > 0) {
+        boxWait -= 1;
+        if (boxWait == 0) {
+            dwwrite(PLACE_BOX + UID_ENGBAY * 4, savedBox);
+            bwrite(GROUP + UID_ENGBAY, savedGroup);
+        }
+    }
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (scene == 1) stepScene1();
+    else            stepScene2();
+}
+
+function observe() {
+    var stock = 0;
+    if (T.isStockType(UID_HYPERION) && T.isStockType(UID_TORRASQUE) && T.isStockType(UID_GANTRITHOR)) stock = 1;
+    SetDeaths(P8, SetTo, tick,           200);
+    SetDeaths(P8, SetTo, scene,          201);
+    SetDeaths(P8, SetTo, ready,          202);
+    SetDeaths(P8, SetTo, sTick,          203);
+    SetDeaths(P8, SetTo, T.isEnabled(),  204);
+    SetDeaths(P8, SetTo, stock,          205);
+    SetDeaths(P8, SetTo, jStep,          206);
+    SetDeaths(P8, SetTo, jTopAlive,      207);
+    SetDeaths(P8, SetTo, jBotAlive,      208);
+    SetDeaths(P8, SetTo, jOffDeaths,     209);
+    SetDeaths(P8, SetTo, jOnDeaths,      210);
+    SetDeaths(P8, SetTo, jTopSnow,       211);
+    SetDeaths(P8, SetTo, jDone,          212);
+    SetDeaths(P8, SetTo, kAlive,         213);
+    SetDeaths(P8, SetTo, kStage,         214);
+    SetDeaths(P8, SetTo, kOuter,         215);
+    SetDeaths(P8, SetTo, kMid,           216);
+    SetDeaths(P8, SetTo, kCenter,        217);
+    SetDeaths(P8, SetTo, kOrderOk,       218);
+    SetDeaths(P8, SetTo, kBare,          219);
+    SetDeaths(P8, SetTo, kDone,          220);
+    SetDeaths(P8, SetTo, invDeaths,      221);
+    SetDeaths(P8, SetTo, kBareMask,      222);
+    SetDeaths(P8, SetTo, kEnd,           223);
+    SetDeaths(P8, SetTo, kMinGap,        224);
+    SetDeaths(P8, SetTo, restoredOk,     225);
+    SetDeaths(P8, SetTo, kProbe,         226);
+    SetDeaths(P8, SetTo, errors,         227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 1) {
+        hud.printfAt(9, "\x03All units are invincible \x04| Top: normal idle order, {}/3 alive | \x07Bottom: Larva idle order, {}/3 alive", jTopAlive, jBotAlive);
+        hud.printAt(10, "\x07[J] Leave the creep   \x04[K] Shrinking creep   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03All units are invincible \x04| The creep shrinks under them | \x07{}/7 alive", kAlive);
+        hud.printAt(10, "\x04[J] Leave the creep   \x07[K] Shrinking creep   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

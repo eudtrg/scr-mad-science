@@ -1,0 +1,459 @@
+// A boss made of six flying units of one player. Every unit carries a pile of images and its own color.
+//
+// 1) growImageList : the free image list is replaced by 600 map cells, enough for the whole boss.
+// 2) birth         : a body that ends by itself leaves the unit without a sprite. In that frame it
+//                    puts on a finished map sprite with an owner byte above 11 and is reborn as its
+//                    own type. The new sprite keeps the byte, so one color byte paints one part.
+// 3) casts         : a ground cast at its own feet hangs image 139 on the body. Image 139 and the
+//                    numbers after it borrow stock scripts meanwhile, so every cast adds one layer.
+//                    The images in between are made while the unit counts as cloaked, which keeps
+//                    them hidden for good.
+// 4) stepLatch     : the last bullet leaves a part with 0 hit points and order 0. The death itself
+//                    comes one frame later. Triggers run in between, take the unit off the active
+//                    list and make it invincible: it hangs there in its last pose, burnt black, and
+//                    every gun that aimed at it looks for the next target by itself.
+// 5) clearPart     : RemoveUnit gives every image back without playing a single death animation.
+
+const IMG_SCRIPT = 0x66EC48;    // Images.dat - Iscript ID (4B)
+const IMG_DRAW   = 0x669E28;    // Images.dat - Draw Function (1B)
+const IMG_CLOAK  = 0x667718;    // Images.dat - Draw If Cloaked (1B)
+const IMG_FULL   = 0x66D4D8;    // Images.dat - Use Full Iscript (1B)
+const BIRTH_IMG  = 0x6610B0;    // Units.dat - Construction Animation (4B)
+const CAST_AIM   = 0x664B00;    // Orders.dat - Use Weapon Targeting (1B)
+const CAST_ANIM  = 0x664D40;    // Orders.dat - Animation (1B)
+const CAST_TECH  = 0x664E00;    // Orders.dat - Tech Used (1B)
+const COLOR_CELL = 0x581D76;    // first color byte of owner 0, 8 bytes per owner
+const DONE_UNITS = 0x584DE4;    // finished units, 12 players per type
+const SPRITES    = 0x629D98;
+const NEXT_UNIT  = 0x628438;
+const FIRST_UNIT = 0x628430;
+const LIST_HEAD  = 0x57EB68;    // free image list
+const LIST_TAIL  = 0x57EB70;
+
+const LOC_FROM = $L("Location 1");
+const LOC_TO   = $L("Location 2");
+
+const INVINCIBLE = 0x04000000;
+const CLOAKED    = 0x00000100;
+const BURNT      = 168;         // almost black in the desert palette
+
+// ---------------------------------------------------------------- 1) longer image list
+const CELLS = 600;
+const cellBlock = Db(CELLS * 64);
+
+function linkCells() {
+    for (var i = 0; i < CELLS; i++) {
+        var p = cellBlock + i * 64;
+        if (i == 0) dwwrite(p, 0); else dwwrite(p, p - 64);
+        if (i == CELLS - 1) dwwrite(p + 4, 0); else dwwrite(p + 4, p + 64);
+    }
+}
+
+function growImageList() {
+    SetMemory(LIST_HEAD, SetTo, cellBlock);
+    SetMemory(LIST_TAIL, SetTo, cellBlock + (CELLS - 1) * 64);
+}
+
+// ---------------------------------------------------------------- color stamps
+const PARTS = 7;                // six parts of the boss and one part for the comparison
+const SEED_SPRITE = 367;
+const STAMP_OWNER = [18, 19, 24, 25, 30, 31, 36];
+const stampPtr = EUDArray(PARTS);
+const stampSet = EUDArray(PARTS);
+var sealed = 0;
+
+function findRange(a, b) {
+    for (var i = a; i < b; i++) {
+        var sp = SPRITES + i * 36;
+        if (wread(sp + 0x08) == SEED_SPRITE) {
+            for (var s = 0; s < PARTS; s++) {
+                if (bread(sp + 0x0A) == STAMP_OWNER[s]) stampPtr[s] = sp;
+            }
+        }
+    }
+}
+
+function findStamps() {
+    findRange(0, 100);
+    findRange(2400, 2500);
+}
+
+// A seed that finished playing sits inside the free list. Taking it out keeps it as a stamp forever.
+function sealStamps() {
+    for (var s = 0; s < PARTS; s++) {
+        var sp = stampPtr[s];
+        if (sp != 0 && stampSet[s] == 0) {
+            var a = dwread(sp);
+            var b = dwread(sp + 0x04);
+            if (a != 0 && b != 0) {
+                dwwrite(a + 0x04, b);
+                dwwrite(b, a);
+                dwwrite(sp, 0);
+                dwwrite(sp + 0x04, 0);
+                stampSet[s] = 1;
+                sealed += 1;
+            }
+        }
+    }
+}
+
+function paint(p, palette) {
+    bwrite(COLOR_CELL + 8 * STAMP_OWNER[p], palette);
+}
+
+// ---------------------------------------------------------------- borrowed tables
+const HOLD   = 289;     // stay forever
+const VANISH = 250;     // wait 2, end
+const BODY   = 156;     // fires at the ground in animation 2, hangs image 139 in animation 21
+const CAST   = 119;     // a ground cast order, borrowed to play animation 21
+const IDLE   = 2;
+const NOTHING = 23;
+
+// Written by a table generator. One row of numbers per cast: image number, script, 0 hidden / 1 shown / 2 glow.
+const SHAPES = 4;
+const USED = 33;
+const USED_ID = [12, 14, 18, 131, 138, 139, 140, 177, 178, 179, 180, 212, 213, 214, 215, 216, 217, 218, 219, 248, 257, 352,
+    353, 354, 355, 356, 357, 358, 359, 585, 586, 587, 955];
+const PLAN_FIRST = [0, 6, 13, 19, 25];
+const CAST_FROM = [0, 8, 17, 23, 30, 38, 47, 49, 54, 60, 67, 75, 84, 94, 104, 115, 127, 132, 138, 145, 150, 157,
+    165, 174, 184, 189];
+const CAST_MADE = [8, 9, 6, 7, 8, 9, 2, 5, 6, 7, 8, 9, 10, 16, 18, 20, 5, 6, 7, 5, 7, 8,
+    9, 10, 5];
+const NODE_ID = [139, 212, 213, 214, 215, 216, 217, 218, 139, 14, 212, 213, 214, 215, 216, 217, 218, 139, 138, 14, 355, 356,
+    357, 139, 138, 18, 14, 355, 356, 357, 139, 138, 18, 248, 14, 355, 356, 357, 139, 138, 18, 248, 257, 14,
+    355, 356, 357, 139, 140, 139, 138, 357, 358, 359, 139, 138, 18, 357, 358, 359, 139, 138, 18, 248, 357, 358,
+    359, 139, 138, 18, 248, 257, 357, 358, 359, 139, 138, 18, 248, 257, 14, 357, 358, 359, 139, 955, 12, 219,
+    131, 355, 356, 357, 358, 359, 139, 586, 585, 955, 12, 352, 353, 587, 354, 355, 139, 586, 585, 955, 138, 12,
+    352, 353, 587, 354, 355, 139, 586, 585, 955, 138, 18, 12, 352, 353, 587, 354, 355, 139, 352, 353, 354, 355,
+    139, 138, 352, 353, 354, 355, 139, 138, 18, 352, 353, 354, 355, 139, 177, 178, 179, 180, 139, 138, 18, 14,
+    357, 358, 359, 139, 138, 18, 248, 14, 357, 358, 359, 139, 138, 18, 248, 257, 14, 357, 358, 359, 139, 955,
+    12, 219, 131, 355, 356, 357, 358, 359, 139, 14, 357, 358, 359];
+const NODE_SCRIPT = [190, 151, 151, 151, 151, 151, 151, 289, 9, 190, 337, 337, 337, 337, 337, 337, 289, 156, 9, 211, 337, 213,
+    209, 156, 11, 9, 211, 337, 213, 209, 156, 11, 84, 9, 211, 337, 213, 209, 156, 11, 84, 86, 9, 211,
+    337, 213, 209, 337, 289, 156, 213, 337, 212, 210, 156, 11, 213, 337, 212, 210, 156, 11, 84, 213, 337, 212,
+    210, 156, 11, 84, 86, 213, 337, 212, 210, 156, 11, 84, 86, 9, 213, 337, 212, 210, 376, 16, 66, 146,
+    211, 151, 151, 151, 212, 210, 333, 289, 376, 16, 206, 151, 151, 376, 211, 208, 333, 289, 376, 156, 16, 206,
+    151, 151, 376, 211, 208, 333, 289, 376, 156, 11, 16, 206, 151, 151, 376, 211, 208, 206, 337, 337, 211, 208,
+    156, 206, 337, 337, 211, 208, 156, 11, 206, 337, 337, 211, 208, 174, 337, 337, 337, 289, 156, 11, 9, 213,
+    337, 212, 210, 156, 11, 84, 9, 213, 337, 212, 210, 156, 11, 84, 86, 9, 213, 337, 212, 210, 376, 16,
+    66, 146, 211, 151, 151, 151, 212, 210, 9, 213, 151, 212, 210];
+const NODE_KIND = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+    2, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0,
+    0, 1, 2, 0, 1, 0, 0, 0, 1, 2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 1,
+    2, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0,
+    0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 1, 2,
+    0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+    0, 1, 2, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0,
+    0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 1, 2];
+
+const keepScript = EUDArray(USED);
+const keepDraw   = EUDArray(USED);
+const keepCloak  = EUDArray(USED);
+const keepFull   = EUDArray(USED);
+var keepAim = 0;
+var keepAnim = 0;
+var keepTech = 0;
+var borrowed = 0;
+
+function rememberTables() {
+    for (var n = 0; n < USED; n++) {
+        var id = USED_ID[n];
+        keepScript[n] = dwread(IMG_SCRIPT + id * 4);
+        keepDraw[n] = bread(IMG_DRAW + id);
+        keepCloak[n] = bread(IMG_CLOAK + id);
+        keepFull[n] = bread(IMG_FULL + id);
+    }
+    keepAim = bread(CAST_AIM + CAST);
+    keepAnim = bread(CAST_ANIM + CAST);
+    keepTech = bread(CAST_TECH + CAST);
+}
+
+function hideAll() {
+    for (var n = 0; n < USED; n++) {
+        var id = USED_ID[n];
+        dwwrite(IMG_SCRIPT + id * 4, HOLD);
+        bwrite(IMG_DRAW + id, 0);
+        bwrite(IMG_CLOAK + id, 0);
+        bwrite(IMG_FULL + id, 0);
+    }
+    bwrite(CAST_AIM + CAST, 0);
+    bwrite(CAST_ANIM + CAST, 21);
+    bwrite(CAST_TECH + CAST, 44);    // no tech
+    borrowed = 1;
+}
+
+function giveBack() {
+    for (var n = 0; n < USED; n++) {
+        var id = USED_ID[n];
+        dwwrite(IMG_SCRIPT + id * 4, keepScript[n]);
+        bwrite(IMG_DRAW + id, keepDraw[n]);
+        bwrite(IMG_CLOAK + id, keepCloak[n]);
+        bwrite(IMG_FULL + id, keepFull[n]);
+    }
+    bwrite(CAST_AIM + CAST, keepAim);
+    bwrite(CAST_ANIM + CAST, keepAnim);
+    bwrite(CAST_TECH + CAST, keepTech);
+    borrowed = 0;
+}
+
+// The scripts of one cast: the way to the new layer stays hidden, the layer itself is shown.
+function plan(n) {
+    hideAll();
+    for (var i = CAST_FROM[n]; i < CAST_FROM[n + 1]; i++) {
+        var id = NODE_ID[i];
+        dwwrite(IMG_SCRIPT + id * 4, NODE_SCRIPT[i]);
+        if (NODE_KIND[i] != 0) bwrite(IMG_CLOAK + id, 1);
+        if (NODE_KIND[i] == 2) bwrite(IMG_DRAW + id, 9);
+    }
+}
+
+// ---------------------------------------------------------------- parts
+const FREE = 0;
+const NAKED = 1;        // made with a body that ends
+const REBORN = 2;       // order 42 given
+const GROWING = 3;
+const ALIVE = 4;
+const WRECK = 5;        // latched
+const GONE = 6;
+
+const unit   = EUDArray(PARTS);
+const kind   = EUDArray(PARTS);     // unit type
+const body   = EUDArray(PARTS);     // main image of that type
+const shape  = EUDArray(PARTS);     // which row of PLAN_FIRST
+const homeX  = EUDArray(PARTS);
+const homeY  = EUDArray(PARTS);
+const state  = EUDArray(PARTS);
+const layers = EUDArray(PARTS);     // casts finished
+const images = EUDArray(PARTS);
+const keepBirth = EUDArray(PARTS);
+const OWNER_NO = 1;                 // the boss belongs to P2
+
+var errors = 0;
+var retries = 0;
+var latches = 0;
+var casting = 9;        // shape whose cast is under way, 9 = none
+var turn = 0;
+var built = 0;          // 1 = every part is finished
+var building = 0;
+
+function definePart(p, uid, img, sh, x, y) {
+    kind[p] = uid; body[p] = img; shape[p] = sh; homeX[p] = x; homeY[p] = y;
+    state[p] = FREE; layers[p] = 0; images[p] = 0;
+}
+
+function boxAt(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+
+function birthAll() {
+    hideAll();
+    for (var p = 0; p < PARTS; p++) dwwrite(IMG_SCRIPT + body[p] * 4, VANISH);
+    for (var p = 0; p < PARTS; p++) {
+        boxAt(LOC_FROM, homeX[p], homeY[p] + 64, 8);
+        var u = dwread(NEXT_UNIT);
+        CreateUnit(1, kind[p], LOC_FROM, P2);
+        if (u == 0 || dwread(NEXT_UNIT) == u) { errors += 1; continue; }
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+        unit[p] = u;
+        state[p] = NAKED;
+    }
+    building = 1;
+    built = 0;
+}
+
+function wearStamp(p) {
+    var u = unit[p];
+    dwwrite(IMG_SCRIPT + body[p] * 4, BODY);
+    bwrite(IMG_FULL + body[p], 1);
+    dwwrite(u + 0x0C, stampPtr[p]);
+    wwrite(u + 0x98, kind[p]);
+    bwrite(u + 0xA4, 0);
+    bwrite(u + 0x4E, 2);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+    bwrite(u + 0x4D, 42);
+    state[p] = REBORN;
+}
+
+function settle(p) {
+    var u = unit[p];
+    if (dwread(u + 0x0C) == 0 || dwread(u + 0x0C) == stampPtr[p]) { errors += 1; state[p] = GONE; return; }
+    SetMemory(DONE_UNITS + kind[p] * 48 + OWNER_NO * 4, Subtract, 1);   // a reborn unit is counted twice
+    // Counting as cloaked hides every new image whose Draw If Cloaked is 0.
+    // Being reborn cleared the invincible flag, so it is set again.
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | CLOAKED | INVINCIBLE);
+    boxAt(LOC_FROM, wread(u + 0x28), wread(u + 0x2A), 2);
+    boxAt(LOC_TO, homeX[p], homeY[p], 16);
+    MoveUnit(1, kind[p], P2, LOC_FROM, LOC_TO);
+    dwwrite(u + 0x34, 0);       // no speed: it stays where it is
+    images[p] = 2;
+    state[p] = GROWING;
+}
+
+function attach(p) {
+    // Cast at its own feet, standing still. The last cast leaves a busy bit that blocks the next one.
+    var u = unit[p];
+    var here = dwread(u + 0x28);
+    dwwrite(u + 0x10, here);
+    dwwrite(u + 0x18, here);
+    dwwrite(u + 0x1C, here);
+    dwwrite(u + 0x58, here);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xF5);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x57, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, CAST);
+}
+
+// The busy bit is set in the step that starts the animation. Without it nothing was attached and
+// the same layer is cast again.
+function finish(p, n) {
+    var u = unit[p];
+    var started = bread(u + 0x20) & 8;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, NOTHING);
+    if (started == 0) { retries += 1; return; }
+    images[p] = images[p] + CAST_MADE[n];
+    layers[p] = layers[p] + 1;
+}
+
+const layerNo = EUDArray(SHAPES);     // layer that shape is working on
+
+// 1 when this part still waits for the layer its shape is working on
+function waits(p, s) {
+    if (state[p] != GROWING) return 0;
+    if (shape[p] != s) return 0;
+    var a = layers[p];
+    var b = layerNo[s];
+    if (a != b) return 0;
+    return 1;
+}
+
+function shapeOpen(s) {
+    var count = 0;
+    for (var p = 0; p < PARTS; p++) count += waits(p, s);
+    return count;
+}
+
+// Run once per frame. Parts of the same shape grow together, the shapes take turns.
+function stepBuild() {
+    if (building == 0) return;
+    var busy = 0;
+    for (var p = 0; p < PARTS; p++) {
+        if (state[p] == REBORN) {
+            settle(p);
+            dwwrite(BIRTH_IMG + kind[p] * 4, keepBirth[p]);
+            busy += 1;
+        }
+    }
+    for (var p = 0; p < PARTS; p++) {
+        if (state[p] == NAKED) {
+            busy += 1;
+            if (dwread(unit[p] + 0x0C) == 0) {
+                keepBirth[p] = dwread(BIRTH_IMG + kind[p] * 4);
+                wearStamp(p);
+            }
+        }
+    }
+    // The table cell goes to 0 only after every part has read it: two parts may share a type.
+    for (var p = 0; p < PARTS; p++) if (state[p] == REBORN) dwwrite(BIRTH_IMG + kind[p] * 4, 0);
+    if (busy != 0) return;
+
+    if (casting != 9) {
+        var n = PLAN_FIRST[casting] + layerNo[casting];
+        for (var p = 0; p < PARTS; p++) {
+            if (waits(p, casting) == 1) finish(p, n);
+        }
+        if (shapeOpen(casting) == 0) layerNo[casting] = layerNo[casting] + 1;
+        casting = 9;
+    }
+    for (var k = 0; k < SHAPES; k++) {
+        turn += 1;
+        if (turn >= SHAPES) turn = 0;
+        var next = PLAN_FIRST[turn] + layerNo[turn];
+        var end = PLAN_FIRST[turn + 1];
+        if (next < end) {
+            if (shapeOpen(turn) == 0) continue;
+            plan(next);
+            for (var p = 0; p < PARTS; p++) {
+                if (waits(p, turn) == 1) attach(p);
+            }
+            casting = turn;
+            return;
+        }
+    }
+    for (var p = 0; p < PARTS; p++) {
+        if (state[p] == GROWING) {
+            var u = unit[p];
+            // Visible again for everybody. The images made on the way keep their hidden flag.
+            dwwrite(u + 0xDC, dwread(u + 0xDC) & ~CLOAKED);
+            dwwrite(u + 0xE4, 0xFFFFFFFF);
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, NOTHING);
+            homeX[p] = wread(u + 0x28);
+            homeY[p] = wread(u + 0x2A);
+            state[p] = ALIVE;
+        }
+    }
+    giveBack();
+    building = 0;
+    built = 1;
+}
+
+function openPart(p) {
+    var u = unit[p];
+    if (state[p] == ALIVE) dwwrite(u + 0xDC, dwread(u + 0xDC) & ~INVINCIBLE);
+}
+
+// From now on the part looks for targets and fires by itself.
+function wakePart(p) {
+    var u = unit[p];
+    if (state[p] != ALIVE) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, IDLE);
+}
+
+function wearsColor(p) {
+    if (state[p] < GROWING || state[p] > WRECK) return 0;
+    if (bread(dwread(unit[p] + 0x0C) + 0x0A) == STAMP_OWNER[p]) return 1;
+    return 0;
+}
+
+// ---------------------------------------------------------------- 4) the latch
+// Off the active list nothing updates the unit any more: no death, no animation, no movement.
+function unlink(u) {
+    var a = dwread(u);
+    var b = dwread(u + 0x04);
+    if (b == 0) { errors += 1; return 0; }      // the last unit of the list stays
+    if (a == 0) dwwrite(FIRST_UNIT, b); else dwwrite(a + 0x04, b);
+    dwwrite(b, a);
+    dwwrite(u, 0);
+    dwwrite(u + 0x04, 0);
+    return 1;
+}
+
+// Run every frame. Returns 1 when this part was latched right now.
+function stepLatch(p) {
+    if (state[p] != ALIVE) return 0;
+    var u = unit[p];
+    if (dwread(u + 0x08) != 0 || bread(u + 0x4D) != 0) return 0;
+    if (unlink(u) == 0) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+    dwwrite(u + 0x08, 256);
+    bwrite(u + 0x4D, NOTHING);
+    paint(p, BURNT);
+    state[p] = WRECK;
+    latches += 1;
+    return 1;
+}
+
+// ---------------------------------------------------------------- 5) one line gives everything back
+function clearPart(p) {
+    if (unit[p] == 0) return;
+    if (state[p] == ALIVE || state[p] == WRECK) {
+        boxAt(LOC_FROM, homeX[p], homeY[p], 2);
+        RemoveUnitAt(1, kind[p], LOC_FROM, P2);
+    }
+    state[p] = GONE;
+    unit[p] = 0;
+}

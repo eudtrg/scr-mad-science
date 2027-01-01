@@ -1,0 +1,8 @@
+[main]
+input: crossrace-addon-dock-nexus-hatchery-base.scx
+output: crossrace-addon-dock-nexus-hatchery.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

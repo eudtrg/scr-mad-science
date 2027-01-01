@@ -1,0 +1,358 @@
+// Two identical halves: one burrowed blue Defiler, six Zerglings, two red Marine groups.
+//   Left  : ordinary burrowed Defiler. Its card only offers Unburrow.
+//   Right : Defiler that went through tech.eps once. Its spell buttons are lit underground.
+//   [L]   : reset
+// The spells come from the player's own clicks. The stage only sends the Zerglings of both halves
+// at the same moment, once the right Defiler has cast its cloud and is hidden again.
+//
+// Half separation: the left Marines and Zerglings belong to a second red and a second blue player, so
+// units of one half never see an enemy in the other one. Both Defilers belong to the same human player.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_HOME = $L("Location 2");
+const LOC_LANE = $L("Location 3");
+
+const NEXT_UNIT  = 0x628438;
+const FIRST_UNIT = 0x628430;
+const VK_ARRAY   = 0x596A18;
+const PLAYER_T   = 0x57EEE8;      // 36 bytes per player, 2 = human
+const UPGRADES   = 0x58D2B0;      // 46 bytes per player
+const KEY_L      = 0x4C;
+
+const UID_MARINE   = 0;
+const UID_LING     = 37;
+const UID_DEFILER  = 46;
+const UID_REVEALER = 101;
+const UID_SWARM    = 202;
+const UPG_DEFILER_ENERGY = 32;    // 250 energy: one Dark Swarm and one Plague
+
+const ORDER_HOLD    = 107;
+const ORDER_HIDDEN  = 117;
+const ORDER_POP     = 118;
+const FULL_ENERGY   = 250;
+const DEFILER_HP    = 80 * 256;
+
+// Screen (sx, sy) = world - (OX, OY). Right half = left half + 336.
+const OX = 720;
+const OY = 640;
+const HALF_W = 336;
+const HID_X = 160;                // off-screen caster
+const HID_Y = 1376;
+
+// The home region of the right Defiler is 96 x 128 px around this point. It burrows somewhere inside.
+const DEF_X = 48;
+const DEF_Y = 192;
+const LINGS = 6;
+const G1 = 6;
+const G2 = 4;
+const LING_X = [24, 50, 76, 24, 50, 76];
+const LING_Y = [46, 46, 46, 78, 78, 78];
+const G1_X = [236, 262, 236, 262, 236, 262];
+const G1_Y = [48, 48, 76, 76, 104, 104];
+const G2_X = [240, 268, 240, 268];
+const G2_Y = [200, 200, 226, 226];
+
+// One table for all small units. Inside each block the left half comes first.
+const AT_LING = 0;
+const AT_NEAR = 12;
+const AT_FAR  = 24;
+const units = EUDArray(32);
+const hud   = StringBuffer(1024);
+
+var tick, sTick, runs, errors, camLeft, prevL, ready;
+var silencer, quietStep, quietAt, bindStep;
+var defL, defR, hidL, hidR, wasHid, lastE, lastEL, castsL;
+var pops, hides, swarms, plagues, popOrders, launched, held;
+var lingL, lingR, nearL, nearR, farL, farR, plagued, plaguedMax, hurtR;
+var fPop1, fCast1, fHide1, fPop2, fCast2, fHide2, fClear, done;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, OX + 320, OY + 192, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function relate(a, b, how) {
+    const cp = getcurpl();
+    setcurpl(a);
+    if (how == 0) SetAllianceStatus(b, Enemy);
+    else SetAllianceStatus(b, Ally);
+    setcurpl(b);
+    if (how == 0) SetAllianceStatus(a, Enemy);
+    else SetAllianceStatus(a, Ally);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function spawnBurrowedDefiler(x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnitWithProperties(1, UID_DEFILER, LOC_WORK, P1, UnitProperty(burrowed=True));
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function clearClouds() {
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (T.getUid(u) == UID_SWARM) wwrite(u + 0x110, 1);
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+}
+
+function startRun() {
+    RemoveUnit(UID_LING, P1);
+    RemoveUnit(UID_DEFILER, P1);
+    RemoveUnit(UID_MARINE, P2);
+    RemoveUnit(UID_LING, P4);
+    RemoveUnit(UID_MARINE, P3);
+    if (quietStep < 4) quietStep = 0;  // reset before the off-screen cast was done: start it over
+    clearClouds();
+    relate(P1, P2, 1);                // the right Marines turn hostile once the right Defiler is hidden
+    sTick = 0; ready = 0; camLeft = 4; bindStep = 0; launched = 0; held = 0; done = 0;
+    pops = 0; hides = 0; swarms = 0; plagues = 0; popOrders = 0; castsL = 0;
+    wasHid = 0; hidL = 0; hidR = 0; plagued = 0; plaguedMax = 0; hurtR = 0;
+    fPop1 = 0; fCast1 = 0; fHide1 = 0; fPop2 = 0; fCast2 = 0; fHide2 = 0; fClear = 0;
+    for (var s = 0; s < 2; s++) {
+        var hx = OX + HALF_W * s;
+        var blue = 3;
+        var red = 2;
+        if (s == 1) { blue = 0; red = 1; }
+        for (var i = 0; i < LINGS; i++) units[AT_LING + s * LINGS + i] = spawnU(UID_LING, blue, hx + LING_X[i], OY + LING_Y[i]);
+        for (var j = 0; j < G1; j++) units[AT_NEAR + s * G1 + j] = spawnU(UID_MARINE, red, hx + G1_X[j], OY + G1_Y[j]);
+        for (var k = 0; k < G2; k++) units[AT_FAR + s * G2 + k] = spawnU(UID_MARINE, red, hx + G2_X[k], OY + G2_Y[k]);
+    }
+    defL = spawnBurrowedDefiler(OX + DEF_X, OY + DEF_Y);
+    defR = spawnU(UID_DEFILER, P1, OX + HALF_W + DEF_X, OY + DEF_Y);
+    wwrite(defL + 0xA2, FULL_ENERGY * 256);
+    wwrite(defR + 0xA2, FULL_ENERGY * 256);
+    lastE = FULL_ENERGY;
+    lastEL = FULL_ENERGY;
+    runs += 1;
+    aimCamera();
+}
+
+// Everybody stands still until the Zerglings are sent, so both halves keep the same picture.
+function holdAll(first, n, uid) {
+    for (var i = first; i < first + n; i++) {
+        var u = units[i];
+        if (T.isAlive(u)) {
+            if (T.getUid(u) == uid) {
+                bwrite(u + 0x4E, 0);
+                bwrite(u + 0x4D, ORDER_HOLD);
+            }
+        }
+    }
+}
+
+// Once per map: an off-screen Defiler of the same player is bound first and casts one cloud there.
+function quietAutocast() {
+    if (quietStep == 0) {
+        silencer = spawnU(UID_DEFILER, P1, HID_X, HID_Y);
+        wwrite(silencer + 0xA2, 200 * 256);
+        quietStep = 1;
+    } else if (quietStep == 1) {
+        if (T.hasDarkTemplar(P1)) errors += 1;
+        if (T.beginBind(silencer) == 0) errors += 1;
+        boxLoc(LOC_HOME, HID_X, HID_Y, 8);
+        if (T.runBind(P1, LOC_HOME) == 0) errors += 1;
+        quietStep = 2;
+    } else if (quietStep == 2) {
+        if (T.finishBind(silencer) == 0) errors += 1;
+        if (T.castSwarmAt(silencer, HID_X + 96, HID_Y) == 0) errors += 1;
+        quietAt = tick;
+        quietStep = 3;
+    } else if (quietStep == 3) {
+        if (T.getEnergy(silencer) <= 110) quietStep = 4;
+        else if (tick == quietAt + 120) errors += 1;
+    }
+}
+
+// The whole technique on this stage: two calls on one frame, one call on the next.
+function bindRight() {
+    if (bindStep == 0) {
+        if (T.hasDarkTemplar(P1)) errors += 1;
+        if (T.beginBind(defR) == 0) errors += 1;
+        boxLoc(LOC_HOME, OX + HALF_W + DEF_X, OY + DEF_Y, 8);
+        if (T.runBind(P1, LOC_HOME) == 0) errors += 1;
+        bindStep = 1;
+    } else if (bindStep == 1) {
+        if (T.finishBind(defR) == 0) errors += 1;
+        bindStep = 2;
+    }
+}
+
+function sendLings(s) {
+    var hx = OX + HALF_W * s;
+    setloc(LOC_WORK, hx, OY + 20, hx + 110, OY + 108);
+    boxLoc(LOC_LANE, hx + 236, OY + 76, 16);
+    if (s == 0) Order(UID_LING, P4, LOC_WORK, Attack, LOC_LANE);
+    else Order(UID_LING, P1, LOC_WORK, Attack, LOC_LANE);
+}
+
+function countAlive(first, n, uid) {
+    var c = 0;
+    for (var i = first; i < first + n; i++) {
+        if (T.isAlive(units[i])) {
+            if (T.getUid(units[i]) == uid) c += 1;
+        }
+    }
+    return c;
+}
+
+function measure() {
+    lingL = countAlive(AT_LING, LINGS, UID_LING);
+    lingR = countAlive(AT_LING + LINGS, LINGS, UID_LING);
+    nearL = countAlive(AT_NEAR, G1, UID_MARINE);
+    nearR = countAlive(AT_NEAR + G1, G1, UID_MARINE);
+    farL = countAlive(AT_FAR, G2, UID_MARINE);
+    farR = countAlive(AT_FAR + G2, G2, UID_MARINE);
+    plagued = 0;
+    for (var i = AT_FAR + G2; i < AT_FAR + G2 * 2; i++) {
+        if (T.isAlive(units[i])) {
+            if (bread(units[i] + 0x11A) != 0) plagued += 1;
+        }
+    }
+    if (plagued > plaguedMax) plaguedMax = plagued;
+
+    hidL = T.isBurrowed(defL);
+    var el = T.getEnergy(defL);
+    if (el + 50 < lastEL) castsL += 1;
+    lastEL = el;
+
+    if (T.isAlive(defR) == 0) { hurtR = 1; hidR = 0; return; }
+    if (dwread(defR + 0x08) < DEFILER_HP) hurtR = 1;
+    hidR = 0;
+    if (T.isBurrowed(defR)) {
+        if (T.getOrder(defR) == ORDER_HIDDEN) hidR = 1;
+    }
+    var e = T.getEnergy(defR);
+    if (ready == 0) {
+        if (bindStep == 2 && hidR != 0 && hidL != 0) { ready = 1; wasHid = 1; relate(P1, P2, 0); }
+        lastE = e;
+        return;
+    }
+    if (T.getOrder(defR) == ORDER_POP) popOrders += 1;
+    if (T.isBurrowed(defR) == 0 && wasHid != 0) {
+        wasHid = 0;
+        pops += 1;
+        if (pops == 1) fPop1 = sTick;
+        if (pops == 2) fPop2 = sTick;
+    }
+    if (e + 140 < lastE) { plagues += 1; if (fCast2 == 0) fCast2 = sTick; }
+    else if (e + 90 < lastE) { swarms += 1; if (fCast1 == 0) fCast1 = sTick; }
+    lastE = e;
+    if (hidR != 0 && wasHid == 0) {
+        wasHid = 1;
+        hides += 1;
+        if (hides == 1) fHide1 = sTick;
+        if (hides == 2) fHide2 = sTick;
+    }
+    if (fClear == 0 && nearR == 0) fClear = sTick;
+    if (fHide2 != 0 && plaguedMax != 0) done = 1;
+}
+
+function initStage() {
+    for (var p = 0; p < 4; p++) bwrite(PLAYER_T + 36 * p, 2);
+    relate(P3, P4, 0);
+    relate(P1, P3, 1);
+    relate(P1, P4, 1);
+    relate(P2, P3, 1);
+    relate(P2, P4, 1);
+    T.openDefilerTech(P1);
+    bwrite(UPGRADES + UPG_DEFILER_ENERGY, 1);
+    for (var i = 0; i < 3; i++) {
+        var x = OX + 64 + 256 * i;
+        boxLoc(LOC_WORK, x, OY - 40, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, OY + 312, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    startRun();
+}
+
+function stepStage() {
+    tick += 1;
+    sTick += 1;
+    if (getuserplayerid() == 0) {
+        var l = 0;
+        if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+        if (l != 0 && prevL == 0) startRun();
+        prevL = l;
+    }
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick == 2) { holdAll(AT_LING, LINGS * 2, UID_LING); holdAll(AT_NEAR, G1 * 2, UID_MARINE); holdAll(AT_FAR, G2 * 2, UID_MARINE); }
+    if (sTick >= 3) {
+        if (quietStep < 4) quietAutocast();
+        else if (bindStep < 2) bindRight();
+    }
+    measure();
+    if (launched == 0 && swarms != 0 && hides != 0) {
+        launched = sTick;
+        sendLings(0);
+        sendLings(1);
+    }
+    if (held == 0 && launched != 0 && nearR == 0) {
+        held = 1;
+        holdAll(AT_LING, LINGS * 2, UID_LING);
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,       200);
+    SetDeaths(P8, SetTo, runs,       201);
+    SetDeaths(P8, SetTo, ready,      202);
+    SetDeaths(P8, SetTo, sTick,      203);
+    SetDeaths(P8, SetTo, hidL,       204);
+    SetDeaths(P8, SetTo, hidR,       205);
+    SetDeaths(P8, SetTo, castsL,     206);
+    SetDeaths(P8, SetTo, swarms,     207);
+    SetDeaths(P8, SetTo, plagues,    208);
+    SetDeaths(P8, SetTo, pops,       209);
+    SetDeaths(P8, SetTo, hides,      210);
+    SetDeaths(P8, SetTo, popOrders,  211);
+    SetDeaths(P8, SetTo, lingL,      212);
+    SetDeaths(P8, SetTo, lingR,      213);
+    SetDeaths(P8, SetTo, nearL,      214);
+    SetDeaths(P8, SetTo, nearR,      215);
+    SetDeaths(P8, SetTo, farR,       216);
+    SetDeaths(P8, SetTo, plaguedMax, 217);
+    SetDeaths(P8, SetTo, hurtR,      218);
+    SetDeaths(P8, SetTo, fPop1,      219);
+    SetDeaths(P8, SetTo, fCast1,     220);
+    SetDeaths(P8, SetTo, fHide1,     221);
+    SetDeaths(P8, SetTo, fClear,     222);
+    SetDeaths(P8, SetTo, fPop2,      223);
+    SetDeaths(P8, SetTo, fCast2,     224);
+    SetDeaths(P8, SetTo, fHide2,     225);
+    SetDeaths(P8, SetTo, done,       226);
+    SetDeaths(P8, SetTo, errors,     227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x04Left: ordinary burrowed Defiler   \x03| \x07Right: casts from underground, then hides again");
+    hud.printAt(10, "\x04Select a Defiler, pick Dark Swarm or Plague, click once   \x07[L] Reset");
+    setcurpl(cp);
+}

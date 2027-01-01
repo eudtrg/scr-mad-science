@@ -1,0 +1,99 @@
+// Pylon psi-provider list head decapitation (one-time 8-byte sever, zero per-frame loop).
+//
+// Active pylons are linked into a doubly-linked global provider list via two CUnit fields:
+//   - prev provider link (+0xF8)
+//   - next provider link (+0xFC)
+// Each newly initialized pylon is prepended at the head of this list. When an isolated fuse pylon
+// is created last, it becomes the list head pointing to the intact fortress pylons behind it.
+//
+// Once initial power propagation finishes, severing the single edge between the head fuse pylon
+// and its immediate successor writes exactly 8 bytes once:
+//   - fuse->next = 0
+//   - next->prev = 0  (cleanly protects the detached tail if those pylons are ever removed)
+//
+// No runtime trigger touches the grid again. The moment the isolated fuse pylon is destroyed,
+// the engine removes the head and advances the global list head to fuse->next (NULL), then runs
+// a full power refresh across every Protoss structure. Every building beside the five surviving
+// old pylons loses power simultaneously and permanently until a brand-new pylon is warped in,
+// which becomes the new list head and powers only structures inside its own radius.
+
+const FLAG_COMPLETED = 0x00000001;
+const FLAG_UNPOWERED = 0x00000400;
+
+const PYLON_UID = 156;
+const UNITS_BUILD_TIME_BASE = 0x660428; // 2-byte build time per unit ID
+
+var savedPylonBuildTime = 0;
+var hasSavedBuildTime   = 0;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Verifies that `fusePylon` sits at the exact head of the psi-provider list (prev == 0)
+// and links directly to `nextPylon` (fuse->next == next && next->prev == fuse).
+function isFuseHead(fusePylon, nextPylon) {
+    if (!isAliveUnit(fusePylon) || !isAliveUnit(nextPylon)) return 0;
+    if (dwread(fusePylon + 0xF8) != 0) return 0;
+    if (dwread(fusePylon + 0xFC) != nextPylon) return 0;
+    if (dwread(nextPylon + 0xF8) != fusePylon) return 0;
+    return 1;
+}
+
+// One-time 8-byte sever between the head fuse pylon and the surviving pylon chain behind it.
+function severFuseHead(fusePylon, nextPylon) {
+    if (!isFuseHead(fusePylon, nextPylon)) return 0;
+    dwwrite(fusePylon + 0xFC, 0);
+    dwwrite(nextPylon + 0xF8, 0);
+    return 1;
+}
+
+// Confirms the head link was cleanly severed without leaving a dangling back-pointer.
+function isFuseSevered(fusePylon, nextPylon) {
+    if (!isAliveUnit(fusePylon) || !isAliveUnit(nextPylon)) return 0;
+    if (dwread(fusePylon + 0xF8) != 0) return 0;
+    if (dwread(fusePylon + 0xFC) != 0) return 0;
+    if (dwread(nextPylon + 0xF8) != 0) return 0;
+    return 1;
+}
+
+function isPowered(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_UNPOWERED) != 0) return 0;
+    return 1;
+}
+
+function isUnpowered(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_UNPOWERED) == 0) return 0;
+    return 1;
+}
+
+function isCompletedPylon(u) {
+    if (!isAliveUnit(u)) return 0;
+    if (wread(u + 0x64) != PYLON_UID) return 0;
+    if ((dwread(u + 0xDC) & FLAG_COMPLETED) == 0) return 0;
+    return 1;
+}
+
+function savePylonBuildTime() {
+    if (hasSavedBuildTime == 0) {
+        savedPylonBuildTime = wread(UNITS_BUILD_TIME_BASE + PYLON_UID * 2);
+        hasSavedBuildTime = 1;
+    }
+}
+
+function setPylonBuildTime(frames) {
+    savePylonBuildTime();
+    wwrite(UNITS_BUILD_TIME_BASE + PYLON_UID * 2, frames);
+}
+
+function restorePylonBuildTime() {
+    if (hasSavedBuildTime != 0) {
+        wwrite(UNITS_BUILD_TIME_BASE + PYLON_UID * 2, savedPylonBuildTime);
+    }
+}

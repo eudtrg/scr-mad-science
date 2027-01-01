@@ -1,0 +1,8 @@
+[main]
+input: order162-friendly-fire-ally-betrayal-base.scx
+output: order162-friendly-fire-ally-betrayal.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

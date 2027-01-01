@@ -1,0 +1,149 @@
+// 1997 Unused Debug-Frame Portrait #61 ("nbiker") + 0 KB Orphan CASC Voice Vault.
+//
+// 1) Portrait #61 (units.dat[39], logical 0x662F88 + uid * 2, 2B):
+//    Unused by all 228 unit types and the sole portrait directory omitted from the 4K HD
+//    remaster pack. Assigning portrait ID 61 to Jim Raynor (Vulture, uid=19) falls back
+//    to the original 1997 60x56 low-res cyborg clips (nbifid00..03 Idle / nbitlk00..02
+//    Talking) with developer debug stamps ("F 00".."F 03" / "T 00".."T 02") burned into
+//    the top-right corner. Writing 1 to the local UI refresh flag (0x68AC74, write-only)
+//    triggers immediate console portrait redraw without re-clicking the selected unit.
+//
+// 2) 0 KB Orphan CASC Voice Vault (PlayWAV + TalkingPortrait + MinimapPing):
+//    Five cut/unused WAV files reside inside the installed game archive with zero entries
+//    in the numbered sound table (sfx.json), so normal unit speech or ReadySound can never
+//    play them. When Game+0x154 (campaign index, logical 0x57F244) == 0, trigger PlayWAV
+//    streams the exact "sound\\..." archive path directly with 0 KB embedded in the map MPQ,
+//    paired with TalkingPortrait(19, durationMs) to flip portrait #61 cleanly between
+//    Idle ("F 00") and Talking ("T 00") lip-sync and MinimapPing for radar feedback.
+
+const PORTRAIT_TBL     = 0x662F88;  // units.dat[39] Portrait ID (2B x 228)
+const PORTRAIT_REFRESH = 0x68AC74;  // 1B local console portrait refresh flag (write-only)
+const CAMPAIGN_INDEX   = 0x57F244;  // Game+0x154 (must stay 0 for direct sound\ archive path)
+
+const PORTRAIT_NBIKER  = 61;        // Unused 1997 nbiker portrait ("F 00..03" / "T 00..02")
+const UNIT_COUNT       = 228;
+const UID_RAYNOR_V     = 19;        // Jim Raynor (Vulture) -> stock 4K HD portrait 13
+
+var hasSaved           = 0;
+var origRaynorPortrait = 13;
+var refreshCount       = 0;
+var broadcastCount     = 0;
+var seenTrackMask      = 0;
+var lastTrackId        = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getCampaignIndex() {
+    return wread(CAMPAIGN_INDEX);
+}
+
+function getPortraitId(uid) {
+    if (uid >= UNIT_COUNT) return 0;
+    return wread(PORTRAIT_TBL + uid * 2);
+}
+
+function saveOriginal() {
+    if (hasSaved != 0) return 1;
+    origRaynorPortrait = wread(PORTRAIT_TBL + UID_RAYNOR_V * 2);
+    hasSaved = 1;
+    return 1;
+}
+
+function requestPortraitRefresh() {
+    bwrite(PORTRAIT_REFRESH, 1);
+    refreshCount += 1;
+}
+
+function applyNbikerPortrait() {
+    saveOriginal();
+    wwrite(PORTRAIT_TBL + UID_RAYNOR_V * 2, PORTRAIT_NBIKER);
+    requestPortraitRefresh();
+    return 1;
+}
+
+function restoreOriginal() {
+    if (hasSaved == 0) return 0;
+    wwrite(PORTRAIT_TBL + UID_RAYNOR_V * 2, origRaynorPortrait);
+    requestPortraitRefresh();
+    return 1;
+}
+
+function isNbikerActive() {
+    return (wread(PORTRAIT_TBL + UID_RAYNOR_V * 2) == PORTRAIT_NBIKER) ? 1 : 0;
+}
+
+function isRestored() {
+    if (hasSaved == 0) return 0;
+    return (wread(PORTRAIT_TBL + UID_RAYNOR_V * 2) == origRaynorPortrait) ? 1 : 0;
+}
+
+function getOriginalPortrait() {
+    return origRaynorPortrait;
+}
+
+// Fire one 0 KB orphan archive WAV broadcast with portrait #61 Talking lip-sync + radar ping.
+// Track 1: sound\terran\raynorv\urvdth00.wav  (1.962s, cut Raynor Vulture death)
+// Track 2: sound\terran\frigate\shoot2.wav    (1.187s, 1997 Alpha Frigate cannon)
+// Track 3: sound\zerg\overlord\zovpss01.wav   (1.559s, sealed Overlord pissed #1)
+// Track 4: sound\protoss\arbiter\pabyes03.wav (2.084s, cut Arbiter "For the Conclave.")
+// Track 5: sound\misc\ptesum00.wav            (2.844s, cut Protoss Templar Summon)
+function fireVaultBroadcast(pingLoc, trackId, durationMs) {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    TalkingPortrait(UID_RAYNOR_V, durationMs);
+    MinimapPing(pingLoc);
+    if (trackId == 1) {
+        PlayWAV("sound\\terran\\raynorv\\urvdth00.wav");
+        seenTrackMask |= 1;
+    } else if (trackId == 2) {
+        PlayWAV("sound\\terran\\frigate\\shoot2.wav");
+        seenTrackMask |= 2;
+    } else if (trackId == 3) {
+        PlayWAV("sound\\zerg\\overlord\\zovpss01.wav");
+        seenTrackMask |= 4;
+    } else if (trackId == 4) {
+        PlayWAV("sound\\protoss\\arbiter\\pabyes03.wav");
+        seenTrackMask |= 8;
+    } else if (trackId == 5) {
+        PlayWAV("sound\\misc\\ptesum00.wav");
+        seenTrackMask |= 16;
+    }
+    setcurpl(cp);
+    broadcastCount += 1;
+    lastTrackId = trackId;
+    return 1;
+}
+
+function clearTalkingPortrait() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    TalkingPortrait(UID_RAYNOR_V, 1);
+    setcurpl(cp);
+    return 1;
+}
+
+function resetBroadcastStats() {
+    broadcastCount = 0;
+    seenTrackMask = 0;
+    lastTrackId = 0;
+}
+
+function getRefreshCount() {
+    return refreshCount;
+}
+
+function getBroadcastCount() {
+    return broadcastCount;
+}
+
+function getSeenTrackMask() {
+    return seenTrackMask;
+}
+
+function getLastTrackId() {
+    return lastTrackId;
+}

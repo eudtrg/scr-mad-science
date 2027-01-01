@@ -1,0 +1,772 @@
+// Three-act clean weapons-range showcase on dark Installation floor (zero blood, zero shields, zero roof fire):
+//   Left  (Vanilla): 3 outdoor Firebats + 2 outdoor Marines firing stock golden-orange flames & sparks
+//                    eastward across clean dark metal into passive Blue Vulture mechanical targets.
+//   Right (Beta 4K): 1 centered Hero Bunker (3 Firebats + 1 Hero Marine, 350/350 HP) firing 1997 unused
+//                    4K HD neon green plasma flamethrower, liquid plasma drips, and green impact bursts
+//                    across spotless dark metal into clean Blue Vulture targets around a 360-degree ring.
+//   Act 1 (0..5s)  : Direct horizontal orange-vs-neon-green complementary clash across clean dark floor.
+//   Act 2 (5..10.5s): 360-degree clockwise lighthouse sweep through all 8 compass octants (N->NE->E->SE->S->SW->W->NW).
+//   Act 3 (10.5..16s): User clicks Hero Bunker + Command Card Unload All -> the exact same 3 Firebats step
+//                    outside and immediately revert to stock golden-orange fire on the exact same targets.
+import tech as T;
+
+const WORK = $L("Location 1");
+
+// Camera framing: screen_x = 320 + (wx - 1024), screen_y = 192 + (wy - 1008).
+// 960x720 safe playfield y=42..380 -> screen_y 28..253 -> world_y in [844..1069].
+const CAM_X = 1024;
+const CAM_Y = 1008;
+
+// Pre-placed Hero Bunker in base.scx (3x2 tile-aligned on Installation metal floor).
+//   Hero Bunker: (1168, 960) -> screen (464, 144), video (696, 216)
+const B1_X = 1168;
+const B1_Y = 960;
+
+// Left outdoor vanilla squad (3 Firebats + 2 Marines facing East, distance 350px from Hero Bunker -> zero cross-fire).
+const L_CNT = 5;
+const L_UID = [32, 32, 32, 0, 0];
+const L_X   = [764, 764, 764, 736, 736];
+const L_Y   = [920, 960, 1000, 940, 980];
+
+// Left shooting-gallery Vulture target slots (54px center-to-center -> 27px spotless dark metal corridor).
+const L_TGT_CNT = 3;
+const L_TGT_X   = [818, 818, 818];
+const L_TGT_Y   = [920, 960, 1000];
+
+// Hero Bunker garrison: 3 Firebats (massive 256x256 neon green plasma) + 1 Hero Marine (PlasDrip + PDripHit).
+const B1_UID   = [32, 32, 32, 20];
+const BOARD_DX = [0, 0, 88, 88];  // minus 44 -> -44, -44, +44, +44
+const BOARD_DY = [0, 20, 0, 20];  // minus 10 -> -10, +10, -10, +10
+
+// Act 3 South firing-line Vulture target slots (within both Bunker & freshly unloaded outdoor Firebat range).
+const A3_TGT_CNT = 3;
+const A3_TGT_X   = [1132, 1168, 1204];
+const A3_TGT_Y   = [1022, 1026, 1022];
+
+// Unit IDs
+const UID_MARINE   = 0;
+const UID_VULTURE  = 2;
+const UID_RAYNOR   = 20;
+const UID_FIREBAT  = 32;
+const UID_REVEALER = 101;
+const UID_BUNKER   = 125;
+const UID_TBEACON  = 195;
+const UID_PBEACON  = 196;
+
+// Orders & Flags
+const ORD_ATTACK   = 10;
+const ORD_NOTHING  = 23;
+const ORD_ENTER_TR = 92;
+const ORD_HOLD     = 107;
+const ORD_UNLOAD   = 111;
+const INVINCIBLE   = 0x04000000;
+
+// Standard logical memory addresses
+const FIRST_UNIT  = 0x628430;
+const NEXT_UNIT   = 0x628438;
+const SEL_P1      = 0x6284E8;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8;
+
+// Stage acts
+const ACT_BOOT  = 0;
+const ACT_1     = 1;
+const ACT_2     = 2;
+const ACT_3     = 3;
+const ACT_DONE  = 4;
+const ACT_STOCK = 5;
+
+const R_ENEMY_MAX = 40;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Actors & cooldown tracking
+var bunker1 = 0;
+
+const lSquad  = EUDArray(L_CNT);
+const lPrevCd = EUDArray(L_CNT);
+
+const b1Crew   = EUDArray(4);
+const b1PrevCd = EUDArray(4);
+
+// Left auto-respawning clean Vulture targets
+const lTargets   = EUDArray(L_TGT_CNT);
+const lTgtLive   = EUDArray(L_TGT_CNT);
+const lTgtCd     = EUDArray(L_TGT_CNT);
+
+// Right clean Vulture targets (Acts 1 & 2 ring + Act 3 South line)
+const rEnemies   = EUDArray(R_ENEMY_MAX);
+const rEnemyLive = EUDArray(R_ENEMY_MAX);
+var rEnemyNext   = 0;
+
+// Act 3 South auto-respawning target slots (for continuous closing orange flames)
+const a3Targets  = EUDArray(A3_TGT_CNT);
+const a3TgtLive  = EUDArray(A3_TGT_CNT);
+const a3TgtCd    = EUDArray(A3_TGT_CNT);
+
+// State machine
+var tick          = 0;
+var act           = ACT_BOOT;
+var actAge        = 0;
+var ready         = 0;
+var mode          = 1;     // 1 = Auto Show, 2 = Unload, 3 = Stock Reset
+var request       = 0;
+var pendingBuild  = 0;     // 1 = Plasma Show, 2 = Stock Reset
+var boarding      = 0;
+var boardTicks    = 0;
+var runCount      = 0;
+var resetCount    = 0;
+var b1WasUnloaded = 0;
+var unloadAimDone = 0;
+
+// Telemetry exported via P8 Deaths 200..227
+var b1Loaded             = 0;
+var peakLoaded           = 0;
+var bFirebatShots        = 0;
+var bMarineShots         = 0;
+var lFirebatShots        = 0;
+var lMarineShots         = 0;
+var b1UnloadedAlive      = 0;
+var unloadedFirebatShots = 0;
+var totalKills           = 0;
+var leftKills            = 0;
+var rightKills           = 0;
+var bFireDirMask         = 0;
+var octantsHit           = 0;
+var bunkersAlive         = 0;
+var leftAlive            = 0;
+var b1Selected           = 0;
+var errors               = 0;
+
+function setBox(x, y, r) {
+    setloc(WORK, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isInBunker(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & 0x60) == 0x60) return 1;
+    return 0;
+}
+
+function makeUnit(uid, owner, x, y) {
+    setBox(x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function holdUnit(u, dir256) {
+    if (!isAlive(u)) return;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+// Configures a passive, motionless, unarmed mechanical Vulture target (zero blood, zero shields, zero return fire).
+function disarmTarget(u, dir256, hpPts) {
+    if (!isAlive(u)) return;
+    if (hpPts > 0) dwwrite(u + 0x08, hpPts * 256);
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    bwrite(u + 0x55, 60);
+    bwrite(u + 0x56, 60);
+    bwrite(u + 0x105, bread(u + 0x105) | 0x02);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+function keepTargetPassive(u) {
+    if (!isAlive(u)) return;
+    bwrite(u + 0x55, 60);
+    bwrite(u + 0x105, bread(u + 0x105) | 0x02);
+    if (bread(u + 0x4D) != ORD_NOTHING) {
+        dwwrite(u + 0x5C, 0);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, ORD_NOTHING);
+    }
+}
+
+function boardBunker(u, bk) {
+    if (!isAlive(u) || !isAlive(bk)) return;
+    if (isInBunker(u)) return;
+    wwrite(u + 0x58, wread(bk + 0x28));
+    wwrite(u + 0x5A, wread(bk + 0x2A));
+    dwwrite(u + 0x5C, bk);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ENTER_TR);
+}
+
+function orderUnloadNow(bk) {
+    if (!isAlive(bk)) return;
+    wwrite(bk + 0x58, wread(bk + 0x28));
+    wwrite(bk + 0x5A, wread(bk + 0x2A));
+    dwwrite(bk + 0x5C, 0);
+    bwrite(bk + 0x4E, 0);
+    bwrite(bk + 0x54, 0);
+    bwrite(bk + 0x85, 0);
+    bwrite(bk + 0x4D, ORD_UNLOAD);
+}
+
+function attackUnit(u, tgt) {
+    if (!isAlive(u) || !isAlive(tgt)) return;
+    wwrite(u + 0x58, wread(tgt + 0x28));
+    wwrite(u + 0x5A, wread(tgt + 0x2A));
+    dwwrite(u + 0x5C, tgt);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ATTACK);
+}
+
+function keepHpAtLeast(u, minHpPts) {
+    if (!isAlive(u)) return;
+    var minRaw = minHpPts * 256;
+    if (dwread(u + 0x08) < minRaw) dwwrite(u + 0x08, minRaw);
+}
+
+function findPreplacedBunker() {
+    bunker1 = 0;
+    var cur = dwread(FIRST_UNIT);
+    for (var i = 0; i < 1700; i++) {
+        if (cur == 0) break;
+        if (wread(cur + 0x64) == UID_BUNKER && bread(cur + 0x4C) == 0) {
+            bunker1 = cur;
+            break;
+        }
+        cur = dwread(cur + 4);
+    }
+    if (!isAlive(bunker1)) errors += 1;
+}
+
+// Synchronized key relay via unused P7/P8 alliance bits ([J]=1, [K]=2, [L]=3).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + 0x4A + k) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearDynamicUnits() {
+    RemoveUnit(UID_FIREBAT, P1);
+    RemoveUnit(UID_MARINE,  P1);
+    RemoveUnit(UID_RAYNOR,  P1);
+    RemoveUnit(UID_VULTURE, P2);
+
+    for (var i = 0; i < L_CNT; i++) {
+        lSquad[i]  = 0;
+        lPrevCd[i] = 0;
+    }
+    for (var k = 0; k < 4; k++) {
+        b1Crew[k]   = 0;
+        b1PrevCd[k] = 0;
+    }
+    for (var a = 0; a < L_TGT_CNT; a++) {
+        lTargets[a] = 0;
+        lTgtLive[a] = 0;
+        lTgtCd[a]   = 0;
+    }
+    for (var b = 0; b < R_ENEMY_MAX; b++) {
+        rEnemies[b]   = 0;
+        rEnemyLive[b] = 0;
+    }
+    rEnemyNext = 0;
+    for (var c = 0; c < A3_TGT_CNT; c++) {
+        a3Targets[c] = 0;
+        a3TgtLive[c] = 0;
+        a3TgtCd[c]   = 0;
+    }
+
+    if (isAlive(bunker1)) dwwrite(bunker1 + 0x08, 350 * 256);
+}
+
+function resetMetrics() {
+    ready                = 0;
+    actAge               = 0;
+    boarding             = 0;
+    boardTicks           = 0;
+    b1WasUnloaded        = 0;
+    unloadAimDone        = 0;
+    b1Loaded             = 0;
+    peakLoaded           = 0;
+    bFirebatShots        = 0;
+    bMarineShots         = 0;
+    lFirebatShots        = 0;
+    lMarineShots         = 0;
+    b1UnloadedAlive      = 0;
+    unloadedFirebatShots = 0;
+    totalKills           = 0;
+    leftKills            = 0;
+    rightKills           = 0;
+    bFireDirMask         = 0;
+    octantsHit           = 0;
+    b1Selected           = 0;
+}
+
+function spawnLeftTarget(slot) {
+    var u = makeUnit(UID_VULTURE, P2, L_TGT_X[slot], L_TGT_Y[slot]);
+    if (u == 0) return 0;
+    disarmTarget(u, 192, 48);
+    lTargets[slot] = u;
+    lTgtLive[slot] = 1;
+    lTgtCd[slot]   = 0;
+    return u;
+}
+
+function spawnRightTarget(x, y, dir256, hpPts) {
+    var u = makeUnit(UID_VULTURE, P2, x, y);
+    if (u == 0) return 0;
+    disarmTarget(u, dir256, hpPts);
+    var slot = rEnemyNext;
+    rEnemyNext = (rEnemyNext + 1) % R_ENEMY_MAX;
+    rEnemies[slot]   = u;
+    rEnemyLive[slot] = 1;
+    return u;
+}
+
+function spawnAct3Target(slot) {
+    var u = makeUnit(UID_VULTURE, P2, A3_TGT_X[slot], A3_TGT_Y[slot]);
+    if (u == 0) return 0;
+    disarmTarget(u, 0, 44);
+    a3Targets[slot] = u;
+    a3TgtLive[slot] = 1;
+    a3TgtCd[slot]   = 0;
+    return u;
+}
+
+// Act 1 Wave 1A (0.4s): Left 3 orange lanes + Right West crescent (100% spotless dark metal clash!)
+function spawnAct1WaveA() {
+    for (var s = 0; s < L_TGT_CNT; s++) spawnLeftTarget(s);
+
+    // West crescent facing East toward Hero Bunker -> Neon Green Plasma shoots WEST opposing Left's Orange EAST!
+    spawnRightTarget(1094,  960,  64, 38);  // West (26px spotless metal gap from Bunker)
+    spawnRightTarget(1110,  908,  96, 38);  // NW
+    spawnRightTarget(1110, 1012,  32, 38);  // SW
+}
+
+// Act 1 Wave 1B (2.7s): East crescent -> Hero Bunker swings East across spotless dark metal!
+function spawnAct1WaveB() {
+    spawnRightTarget(1242,  960, 192, 38);  // East
+    spawnRightTarget(1226,  908, 160, 38);  // NE
+    spawnRightTarget(1226, 1012, 224, 38);  // SE
+}
+
+// Act 2 Clockwise 360-degree Lighthouse Pairs (2 clean targets at a time -> crisp 8-octant sweep, zero clutter!)
+function spawnAct2NorthNE() {
+    spawnRightTarget(1168,  892, 128, 30);  // North
+    spawnRightTarget(1226,  908, 160, 30);  // NE
+}
+
+function spawnAct2EastSE() {
+    spawnRightTarget(1242,  960, 192, 30);  // East
+    spawnRightTarget(1226, 1012, 224, 30);  // SE
+}
+
+function spawnAct2SouthSW() {
+    spawnRightTarget(1168, 1028,   0, 30);  // South
+    spawnRightTarget(1110, 1012,  32, 30);  // SW
+}
+
+function spawnAct2WestNW() {
+    spawnRightTarget(1094,  960,  64, 30);  // West
+    spawnRightTarget(1110,  908,  96, 30);  // NW
+}
+
+// Act 3 South Firing Line: Bunker blasts South with neon green plasma, then unloaded Firebats blast South with orange!
+function spawnAct3SouthLine() {
+    for (var c = 0; c < A3_TGT_CNT; c++) spawnAct3Target(c);
+}
+
+function beginScene(plasmaMode) {
+    clearDynamicUnits();
+    resetMetrics();
+    if (plasmaMode != 0) {
+        mode = 1;
+        runCount += 1;
+        T.applyPlasmaSuite();
+        pendingBuild = 1;
+    } else {
+        mode = 3;
+        resetCount += 1;
+        T.restoreStock();
+        pendingBuild = 2;
+    }
+    act = ACT_BOOT;
+    aimCamera();
+}
+
+function spawnInitialActors() {
+    var buildType = pendingBuild;
+    pendingBuild = 0;
+
+    // 1) Left outdoor vanilla squad (3 Firebats + 2 Marines on Hold Position facing East)
+    for (var i = 0; i < L_CNT; i++) {
+        var lu = makeUnit(L_UID[i], P1, L_X[i], L_Y[i]);
+        lSquad[i]  = lu;
+        lPrevCd[i] = 0;
+        if (isAlive(lu)) holdUnit(lu, 64);
+        else errors += 1;
+    }
+
+    // 2) Right Hero Bunker crew (3 Firebats + 1 Hero Marine) spawned hugging edges -> instant Order 92 boarding
+    for (var k = 0; k < 4; k++) {
+        var u1 = makeUnit(B1_UID[k], P1, B1_X + BOARD_DX[k] - 44, B1_Y + BOARD_DY[k] - 10);
+        b1Crew[k]   = u1;
+        b1PrevCd[k] = 0;
+        if (isAlive(u1)) boardBunker(u1, bunker1);
+        else errors += 1;
+    }
+
+    boarding   = buildType;
+    boardTicks = 0;
+}
+
+function countPop8(mask) {
+    var c = 0;
+    for (var b = 0; b < 8; b++) {
+        if ((mask & (1 << b)) != 0) c += 1;
+    }
+    return c;
+}
+
+function updateTelemetryAndGuards() {
+    // Keep Hero Bunker at full 350/350 HP -> ZERO orange damage fire or smoke on bunker roof!
+    if (isAlive(bunker1)) {
+        bunkersAlive = 1;
+        keepHpAtLeast(bunker1, 350);
+    } else {
+        bunkersAlive = 0;
+    }
+
+    // Check whether Hero Bunker is selected by P1 (verifies Act 3 click)
+    if (bunker1 != 0 && dwread(SEL_P1) == bunker1) b1Selected = 1;
+    else b1Selected = 0;
+
+    // Left outdoor squad shot & survival tracking
+    var lAl = 0;
+    for (var i = 0; i < L_CNT; i++) {
+        var lu = lSquad[i];
+        if (isAlive(lu)) {
+            lAl += 1;
+            var lcd = bread(lu + 0x55);
+            if (lcd > lPrevCd[i] + 4) {
+                if (L_UID[i] == UID_FIREBAT) lFirebatShots += 1;
+                else                         lMarineShots  += 1;
+            }
+            lPrevCd[i] = lcd;
+        }
+    }
+    leftAlive = lAl;
+
+    // Hero Bunker crew boarding, shot, octant, and post-unload tracking
+    var c1In = 0;
+    var c1Out = 0;
+    for (var k = 0; k < 4; k++) {
+        var u1 = b1Crew[k];
+        if (isAlive(u1)) {
+            var cd1 = bread(u1 + 0x55);
+            if (isInBunker(u1)) {
+                c1In += 1;
+                if (cd1 > b1PrevCd[k] + 4) {
+                    if (B1_UID[k] == UID_FIREBAT) bFirebatShots += 1;
+                    else                          bMarineShots  += 1;
+                    var oct1 = ((bread(u1 + 0x21) + 16) & 0xFF) >> 5;
+                    bFireDirMask |= (1 << oct1);
+                }
+            } else {
+                c1Out += 1;
+                if (b1WasUnloaded != 0 && B1_UID[k] == UID_FIREBAT && cd1 > b1PrevCd[k] + 4) {
+                    unloadedFirebatShots += 1;
+                }
+            }
+            b1PrevCd[k] = cd1;
+        }
+    }
+
+    b1Loaded = c1In;
+    if (c1In > peakLoaded) peakLoaded = c1In;
+    if (peakLoaded == 4 && c1In == 0 && c1Out > 0) b1WasUnloaded = 1;
+    if (b1WasUnloaded != 0) b1UnloadedAlive = c1Out;
+    else b1UnloadedAlive = 0;
+
+    octantsHit = countPop8(bFireDirMask);
+
+    // Immediately direct freshly unloaded Firebats onto the 3 South Vulture targets for instant orange contrast
+    if (b1WasUnloaded != 0 && unloadAimDone == 0 && act == ACT_3) {
+        unloadAimDone = 1;
+        for (var uIdx = 0; uIdx < 3; uIdx++) {
+            var fb = b1Crew[uIdx];
+            var tg = a3Targets[uIdx];
+            if (!isAlive(tg)) tg = a3Targets[1];
+            if (isAlive(fb) && isAlive(tg)) attackUnit(fb, tg);
+        }
+    }
+
+    // Track Left Vulture targets (keep passive + clean auto-respawn 12f after kill)
+    for (var s = 0; s < L_TGT_CNT; s++) {
+        if (lTgtLive[s] == 1) {
+            var lt = lTargets[s];
+            if (!isAlive(lt)) {
+                lTgtLive[s] = 0;
+                lTgtCd[s]   = 12;
+                leftKills  += 1;
+                totalKills += 1;
+            } else {
+                keepTargetPassive(lt);
+            }
+        } else if (lTgtCd[s] > 0 && (act == ACT_1 || act == ACT_2 || act == ACT_3)) {
+            lTgtCd[s] -= 1;
+            if (lTgtCd[s] == 0) spawnLeftTarget(s);
+        }
+    }
+
+    // Track Right Acts 1-2 Vulture targets (keep passive + count kills)
+    for (var b = 0; b < R_ENEMY_MAX; b++) {
+        if (rEnemyLive[b] == 1) {
+            var re = rEnemies[b];
+            if (!isAlive(re)) {
+                rEnemyLive[b] = 2;
+                rightKills += 1;
+                totalKills += 1;
+            } else {
+                keepTargetPassive(re);
+            }
+        }
+    }
+
+    // Track Act 3 South Vulture targets (keep passive + clean auto-respawn 10f after kill during Act 3)
+    for (var c = 0; c < A3_TGT_CNT; c++) {
+        if (a3TgtLive[c] == 1) {
+            var at = a3Targets[c];
+            if (!isAlive(at)) {
+                a3TgtLive[c] = 0;
+                a3TgtCd[c]   = 10;
+                rightKills  += 1;
+                totalKills  += 1;
+            } else {
+                keepTargetPassive(at);
+            }
+        } else if (a3TgtCd[c] > 0 && act == ACT_3) {
+            a3TgtCd[c] -= 1;
+            if (a3TgtCd[c] == 0) {
+                var nt = spawnAct3Target(c);
+                if (b1WasUnloaded != 0 && isAlive(nt) && isAlive(b1Crew[c])) {
+                    attackUnit(b1Crew[c], nt);
+                }
+            }
+        }
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2 && act == ACT_BOOT && pendingBuild == 0 && boarding == 0) {
+        beginScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            beginScene(1);
+            return;
+        } else if (r == 2) {
+            mode = 2;
+            orderUnloadNow(bunker1);
+        } else if (r == 3) {
+            beginScene(0);
+            return;
+        }
+    }
+
+    if (pendingBuild != 0) {
+        spawnInitialActors();
+        return;
+    }
+
+    updateTelemetryAndGuards();
+
+    if (boarding != 0) {
+        boardTicks += 1;
+        if ((boardTicks & 3) == 0) {
+            for (var k = 0; k < 4; k++) {
+                boardBunker(b1Crew[k], bunker1);
+            }
+        }
+        if (b1Loaded == 4 || boardTicks >= 48) {
+            var bmode = boarding;
+            boarding = 0;
+            ready    = 1;
+            actAge   = 0;
+            if (bmode == 1) act = ACT_1;
+            else            act = ACT_STOCK;
+        }
+        return;
+    }
+
+    if (act == ACT_BOOT || act == ACT_STOCK || act == ACT_DONE) return;
+
+    actAge += 1;
+
+    // Act 1 (0..116f, ~4.9s): Clean horizontal Orange vs Neon Green complementary contrast
+    if (actAge == 2)   spawnAct1WaveA();
+    if (actAge == 56)  spawnAct1WaveB();
+
+    // Act 2 (116..244f, ~5.4s): 360-degree clockwise lighthouse sweep through all 8 compass octants
+    if (actAge == 116) {
+        act = ACT_2;
+        spawnAct2NorthNE();
+    }
+    if (actAge == 148) spawnAct2EastSE();
+    if (actAge == 180) spawnAct2SouthSW();
+    if (actAge == 212) spawnAct2WestNW();
+
+    // Act 3 (244..368f, ~5.2s): South firing line -> Bunker shoots neon green -> User unloads -> Instant orange!
+    if (actAge == 244) {
+        act = ACT_3;
+        spawnAct3SouthLine();
+    }
+    if (actAge == 368) act = ACT_DONE;
+}
+
+function initStage() {
+    clearDynamicUnits();
+    findPreplacedBunker();
+
+    // Switch P2 to Human AI type so target Vultures stay completely passive & motionless.
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Off-stage Map Revealers for full arena vision
+    for (var p = 0; p < 2; p++) {
+        setBox(768,  768, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+        setBox(1024, 768, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+        setBox(1280, 768, 16); CreateUnit(1, UID_REVEALER, WORK, p);
+    }
+
+    // Off-screen invincible Beacons keep both P1 and P2 alive across resets (Installation-safe)
+    var a1 = makeUnit(UID_TBEACON, P1, 160, 160);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | INVINCIBLE);
+    var a2 = makeUnit(UID_PBEACON, P2, 288, 160);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, act,                  201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, T.getSpr378Img(),     203);
+    SetDeaths(P8, SetTo, T.getSpr377Img(),     204);
+    SetDeaths(P8, SetTo, T.getWpn1Flingy(),    205);
+    SetDeaths(P8, SetTo, T.isStockRestored(),  206);
+    SetDeaths(P8, SetTo, b1Loaded,             207);
+    SetDeaths(P8, SetTo, peakLoaded,           209);
+    SetDeaths(P8, SetTo, bFirebatShots,        210);
+    SetDeaths(P8, SetTo, bMarineShots,         211);
+    SetDeaths(P8, SetTo, lFirebatShots,        212);
+    SetDeaths(P8, SetTo, lMarineShots,         213);
+    SetDeaths(P8, SetTo, b1UnloadedAlive,      214);
+    SetDeaths(P8, SetTo, unloadedFirebatShots, 215);
+    SetDeaths(P8, SetTo, totalKills,           216);
+    SetDeaths(P8, SetTo, leftKills,            217);
+    SetDeaths(P8, SetTo, rightKills,           218);
+    SetDeaths(P8, SetTo, bFireDirMask,         219);
+    SetDeaths(P8, SetTo, octantsHit,           220);
+    SetDeaths(P8, SetTo, bunkersAlive,         221);
+    SetDeaths(P8, SetTo, leftAlive,            222);
+    SetDeaths(P8, SetTo, b1Selected,           223);
+    SetDeaths(P8, SetTo, runCount,             224);
+    SetDeaths(P8, SetTo, resetCount,           225);
+    SetDeaths(P8, SetTo, errors,               226);
+    SetDeaths(P8, SetTo, actAge,               227);
+}
+
+function drawHud() {
+    observe();
+    if (act == ACT_BOOT && ready == 0) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (act == ACT_1) {
+        hud.printfAt(9, "\x03Act 1: \x04Left Vanilla Fire vs Right \x071997 Beta 4K Plasma Bunker \x04| Kills: \x07{}", totalKills);
+    } else if (act == ACT_2) {
+        hud.printfAt(9, "\x03Act 2: \x07360-Deg Neon Green Plasma & Liquid Drips \x04| Kills: \x07{}", totalKills);
+    } else if (act == ACT_3 || act == ACT_DONE) {
+        hud.printfAt(9, "\x03Act 3: \x07Bunker Unloaded -> Instant Orange Fire Revert \x04| Kills: \x07{}", totalKills);
+    } else {
+        hud.printfAt(9, "\x03Stock Reset: \x04Bunker overlays & bullets restored | Garrison: \x07{}/4", b1Loaded);
+    }
+
+    if (mode == 1)      hud.printAt(10, "\x07[J] Auto Show   \x04[K] Unload Bunker   \x04[L] Stock Reset");
+    else if (mode == 2) hud.printAt(10, "\x04[J] Auto Show   \x07[K] Unload Bunker   \x04[L] Stock Reset");
+    else                hud.printAt(10, "\x04[J] Auto Show   \x04[K] Unload Bunker   \x07[L] Stock Reset");
+
+    setcurpl(cp);
+}

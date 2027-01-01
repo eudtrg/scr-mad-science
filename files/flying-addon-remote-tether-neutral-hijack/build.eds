@@ -1,0 +1,8 @@
+[main]
+input: flying-addon-remote-tether-neutral-hijack-base.scx
+output: flying-addon-remote-tether-neutral-hijack.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

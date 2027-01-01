@@ -1,0 +1,1 @@
+{"kind":"eud","id":"eud-629c90","name":"Sprite Row Visibility Hashes","ko":"","address":"0x629C90","size":1,"count":256,"perm":"RW","writeNote":"Takes effect right after a write · overwritten when the sprites to draw are collected","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

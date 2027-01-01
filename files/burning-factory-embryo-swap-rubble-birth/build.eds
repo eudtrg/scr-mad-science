@@ -1,0 +1,8 @@
+[main]
+input: burning-factory-embryo-swap-rubble-birth-base.scx
+output: burning-factory-embryo-swap-rubble-birth.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

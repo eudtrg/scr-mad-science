@@ -1,0 +1,8 @@
+[main]
+input: bullet-freelist-single-slot-base.scx
+output: bullet-freelist-single-slot.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

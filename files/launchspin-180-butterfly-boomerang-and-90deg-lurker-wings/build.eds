@@ -1,0 +1,8 @@
+[main]
+input: launchspin-180-butterfly-boomerang-and-90deg-lurker-wings-base.scx
+output: launchspin-180-butterfly-boomerang-and-90deg-lurker-wings.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

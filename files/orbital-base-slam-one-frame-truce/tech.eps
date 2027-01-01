@@ -1,0 +1,147 @@
+// Orbital base slam: a flying Terran building falls like a meteor, crushes the army under it and
+// stands there as a working base.
+//
+// 1) The building is created already flying and moved high above the target.
+// 2) The landing order is entered at its third step. The step that asks "is the ground free?" and
+//    slows the building down is never run, so an occupied spot is accepted and our own speed stays.
+// 3) 16 pixels per frame over 640 pixels takes 40 frames, about as long as the legs need to unfold.
+// 4) At the touchdown the engine looks at every armed unit under the building that cannot step aside.
+//    If the unit sees the building's owner as an ally it is killed on the spot, health and
+//    invincibility are not asked. If it is an enemy, the building bounces back into the sky.
+//    So for the single frame of the touchdown the army is made "unable to move" and gets a truce.
+//    Both are taken back on the next frame.
+// 5) The same touchdown is the engine's normal one: ground occupied, building usable at once.
+
+const ALLIANCE    = 0x58D634;     // [viewer * 12 + target], 1 byte: 0 enemy, 1 ally
+const RIGHT_CLICK = 0x662098;     // right-click action, 1 byte per type: 3 = attacks but never moves
+
+const ORDER_LAND    = 71;
+const STEP_DESCEND  = 2;          // skips the free-ground check and the slow-down of step 1
+const STEP_TOUCH    = 3;
+const SIGNAL_LEGS   = 0x10;       // set by the landing animation once the legs are out
+const CANNOT_MOVE   = 3;
+
+const FALL_SPEED  = 4096;         // 16 px per frame (1/256 px units)
+const FALL_STEP   = 16;
+const FALL_HEIGHT = 640;
+const FACE_SOUTH  = 128;
+
+const FLAG_GROUNDED = 0x02;
+const FLAG_BUSY     = 0x1000;     // order may not be cut short; a normal landing order carries it too
+
+const MAX_DROPS = 16;
+const dropUnit = EUDArray(MAX_DROPS);
+const dropY    = EUDArray(MAX_DROPS);
+const dropFoe  = EUDArray(MAX_DROPS);    // enemy player that gets the truce, 255 = nobody
+var dropCount;
+
+const MAX_TYPES = 4;
+const armyType   = EUDArray(MAX_TYPES);
+const armyAction = EUDArray(MAX_TYPES);  // original right-click action
+var typeCount;
+
+const truceOn = EUDArray(8);
+var windowOn, windowFrames, truceFrames;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isGrounded(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_GROUNDED) != 0) return 1;
+    return 0;
+}
+
+// Unit types that can be crushed.
+function addArmyType(uid) {
+    if (typeCount >= MAX_TYPES) return;
+    armyType[typeCount]   = uid;
+    armyAction[typeCount] = bread(RIGHT_CLICK + uid);
+    typeCount += 1;
+}
+
+// u must be a flying building that already hangs FALL_HEIGHT pixels above (x, y).
+function slam(u, owner, x, y, foe) {
+    if (u == 0) return;
+    const goal = x + y * 65536;
+    dwwrite(u + 0x10, goal);                       // where the body moves
+    dwwrite(u + 0x18, goal);
+    dwwrite(u + 0x1C, goal);
+    dwwrite(u + 0x58, goal);                       // where the order lands
+    bwrite(u + 0x23, FACE_SOUTH);
+    dwwrite(u + 0x34, FALL_SPEED);
+    wwrite(u + 0x48, FALL_SPEED);                  // full speed at once
+    dwwrite(u + 0x4C, owner + ORDER_LAND * 256 + STEP_DESCEND * 65536);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_BUSY);
+    if (dropCount < MAX_DROPS) {
+        dropUnit[dropCount] = u;
+        dropY[dropCount]    = y;
+        dropFoe[dropCount]  = foe;
+        dropCount += 1;
+    }
+}
+
+// Legs out and at most one step above the spot: the coming game frame is the touchdown.
+// The body moves before the order looks, so arrival and touchdown share one frame.
+function isTouchingDown(u, y) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) != ORDER_LAND) return 0;
+    if (bread(u + 0x4E) != STEP_TOUCH) return 0;
+    if ((bread(u + 0x4F) & SIGNAL_LEGS) == 0) return 0;
+    if (wread(u + 0x2A) + FALL_STEP < y) return 0;
+    return 1;
+}
+
+function closeWindow(me) {
+    for (var p = 0; p < 8; p++) {
+        if (truceOn[p] != 0) bwrite(ALLIANCE + p * 12 + me, 0);
+        truceOn[p] = 0;
+    }
+    if (windowOn != 0) {
+        for (var t = 0; t < typeCount; t++) bwrite(RIGHT_CLICK + armyType[t], armyAction[t]);
+    }
+    windowOn = 0;
+}
+
+// Once per frame. Whatever is opened here lasts for the coming game frame only.
+function stepWindow(me) {
+    closeWindow(me);
+    var truce = 0;
+    for (var i = 0; i < dropCount; i++) {
+        if (isTouchingDown(dropUnit[i], dropY[i]) == 0) continue;
+        windowOn = 1;
+        var foe = dropFoe[i];
+        if (foe >= 8) continue;
+        bwrite(ALLIANCE + foe * 12 + me, 1);
+        truceOn[foe] = 1;
+        truce = 1;
+    }
+    if (windowOn != 0) {
+        for (var t = 0; t < typeCount; t++) bwrite(RIGHT_CLICK + armyType[t], CANNOT_MOVE);
+        windowFrames += 1;
+    }
+    truceFrames += truce;
+}
+
+// 1 while every borrowed value is back to normal.
+function isClosed(me) {
+    for (var p = 0; p < 8; p++) {
+        if (truceOn[p] != 0) return 0;
+    }
+    for (var t = 0; t < typeCount; t++) {
+        if (bread(RIGHT_CLICK + armyType[t]) != armyAction[t]) return 0;
+    }
+    return 1;
+}
+
+function resetDrops(me) {
+    closeWindow(me);
+    dropCount = 0;
+    windowFrames = 0;
+    truceFrames = 0;
+}

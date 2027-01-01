@@ -1,0 +1,101 @@
+// One hit per beat: a focus-fire cap that lives on the target.
+//
+// Weapon number 84 (Psionic Storm) has a private rule in the area-damage routine. Before it hurts a unit
+// it looks at a small mark on that unit. Mark set: no damage at all. Mark clear: set it, then deal damage.
+// The engine wipes the mark by itself, once every 8 frames. The mark belongs to the unit that is hit, so
+// it does not matter how many attackers there are or who they are.
+//
+// The rule is tied to the weapon NUMBER, not to the storm cloud. So the row of weapon 84 is rebuilt into
+// an ordinary homing Dragoon shot, and the Dragoon is told to use that row:
+//   Behavior 1      homing shot instead of a storm cloud
+//   Graphics 159    the Dragoon's own blue shot
+//   Effect 3        area damage that spares friends: this is the only road that reaches the rule
+//   Radius 1/1/1    so small that only the unit it lands on is hurt
+//
+// Thirteen writes at the start, no trigger work afterwards. A High Templar would cast the same changed
+// row, so keep Psionic Storm out of the map.
+
+const U_GROUND = 0x6636B8;   // Units.dat - Ground Weapon, 1B
+const U_AIR    = 0x6616E0;   // Units.dat - Air Weapon, 1B
+
+const W_GRAPHICS = 0x656CA8; // Weapons.dat - Graphics (flingy), 4B
+const W_TARGETS  = 0x657998; // Weapons.dat - Target Flags, 2B
+const W_RANGE    = 0x657470; // Weapons.dat - Maximum Range, 4B
+const W_TYPE     = 0x657258; // Weapons.dat - Damage Type, 1B
+const W_BEHAVIOR = 0x656670; // Weapons.dat - Behavior, 1B
+const W_EFFECT   = 0x6566F8; // Weapons.dat - Effect, 1B
+const W_INNER    = 0x656888; // Weapons.dat - Splash Inner Radius, 2B
+const W_MEDIUM   = 0x6570C8; // Weapons.dat - Splash Medium Radius, 2B
+const W_OUTER    = 0x657780; // Weapons.dat - Splash Outer Radius, 2B
+const W_DAMAGE   = 0x656EB0; // Weapons.dat - Damage Amount, 2B
+const W_COOLDOWN = 0x656FB8; // Weapons.dat - Cooldown, 1B
+
+const UID_DRAGOON  = 66;
+const LATCH_WEAPON = 84;
+
+const CELLS = 13;
+const CELL_ADDR = [
+    U_GROUND   + UID_DRAGOON,
+    U_AIR      + UID_DRAGOON,
+    W_GRAPHICS + LATCH_WEAPON * 4,
+    W_TARGETS  + LATCH_WEAPON * 2,
+    W_RANGE    + LATCH_WEAPON * 4,
+    W_TYPE     + LATCH_WEAPON,
+    W_BEHAVIOR + LATCH_WEAPON,
+    W_EFFECT   + LATCH_WEAPON,
+    W_INNER    + LATCH_WEAPON * 2,
+    W_MEDIUM   + LATCH_WEAPON * 2,
+    W_OUTER    + LATCH_WEAPON * 2,
+    W_DAMAGE   + LATCH_WEAPON * 2,
+    W_COOLDOWN + LATCH_WEAPON,
+];
+const CELL_SIZE  = [ 1,  1,   4, 2,   4, 1, 1, 1, 2, 2, 2,  2,  1];
+const CELL_VALUE = [84, 84, 159, 3, 192, 3, 1, 3, 1, 1, 1, 40, 30];
+
+const stock = EUDArray(CELLS);
+var saved = 0;
+
+function readCell(i) {
+    var a = CELL_ADDR[i];
+    var s = CELL_SIZE[i];
+    if (s == 4) return dwread(a);
+    if (s == 2) return wread(a);
+    return bread(a);
+}
+
+function writeCell(i, v) {
+    var a = CELL_ADDR[i];
+    var s = CELL_SIZE[i];
+    if (s == 4)      dwwrite(a, v);
+    else if (s == 2) wwrite(a, v);
+    else             bwrite(a, v);
+}
+
+// The whole technique. Call once at the start of the map.
+function enableFocusCap() {
+    if (saved == 0) {
+        for (var i = 0; i < CELLS; i++) stock[i] = readCell(i);
+        saved = 1;
+    }
+    for (var k = 0; k < CELLS; k++) writeCell(k, CELL_VALUE[k]);
+}
+
+function restoreAll() {
+    if (saved == 0) return;
+    for (var i = 0; i < CELLS; i++) writeCell(i, stock[i]);
+}
+
+function isEnabled() {
+    for (var i = 0; i < CELLS; i++) {
+        if (readCell(i) != CELL_VALUE[i]) return 0;
+    }
+    return 1;
+}
+
+function isRestored() {
+    if (saved == 0) return 0;
+    for (var i = 0; i < CELLS; i++) {
+        if (readCell(i) != stock[i]) return 0;
+    }
+    return 1;
+}

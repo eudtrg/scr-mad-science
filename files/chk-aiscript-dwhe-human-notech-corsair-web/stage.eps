@@ -1,0 +1,518 @@
+// 2-Act Mirror Braxis Snowfield Showcase for Stock CHK PTEx Forbidden Disruption Web + DWHe/PB3F.
+//
+// Two vertically separated clean Braxis snowfield arenas (ZERO corpses/craters carry over):
+//   - Arena 1 ([J] Act 1 — No-Tech Baseline, CAM 1024, 640 -> OX=704, OY1=448):
+//       6 Blue P1 Dragoons + 2 Blue P1 Corsairs (200/200 energy, PTEx Tech 25 = 0, 0 Web button!)
+//       vs 6 Red P2 Siege Tanks (Siege Mode, 3 North + 3 South).
+//       No AI script runs -> Corsairs hover helplessly at 200/200 -> Red Siege Tanks wipe all 6 Dragoons!
+//   - Arena 2 ([K] Act 2 — RunAIScriptAt("DWHe") & "PB3F", CAM 1024, 1408 -> OX=704, OY2=1216):
+//       100% identical armies on a fresh clean snowfield.
+//       Corsair #0 is selected (still 0 Web button, 200/200 energy) -> raw CHK TRIG #0 fires "DWHe"
+//       -> Corsair #0 autonomously drops Glowing Orange Web #1 over North Tanks (energy 200 -> 75!).
+//       Corsair #1 is selected (still 0 Web button, 200/200 energy) -> raw CHK TRIG #1 fires "PB3F"
+//       -> Corsair #1 autonomously drops Glowing Orange Web #2 over South Tanks (energy 200 -> 75!).
+//       All 6 Red Siege Tanks are silenced (0 shells fired) -> all 6 Blue Dragoons sweep 6 vs 0!
+//
+// Safe framing inside 960x720 (y=42..380) & 960x384 blind crop (screen_y 58..224 -> 87..336):
+//   - Dragoons start at sx=54,86, sy=96,140,184 (outside 384px Siege Tank range at t=0)
+//   - Corsairs hover at sx=228, sy=88 (North, #0) & sy=184 (South, #1) (300px from Tanks -> brief swoop + cast)
+//   - Red Siege Tanks deployed at North (504,76 / 552,76 / 528,108) & South (504,172 / 552,172 / 528,204)
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_WEB_A = $L("Location 2"); // Raw CHK TRIG #0 RunAIScriptAt("DWHe", Location 2)
+const LOC_WEB_B = $L("Location 3"); // Raw CHK TRIG #1 RunAIScriptAt("PB3F", Location 3)
+const LOC_AREA  = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+// Two clean vertical snowfield arenas
+const CAM_X     = 1024;
+const OX        = 704;
+const CAM_Y1    = 640;
+const OY1       = 448;
+const CAM_Y2    = 1408;
+const OY2       = 1216;
+
+// Screen-relative actor coordinates (identical between Act 1 and Act 2!)
+// 5 Blue P1 Dragoons in tight chevron (430px center-to-center = 398px edge > 384px Tank range!)
+const DRG_COUNT = 5;
+const TNK_COUNT = 4;
+const DRG_SX    = [44, 44, 44, 76, 76];
+const DRG_SY    = [108, 140, 172, 124, 156];
+
+// 2 Blue P1 Corsairs (#0 North clicked first, #1 South clicked second; spawned in reverse LIFO order!)
+// 272px west of battery centers (<= 288px Disruption Web cast range -> crisp immediate autonomous cast)
+const COR_SX    = [256, 256];
+const COR_SY    = [88,  184];
+
+// 4 Red P2 Siege Tanks (Siege Mode): 2 North centered at (528, 92) + 2 South centered at (528, 188)
+const TNK_SX    = [506, 550, 506, 550];
+const TNK_SY    = [92,  92,  188, 188];
+
+const WEB_A_SX  = 528;
+const WEB_A_SY  = 92;
+const WEB_B_SX  = 528;
+const WEB_B_SY  = 188;
+
+// Act 1 march tick (1.1s clear empty-command-card view); Act 2 marches once both webs land
+const DWHE_PRIME_TICK = 8;
+const ACT1_MARCH_TICK = 26;
+
+const INIT_DRG_POOL = 900; // 5 Dragoons * (100 HP + 80 SH)
+
+const corsairs   = EUDArray(2);
+const dragoons   = EUDArray(5);
+const tanks      = EUDArray(4);
+const tankPrevCd = EUDArray(4);
+
+const hud = StringBuffer(1024);
+
+var tick                 = 0;
+var act                  = 1; // 1=[J] No-Tech Baseline, 2=[K] DWHe + PB3F Auto-Web
+var phase                = 0; // 1=Setup, 2=Combat, 3=Complete
+var sTick                = 0;
+var nextAct              = 1;
+var pendingSwitch        = 0;
+var pendingClearSwitches = 0;
+
+var keyJPrev             = 0;
+var keyKPrev             = 0;
+var keyLPrev             = 0;
+
+var curOy                = OY1;
+var curCamY              = CAM_Y1;
+
+var dwheFired            = 0;
+var dwheFireTick         = 0;
+var dwhePrimed           = 0;
+var pb3fFired            = 0;
+var pb3fFireTick         = 0;
+var pb3fPrimed           = 0;
+var web1Tick             = 0;
+var marchOrdered         = 0;
+var focusCorsairIdx      = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var webTechAvailP1       = 1;
+var webTechResP1         = 1;
+var p1SlotType           = 0;
+var fleetBeaconCount     = 0;
+var webCountNow          = 0;
+var webMaxSeen           = 0;
+var webP12OwnerCount     = 0;
+var corsair0Energy       = 0;
+var corsair1Energy       = 0;
+var corsair0CastSeen     = 0;
+var corsair1CastSeen     = 0;
+var dragoonsAlive        = 0;
+var tanksAlive           = 0;
+var focusCorsairSelected = 0;
+var tankShotsTotal       = 0;
+var dragoonDmgTaken      = 0;
+var tanksWebbedMax       = 0;
+var act1Complete         = 0;
+var act2Complete         = 0;
+var resets               = 0;
+var errors               = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(camY) {
+    boxLoc(LOC_WORK, CAM_X, camY, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function pollKeyEdge(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2;
+        return 1;
+    }
+    return 0;
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(LOC_WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearArenas() {
+    T.clearScriptSwitches();
+    pendingClearSwitches = 0;
+
+    // Sweep both visible snowfield arenas cleanly (preserves off-screen anchors & revealers)
+    setloc(LOC_AREA, OX - 64, OY1 - 32, OX + 704, OY1 + 320);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P2);
+    RemoveUnitAt(All, T.UID_WEB, LOC_AREA, P12);
+
+    setloc(LOC_AREA, OX - 64, OY2 - 32, OX + 704, OY2 + 320);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P2);
+    RemoveUnitAt(All, T.UID_WEB, LOC_AREA, P12);
+
+    for (var i = 0; i < 2; i++) corsairs[i] = 0;
+    for (var j = 0; j < DRG_COUNT; j++) dragoons[j] = 0;
+    for (var k = 0; k < TNK_COUNT; k++) {
+        tanks[k]      = 0;
+        tankPrevCd[k] = 0;
+    }
+}
+
+function populateAct(targetAct) {
+    act   = targetAct;
+    phase = 1;
+    sTick = 0;
+
+    if (act == 1) {
+        curOy   = OY1;
+        curCamY = CAM_Y1;
+    } else {
+        curOy   = OY2;
+        curCamY = CAM_Y2;
+    }
+
+    dwheFired            = 0;
+    dwheFireTick         = 0;
+    dwhePrimed           = 0;
+    pb3fFired            = 0;
+    pb3fFireTick         = 0;
+    pb3fPrimed           = 0;
+    web1Tick             = 0;
+    marchOrdered         = 0;
+    focusCorsairIdx      = 0;
+
+    webCountNow          = 0;
+    webMaxSeen           = 0;
+    webP12OwnerCount     = 0;
+    corsair0Energy       = 0;
+    corsair1Energy       = 0;
+    corsair0CastSeen     = 0;
+    corsair1CastSeen     = 0;
+    dragoonsAlive        = 0;
+    tanksAlive           = 0;
+    focusCorsairSelected = 0;
+    tankShotsTotal       = 0;
+    dragoonDmgTaken      = 0;
+    tanksWebbedMax       = 0;
+
+    // 1) Spawn 5 Blue P1 Dragoons on the left
+    for (var i = 0; i < DRG_COUNT; i++) {
+        dragoons[i] = spawnUnit(T.UID_DRAGOON, P1, OX + DRG_SX[i], curOy + DRG_SY[i], 2);
+    }
+
+    // 2) Spawn 2 Blue P1 Corsairs in reverse LIFO order (#1 South first, #0 North second)
+    //    so P1's unit list HEAD visits Corsair #0 (North, selected!) first on "DWHe",
+    //    then Corsair #1 (South) second on "PB3F" once Corsair #0 drops to 75 energy (< 125).
+    corsairs[1] = spawnUnit(T.UID_CORSAIR, P1, OX + COR_SX[1], curOy + COR_SY[1], 2);
+    corsairs[0] = spawnUnit(T.UID_CORSAIR, P1, OX + COR_SX[0], curOy + COR_SY[0], 2);
+
+    // Standard trigger: top off both Corsairs to 100% energy (200/200)
+    setloc(LOC_AREA, OX, curOy, OX + 640, curOy + 280);
+    ModifyUnitEnergy(All, T.UID_CORSAIR, P1, LOC_AREA, 100);
+
+    // 3) Spawn 4 Red P2 Siege Tanks (Siege Mode) in two tight 2-tank batteries
+    for (var j = 0; j < TNK_COUNT; j++) {
+        tanks[j]      = spawnUnit(T.UID_SIEGE_TANK, P2, OX + TNK_SX[j], curOy + TNK_SY[j], 4);
+        tankPrevCd[j] = 0;
+    }
+
+    // 4) Sync Location 2 (DWHe target) & Location 3 (PB3F target) onto the two Red batteries
+    boxLoc(LOC_WEB_A, OX + WEB_A_SX, curOy + WEB_A_SY, 24);
+    boxLoc(LOC_WEB_B, OX + WEB_B_SX, curOy + WEB_B_SY, 24);
+
+    aimCamera(curCamY);
+}
+
+// Pure vanilla self-Move order: Corsair arrives immediately and enters Order 2 (Guard)
+// for a 1..8 frame window before the order dispatcher transitions Human units to Order 3 (PlayerGuard).
+function primeCorsairToGuard(idx) {
+    boxLoc(LOC_WORK, OX + COR_SX[idx], curOy + COR_SY[idx], 24);
+    Order(T.UID_CORSAIR, P1, LOC_WORK, Move, LOC_WORK);
+}
+
+function issueDragoonAssault() {
+    setloc(LOC_AREA, OX, curOy, OX + 640, curOy + 280);
+    boxLoc(LOC_WORK, OX + 520, curOy + 140, 32);
+    Order(T.UID_DRAGOON, P1, LOC_AREA, Attack, LOC_WORK);
+    marchOrdered = 1;
+    phase = 2;
+}
+
+function requestAct(targetAct) {
+    nextAct = targetAct;
+    clearArenas();
+    pendingSwitch = 3;
+}
+
+function addRevealerPair(x, y) {
+    boxLoc(LOC_WORK, x, y, 16);
+    CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    CreateUnit(1, T.UID_REVEALER, LOC_WORK, P2);
+}
+
+function initStage() {
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+        SetResources(p, SetTo, 0, OreAndGas);
+    }
+
+    // Off-screen invincible anchors prevent Victory/Defeat across act transitions
+    spawnUnit(T.UID_PYLON, P1, 160, 160, 16);
+    spawnUnit(T.UID_DEPOT, P2, 256, 160, 16);
+    setloc(LOC_AREA, 96, 96, 320, 224);
+    SetInvincibility(Enable, T.UID_PYLON, P1, LOC_AREA);
+    SetInvincibility(Enable, T.UID_DEPOT, P2, LOC_AREA);
+
+    // Off-stage daylight vision revealers around Arena 1 and Arena 2
+    addRevealerPair(832,  352);
+    addRevealerPair(1216, 352);
+    addRevealerPair(832,  864);
+    addRevealerPair(1216, 864);
+    addRevealerPair(832,  1120);
+    addRevealerPair(1216, 1120);
+    addRevealerPair(832,  1632);
+    addRevealerPair(1216, 1632);
+
+    populateAct(1);
+}
+
+// Runs in beforeTriggerExec() — strictly BEFORE RunTrigTrigger() runs raw CHK TRIG!
+function stepStage() {
+    tick += 1;
+
+    var kj = pollKeyEdge(KEY_J, keyJPrev);
+    keyJPrev = kj != 0 ? 1 : 0;
+    var kk = pollKeyEdge(KEY_K, keyKPrev);
+    keyKPrev = kk != 0 ? 1 : 0;
+    var kl = pollKeyEdge(KEY_L, keyLPrev);
+    keyLPrev = kl != 0 ? 1 : 0;
+
+    if (kj == 2) {
+        requestAct(1);
+        return;
+    }
+    if (kk == 2) {
+        requestAct(2);
+        return;
+    }
+    if (kl == 2) {
+        resets += 1;
+        requestAct(act);
+        return;
+    }
+
+    if (pendingSwitch > 0) {
+        pendingSwitch -= 1;
+        if (pendingSwitch == 0) {
+            populateAct(nextAct);
+        }
+        return;
+    }
+
+    sTick += 1;
+
+    // Act 2: Arm raw CHK TRIG Action 16 triggers on Switch 1 ("DWHe") and Switch 2 ("PB3F")
+    if (act == 2) {
+        // Step A: Prime Corsair #0 into transient Order 2 (Guard) right before DWHe
+        if (dwhePrimed == 0 && sTick == DWHE_PRIME_TICK) {
+            primeCorsairToGuard(0);
+            dwhePrimed = 1;
+        }
+        if (dwheFired == 0 && dwhePrimed != 0 && T.getOrder(corsairs[0]) == T.ORD_PLAYER_GUARD) {
+            boxLoc(LOC_WEB_A, OX + WEB_A_SX, curOy + WEB_A_SY, 24);
+            T.armDwheTrigger();
+            pendingClearSwitches = 1;
+            dwheFired    = 1;
+            dwheFireTick = sTick;
+        }
+        // Rare 1-in-8 slow-tick race safety: if Corsair #0 flipped 2->3 before AI tick, re-prime once
+        if (dwheFired == 1 && corsair0CastSeen == 0 && sTick >= dwheFireTick + 4
+            && T.getOrder(corsairs[0]) == 3) {
+            primeCorsairToGuard(0);
+            dwheFired = 0;
+        }
+
+        if (webMaxSeen >= 1 && focusCorsairIdx == 0) {
+            focusCorsairIdx = 1;
+            if (web1Tick == 0) web1Tick = sTick;
+        }
+
+        // Step B: After Web #1 lands and Corsair #1 is clicked, prime Corsair #1 & fire PB3F
+        if (pb3fPrimed == 0 && web1Tick > 0 && sTick >= web1Tick + 4) {
+            primeCorsairToGuard(1);
+            pb3fPrimed = 1;
+        }
+        if (pb3fFired == 0 && pb3fPrimed != 0
+            && T.getOrder(corsairs[1]) == T.ORD_PLAYER_GUARD
+            && T.getEnergyWhole(corsairs[0]) < 125) {
+            boxLoc(LOC_WEB_B, OX + WEB_B_SX, curOy + WEB_B_SY, 24);
+            T.armPb3fTrigger();
+            pendingClearSwitches = 1;
+            pb3fFired    = 1;
+            pb3fFireTick = sTick;
+        }
+        if (pb3fFired == 1 && corsair1CastSeen == 0 && sTick >= pb3fFireTick + 4
+            && T.getOrder(corsairs[1]) == 3) {
+            primeCorsairToGuard(1);
+            pb3fFired = 0;
+        }
+    }
+
+    // Launch Dragoon assault: Act 1 after empty-card hold; Act 2 once both webs are down
+    if (act == 1 && marchOrdered == 0 && sTick >= ACT1_MARCH_TICK) {
+        issueDragoonAssault();
+    }
+    if (act == 2 && marchOrdered == 0 && webMaxSeen >= 2) {
+        issueDragoonAssault();
+    }
+}
+
+function sampleTelemetry() {
+    webTechAvailP1   = T.getWebTechAvailable(P1);
+    webTechResP1     = T.getWebTechResearched(P1);
+    p1SlotType       = T.getP1SlotType();
+    fleetBeaconCount = T.countFleetBeaconsGlobal();
+
+    webCountNow      = T.countWebsInRect(OX, OX + 640, curOy, curOy + 280);
+    webP12OwnerCount = T.countP12WebsInRect(OX, OX + 640, curOy, curOy + 280);
+    if (webCountNow > webMaxSeen) webMaxSeen = webCountNow;
+
+    corsair0Energy = T.getEnergyWhole(corsairs[0]);
+    corsair1Energy = T.getEnergyWhole(corsairs[1]);
+
+    if (T.getOrder(corsairs[0]) == T.ORD_CAST_WEB || (corsairs[0] != 0 && corsair0Energy <= 100 && T.isAlive(corsairs[0]))) {
+        corsair0CastSeen = 1;
+    }
+    if (T.getOrder(corsairs[1]) == T.ORD_CAST_WEB || (corsairs[1] != 0 && corsair1Energy <= 100 && T.isAlive(corsairs[1]))) {
+        corsair1CastSeen = 1;
+    }
+
+    focusCorsairSelected = T.isUnitSelected(corsairs[focusCorsairIdx]);
+
+    // Count live Dragoons and total damage taken
+    var dAlive = 0;
+    var dPool  = 0;
+    for (var i = 0; i < DRG_COUNT; i++) {
+        if (T.isAlive(dragoons[i])) {
+            dAlive += 1;
+            dPool  += T.getHpShieldTotal(dragoons[i]);
+        }
+    }
+    dragoonsAlive = dAlive;
+    if (INIT_DRG_POOL > dPool && (INIT_DRG_POOL - dPool) > dragoonDmgTaken) {
+        dragoonDmgTaken = INIT_DRG_POOL - dPool;
+    }
+
+    // Count live Siege Tanks, webbed status (0x8000), and rising-edge shots fired
+    var tAlive  = 0;
+    var tWebbed = 0;
+    for (var j = 0; j < TNK_COUNT; j++) {
+        var tu = tanks[j];
+        if (T.isAlive(tu)) {
+            tAlive += 1;
+            if (T.isUnderWeb(tu)) tWebbed += 1;
+            var cd = T.getSubunitCooldown(tu);
+            if (cd >= 60 && tankPrevCd[j] < 60) {
+                tankShotsTotal += 1;
+            }
+            tankPrevCd[j] = cd;
+        } else {
+            tankPrevCd[j] = 0;
+        }
+    }
+    tanksAlive = tAlive;
+    if (tWebbed > tanksWebbedMax) tanksWebbedMax = tWebbed;
+
+    if (act == 1 && phase == 2 && dragoonsAlive == 0) {
+        phase        = 3;
+        act1Complete = 1;
+    }
+    if (act == 2 && phase == 2 && tanksAlive == 0) {
+        phase        = 3;
+        act2Complete = 1;
+    }
+}
+
+// Runs in afterTriggerExec() — IMMEDIATELY AFTER RunTrigTrigger() ran raw CHK TRIG!
+function afterTrigStep() {
+    if (pendingClearSwitches != 0) {
+        T.clearScriptSwitches();
+        pendingClearSwitches = 0;
+    }
+    if (pendingSwitch == 0) {
+        sampleTelemetry();
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                     200);
+    SetDeaths(P8, SetTo, act,                      201);
+    SetDeaths(P8, SetTo, phase,                    202);
+    SetDeaths(P8, SetTo, sTick,                    203);
+    SetDeaths(P8, SetTo, webTechAvailP1,           204);
+    SetDeaths(P8, SetTo, webTechResP1,             205);
+    SetDeaths(P8, SetTo, p1SlotType,               206);
+    SetDeaths(P8, SetTo, T.getEudRulePatchBytes(), 207);
+    SetDeaths(P8, SetTo, fleetBeaconCount,         208);
+    SetDeaths(P8, SetTo, dwheFired,                209);
+    SetDeaths(P8, SetTo, pb3fFired,                210);
+    SetDeaths(P8, SetTo, webCountNow,              211);
+    SetDeaths(P8, SetTo, webMaxSeen,               212);
+    SetDeaths(P8, SetTo, webP12OwnerCount,         213);
+    SetDeaths(P8, SetTo, corsair0Energy,           214);
+    SetDeaths(P8, SetTo, corsair1Energy,           215);
+    SetDeaths(P8, SetTo, corsair0CastSeen,         216);
+    SetDeaths(P8, SetTo, corsair1CastSeen,         217);
+    SetDeaths(P8, SetTo, dragoonsAlive,            218);
+    SetDeaths(P8, SetTo, tanksAlive,               219);
+    SetDeaths(P8, SetTo, focusCorsairSelected,     220);
+    SetDeaths(P8, SetTo, tankShotsTotal,           221);
+    SetDeaths(P8, SetTo, dragoonDmgTaken,          222);
+    SetDeaths(P8, SetTo, tanksWebbedMax,           223);
+    SetDeaths(P8, SetTo, act1Complete,             224);
+    SetDeaths(P8, SetTo, act2Complete,             225);
+    SetDeaths(P8, SetTo, resets,                   226);
+    SetDeaths(P8, SetTo, errors,                   227);
+    SetDeaths(P8, SetTo, T.getOrder(corsairs[0]),  198);
+    SetDeaths(P8, SetTo, T.getOrder(corsairs[1]),  199);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (act == 1) {
+        hud.printfAt(9, "\x03PTEx Forbidden Web (0 Button) \x04| Webs: \x04{} \x04| Dragoons \x04{}/5 \x04vs Tanks \x04{}/4",
+            webCountNow, dragoonsAlive, tanksAlive);
+        hud.printAt(10, "\x07[J] No-Tech Baseline   \x04[K] DWHe & PB3F Auto-Web   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03PTEx Forbidden Web (0 Button) \x04| DWHe & PB3F Webs: \x07{} \x04| Dragoons \x07{}/5 \x04vs Tanks \x07{}/4",
+            webCountNow, dragoonsAlive, tanksAlive);
+        hud.printAt(10, "\x04[J] No-Tech Baseline   \x07[K] DWHe & PB3F Auto-Web   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

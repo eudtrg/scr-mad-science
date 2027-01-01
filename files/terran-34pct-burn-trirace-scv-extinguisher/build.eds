@@ -1,0 +1,8 @@
+[main]
+input: terran-34pct-burn-trirace-scv-extinguisher-base.scx
+output: terran-34pct-burn-trirace-scv-extinguisher.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,90 @@
+// Pure read-only observer for vanilla Starport / Stargate air Recall filtering (EUD 0B).
+//
+// Zero game rules, unit fields, DAT tables, or collision flags are modified.
+// Everything runs strictly under stock StarCraft: Remastered engine rules:
+//   During Recall destination placement, the unit collision filter applies hardcoded
+//   production-building rules for air units:
+//     - Ground Terran Starport blocks Terran air units (including Battlecruiser)
+//       while allowing Protoss air units (Carrier) to land directly overhead.
+//     - Ground Protoss Stargate blocks Protoss air units (including Carrier)
+//       while allowing Terran air units (Battlecruiser) to land directly overhead.
+//   Covering the Arbiter's placement search area with a 2x3 building pad creates a
+//   zero-leak race-selective air firewall:
+//     - Starport 2x3 roof: 6/6 Carriers recall in, 0/6 Battlecruisers pass.
+//     - Stargate 2x3 roof: 6/6 Battlecruisers recall in, 0/6 Carriers pass.
+
+const UID_BATTLECRUISER = 12;
+const UID_ARBITER       = 71;
+const UID_CARRIER       = 72;
+const UID_REVEALER      = 101;
+const UID_STARPORT      = 114;
+const UID_PYLON         = 156;
+const UID_STARGATE      = 167;
+
+const ORDER_RECALL      = 137;
+
+const P1_SEL_GROUP      = 0x6284E8;
+const STATUS_UNPOWERED  = 0x00000200;
+const STATUS_DISABLED   = 0x00000400;
+
+const SPLIT_X           = 1024;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUnitId(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getEnergy(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0xA2) >> 8;
+}
+
+function isUnpowered(u) {
+    if (!isAlive(u)) return 0;
+    var st = dwread(u + 0xDC);
+    if ((st & (STATUS_UNPOWERED | STATUS_DISABLED)) != 0) return 1;
+    return 0;
+}
+
+function isUnitSelected(u) {
+    if (!isAlive(u)) return 0;
+    for (var s = 0; s < 12; s++) {
+        if (dwread(P1_SEL_GROUP + s * 4) == u) return 1;
+    }
+    return 0;
+}
+
+function isOnPad(u) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x28) >= SPLIT_X) return 1;
+    return 0;
+}
+
+function isInWaitingArea(u) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x28) < SPLIT_X) return 1;
+    return 0;
+}

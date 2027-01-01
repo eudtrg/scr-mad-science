@@ -1,0 +1,506 @@
+// Pure table-patch and unit-initialization library for Living Unit Self-Research.
+//
+// Core engine mechanism:
+//   1) Unlike Upgrade (Order 76), which checks GroundedBuilding and cancels on mobile units,
+//      Research (Order 75) performs zero building checks. Once started via standard Research
+//      command, it counts down the research timer on the living unit, plays the race completion
+//      voice, unlocks the technology for the owner, clears the tech slot back to None (44),
+//      and returns the unit to idle.
+//   2) Pointing the status-panel table (0x5193A0) for High Templar (67), Siege Tank (5), and
+//      Hydralisk (38) to the building master status dispatcher (0x424AC0 / 0x427890) while
+//      initializing each spawned unit's build queue (0xE4) and tech/upgrade union (0x3D2C)
+//      keeps the normal unit status screen while idle, then seamlessly switches to the live
+//      building research progress gauge (0% -> 100%) during Order 75 and back upon completion.
+//   3) Safe animation handling for undeclared anim 19/20 (IsWorking / WorkingToIdle):
+//      - Tank Base (250), Tank Turret (251), and Hydralisk (29) clear images.dat[3]
+//        (usesFullIscript = 0) so anim 19/20 are skipped natively while Siege Mode (253/254)
+//        and Lurker Egg/Lurker (914/921) morph into untouched full-iscript graphics.
+//      - High Templar (126) keeps usesFullIscript = 1 so Psionic Storm (Order 142) executes
+//        its native castspell iscript. Meanwhile, images.dat[7][589] (sprite 0 rock) is
+//        pointed to iscript 248 (out-of-range frame 17/34/51 -> 0 pixels drawn, auto-end)
+//        eliminating any sprite-0 artifact, and a 1-tick movementState 0x0F trigger invokes
+//        native WalkingToIdle (anim 12) on Order 75 entry/exit to keep the Templar body
+//        continuously rendered in its normal floating idle shimmer.
+//   4) Redirecting techdata.dat[4] for Tech 19 (Psionic Storm), Tech 5 (Tank Siege Mode),
+//      and Tech 32 (Lurker Aspect) to the stock [0xFF07, 0xFFFF] busy-check tail removes
+//      all building-type and grounded-building prerequisites cleanly with full [O] restoration.
+
+const UID_MARINE      = 0;
+const UID_TANK        = 5;
+const UID_SIEGE       = 30;
+const UID_HYDRALISK   = 38;
+const UID_OVERLORD    = 42;
+const UID_TEMPLAR     = 67;
+const UID_LURKER_EGG  = 97;
+const UID_REVEALER    = 101;
+const UID_LURKER      = 103;
+
+const TECH_SIEGE      = 5;
+const TECH_BURROW     = 11;
+const TECH_STORM      = 19;
+const TECH_LURKER     = 32;
+const TECH_NONE       = 44;
+const UPG_NONE        = 61;
+
+const ORD_GUARD       = 2;
+const ORD_NOTHING     = 23;
+const ORD_ZERG_BIRTH  = 41;
+const ORD_RESEARCH    = 75;
+const ORD_STORM       = 142;
+
+// Compressed durations (frames at Fastest 24fps: ~1.4s research, ~1.5s Lurker morph)
+const TIME_STORM      = 34;
+const TIME_SIEGE      = 34;
+const TIME_LURKER     = 34;
+const TIME_LURKER_EGG = 36;
+
+// Logical table addresses
+const UNIT_INFO_BASE  = 0x5193A0; // Unit status-panel dispatch table (228 x 12B)
+const S_BUTTON_BASE   = 0x5187E8; // Unit command-card buttonset table (228 x 12B)
+const CUR_BTNSET      = 0x68C14C; // Active command-card refresh register (2B)
+
+// Isolated unused hero button buffers (20B per entry; capacities 10, 9, 8)
+const BTN_BUF_HT      = 0x516630;
+const BTN_BUF_TANK    = 0x5166F8;
+const BTN_BUF_HYDRA   = 0x517B70;
+
+const UNITS_FLAGS     = 0x664080; // units.dat[22] trait flags (4B x 228, bit 0 = Building)
+const UNITS_BUILDTIME = 0x660428; // units.dat[42] build time in frames (2B x 228)
+const IMG_FULL_ISC    = 0x66D4D8; // images.dat[3] usesFullIscript (1B x 999)
+const IMG_ISCRIPT     = 0x66EC48; // images.dat[7] iscript ID (4B x 999)
+
+const IMG_SPRITE0     = 589;      // Sprite 0 rock graphic (1 frame; stock iscript 337)
+const ISC_BLANK_END   = 248;      // playfram 17/34/51 -> blank 0px in SD/HD, auto-end in 6t
+
+const TECH_TIME_BASE  = 0x6563D8; // techdata.dat[2] research time in frames (2B x 44)
+const TECH_REQ_BASE   = 0x656198; // techdata.dat[4] research req WORD offset cache (2B x 44)
+const TECH_REQ_DAT    = 0x514908; // Research requirement bytecode stream (318B)
+
+const TECH_AVAIL_SC   = 0x58CE24; // Player SC tech available (0..23: 1B x 24 x 12)
+const TECH_RES_SC     = 0x58CF44; // Player SC tech researched (0..23: 1B x 24 x 12)
+const TECH_AVAIL_BW   = 0x58F050; // Player BW tech available (24..43: 1B x 20 x 12)
+const TECH_RES_BW     = 0x58F140; // Player BW tech researched (24..43: 1B x 20 x 12)
+const TECH_INPROG     = 0x58F230; // Player tech in progress bitmask (6B x 12)
+
+const P1_UNIT_HEAD    = 0x6283F8;
+const P2_UNIT_HEAD    = 0x6283FC;
+const CLIENT_SEL_0    = 0x6284B8;
+
+// CUnit field offsets
+const OFF_HP          = 0x08;
+const OFF_SPRITE      = 0x0C;
+const OFF_MOVE_FLAGS  = 0x20;
+const OFF_X           = 0x28;
+const OFF_Y           = 0x2A;
+const OFF_ORDER       = 0x4D;
+const OFF_UNIT_ID     = 0x64;
+const OFF_PLAYER_NEXT = 0x6C;
+const OFF_MOVE_STATE  = 0x97;
+const OFF_BUILD_Q0    = 0x98;
+const OFF_ENERGY      = 0xA2;
+const OFF_BUILD_SLOT  = 0xA4;
+const OFF_RES_TIMER   = 0xC6;
+const OFF_RES_TECH    = 0xC8;
+const OFF_STATUS      = 0xDC;
+
+const STATUS_COMPLETED = 0x00000001;
+const STATUS_BURROWED  = 0x00000010;
+
+// Whitelisted status-panel callbacks
+const FN_CHECK_LIVE   = 0x00424AC0;
+const FN_DISPLAY_BLDG = 0x00427890;
+
+// Whitelisted command-card condition callbacks
+const COND_ALWAYS     = 0x004282D0;
+const COND_ZERG_STD   = 0x004283C0;
+const COND_TANK_MOVE  = 0x00428860;
+const COND_CANCEL_RES = 0x004288E0;
+const COND_ATTACK     = 0x00428F30;
+const COND_ZERG_ATK   = 0x00428FA0;
+const COND_SIEGE_MODE = 0x004291C0;
+const COND_USE_TECH   = 0x004294E0;
+const COND_CAN_RES    = 0x00429500;
+const COND_MORPH_UNIT = 0x00429720;
+
+// Whitelisted command-card action callbacks
+const ACT_CANCEL_RES  = 0x00423330;
+const ACT_RESEARCH    = 0x00423350;
+const ACT_HOLD        = 0x00423370;
+const ACT_STOP        = 0x004233F0;
+const ACT_SIEGE_MODE  = 0x00423450;
+const ACT_MORPH_UNIT  = 0x00423790;
+const ACT_USE_TECH    = 0x00423F70;
+const ACT_PATROL      = 0x00424140;
+const ACT_ATTACK      = 0x00424380;
+const ACT_MOVE        = 0x00424440;
+
+// Stock [0xFF07, 0xFFFF] (not-busy check only, zero building prerequisite) tail in TECH_REQ_DAT
+const REQ_OFF_NOT_BUSY = 98;
+
+const HERO_COUNT = 3;
+const HERO_UIDS  = [67, 5, 38]; // High Templar, Siege Tank, Hydralisk
+
+const TECH_COUNT = 3;
+const TECH_IDS   = [19, 5, 32]; // Psionic Storm, Tank Siege Mode, Lurker Aspect
+const TECH_TIMES = [34, 34, 34];
+
+// Images whose usesFullIscript is cleared so anim 19/20 never jump to null/OOB slots:
+//   250 = Tank Base, 251 = Tank Turret, 29 = Hydralisk
+// High Templar (126) remains full-iscript so Psionic Storm casts natively.
+const SAFE_IMG_COUNT = 3;
+const SAFE_IMG_IDS   = [250, 251, 29];
+
+const bakBtnCount = EUDArray(3);
+const bakBtnPtr   = EUDArray(3);
+const bakBtnLink  = EUDArray(3);
+const bakInfoChk  = EUDArray(3);
+const bakInfoDisp = EUDArray(3);
+const bakTechTime = EUDArray(3);
+const bakTechReq  = EUDArray(3);
+const bakImgFull  = EUDArray(3);
+
+var saved           = 0;
+var patchActive     = 0;
+var bakLurkerBTime  = 600;
+var bakSprite0Isc   = 337;
+
+function writeButtonEntry(addr, pos, icon, condFn, actFn, condVar, actVar, enaStr, reqStr) {
+    dwwrite(addr + 0x00, pos + icon * 65536);
+    dwwrite(addr + 0x04, condFn);
+    dwwrite(addr + 0x08, actFn);
+    dwwrite(addr + 0x0C, condVar + actVar * 65536);
+    dwwrite(addr + 0x10, enaStr + reqStr * 65536);
+}
+
+// Pre-populate techdata.dat[4] (44 entries) from TECH_REQ_DAT so lazy engine scan never
+// overwrites our 3 overridden offsets on first hover/click.
+function preInitTechReqTable() {
+    var needsInit = 0;
+    for (var k = 0; k < 44; k++) {
+        if (wread(TECH_REQ_BASE + k * 2) == 0xFFFF) {
+            needsInit = 1;
+            break;
+        }
+    }
+    if (needsInit == 0) return;
+
+    var idx = 1;
+    var key = wread(TECH_REQ_DAT + 2);
+    for (var guard = 0; guard < 64; guard++) {
+        if (key == 0xFFFF) break;
+        if (key < 44) {
+            wwrite(TECH_REQ_BASE + key * 2, idx + 1);
+        }
+        var cur = key;
+        for (var inner = 0; inner < 32; inner++) {
+            if (cur == 0xFFFF) break;
+            idx += 1;
+            cur = wread(TECH_REQ_DAT + idx * 2);
+        }
+        idx += 1;
+        key = wread(TECH_REQ_DAT + idx * 2);
+    }
+    for (var t = 0; t < 44; t++) {
+        if (wread(TECH_REQ_BASE + t * 2) == 0xFFFF) {
+            wwrite(TECH_REQ_BASE + t * 2, 0);
+        }
+    }
+}
+
+function saveDefaults() {
+    if (saved != 0) return;
+    preInitTechReqTable();
+
+    for (var i = 0; i < HERO_COUNT; i++) {
+        var uid = HERO_UIDS[i];
+        bakBtnCount[i] = dwread(S_BUTTON_BASE + uid * 12 + 0);
+        bakBtnPtr[i]   = dwread(S_BUTTON_BASE + uid * 12 + 4);
+        bakBtnLink[i]  = dwread(S_BUTTON_BASE + uid * 12 + 8);
+        bakInfoChk[i]  = dwread(UNIT_INFO_BASE + uid * 12 + 4);
+        bakInfoDisp[i] = dwread(UNIT_INFO_BASE + uid * 12 + 8);
+    }
+    for (var j = 0; j < TECH_COUNT; j++) {
+        var tid = TECH_IDS[j];
+        bakTechTime[j] = wread(TECH_TIME_BASE + tid * 2);
+        bakTechReq[j]  = wread(TECH_REQ_BASE + tid * 2);
+    }
+    for (var m = 0; m < SAFE_IMG_COUNT; m++) {
+        var imid = SAFE_IMG_IDS[m];
+        bakImgFull[m] = bread(IMG_FULL_ISC + imid);
+    }
+    bakSprite0Isc  = dwread(IMG_ISCRIPT + IMG_SPRITE0 * 4);
+    bakLurkerBTime = wread(UNITS_BUILDTIME + UID_LURKER * 2);
+    saved = 1;
+}
+
+function buildCommandCards() {
+    // High Templar (67): Slot 6 = Research Psionic Storm, Slot 7 = Psionic Storm, Slot 9 = Cancel Research
+    writeButtonEntry(BTN_BUF_HT +   0, 1, 228, COND_ALWAYS,     ACT_MOVE,       0,  0, 664,   0);
+    writeButtonEntry(BTN_BUF_HT +  20, 2, 229, COND_ALWAYS,     ACT_STOP,       0,  0, 665,   0);
+    writeButtonEntry(BTN_BUF_HT +  40, 4, 254, COND_ALWAYS,     ACT_PATROL,     0,  0, 667,   0);
+    writeButtonEntry(BTN_BUF_HT +  60, 5, 255, COND_ALWAYS,     ACT_HOLD,       0,  0, 668,   0);
+    writeButtonEntry(BTN_BUF_HT +  80, 6, 275, COND_CAN_RES,    ACT_RESEARCH,  19, 19, 395,   0);
+    writeButtonEntry(BTN_BUF_HT + 100, 7, 275, COND_USE_TECH,   ACT_USE_TECH,  19, 19, 400, 405);
+    writeButtonEntry(BTN_BUF_HT + 120, 9, 236, COND_CANCEL_RES, ACT_CANCEL_RES, 0,  0, 692,   0);
+
+    // Siege Tank (5): Slot 6 = Research Tank Siege Mode, Slot 7 = Tank Siege Mode, Slot 9 = Cancel Research
+    writeButtonEntry(BTN_BUF_TANK +   0, 1, 228, COND_TANK_MOVE,  ACT_MOVE,       0, 0, 664,   0);
+    writeButtonEntry(BTN_BUF_TANK +  20, 2, 229, COND_ALWAYS,     ACT_STOP,       0, 0, 665,   0);
+    writeButtonEntry(BTN_BUF_TANK +  40, 3, 230, COND_ATTACK,     ACT_ATTACK,     0, 0, 666,   0);
+    writeButtonEntry(BTN_BUF_TANK +  60, 4, 254, COND_TANK_MOVE,  ACT_PATROL,     0, 0, 667,   0);
+    writeButtonEntry(BTN_BUF_TANK +  80, 5, 255, COND_TANK_MOVE,  ACT_HOLD,       0, 0, 668,   0);
+    writeButtonEntry(BTN_BUF_TANK + 100, 6, 245, COND_CAN_RES,    ACT_RESEARCH,   5, 5, 328,   0);
+    writeButtonEntry(BTN_BUF_TANK + 120, 7, 245, COND_SIEGE_MODE, ACT_SIEGE_MODE, 5, 5, 338, 349);
+    writeButtonEntry(BTN_BUF_TANK + 140, 9, 236, COND_CANCEL_RES, ACT_CANCEL_RES, 0, 0, 692,   0);
+
+    // Hydralisk (38): Slot 6 = Research Lurker Aspect, Slot 7 = Morph to Lurker, Slot 9 = Cancel Research
+    writeButtonEntry(BTN_BUF_HYDRA +   0, 1, 228, COND_ZERG_STD,   ACT_MOVE,        0,   0,  664,    0);
+    writeButtonEntry(BTN_BUF_HYDRA +  20, 2, 229, COND_ZERG_STD,   ACT_STOP,        0,   0,  665,    0);
+    writeButtonEntry(BTN_BUF_HYDRA +  40, 3, 230, COND_ZERG_ATK,   ACT_ATTACK,      0,   0,  666,    0);
+    writeButtonEntry(BTN_BUF_HYDRA +  60, 4, 254, COND_ZERG_STD,   ACT_PATROL,      0,   0,  667,    0);
+    writeButtonEntry(BTN_BUF_HYDRA +  80, 5, 255, COND_ZERG_STD,   ACT_HOLD,        0,   0,  668,    0);
+    writeButtonEntry(BTN_BUF_HYDRA + 100, 6, 103, COND_CAN_RES,    ACT_RESEARCH,   32,  32, 1253, 1254);
+    writeButtonEntry(BTN_BUF_HYDRA + 120, 7, 103, COND_MORPH_UNIT, ACT_MORPH_UNIT, 103, 103, 1289, 1298);
+    writeButtonEntry(BTN_BUF_HYDRA + 140, 9, 236, COND_CANCEL_RES, ACT_CANCEL_RES,  0,   0,  692,    0);
+}
+
+function enableSelfResearch() {
+    saveDefaults();
+    buildCommandCards();
+
+    // Attach isolated command cards (7 / 8 / 8 entries)
+    dwwrite(S_BUTTON_BASE + UID_TEMPLAR * 12 + 0, 7);
+    dwwrite(S_BUTTON_BASE + UID_TEMPLAR * 12 + 4, BTN_BUF_HT);
+    dwwrite(S_BUTTON_BASE + UID_TEMPLAR * 12 + 8, 0xFFFF);
+
+    dwwrite(S_BUTTON_BASE + UID_TANK * 12 + 0, 8);
+    dwwrite(S_BUTTON_BASE + UID_TANK * 12 + 4, BTN_BUF_TANK);
+    dwwrite(S_BUTTON_BASE + UID_TANK * 12 + 8, 0xFFFF);
+
+    dwwrite(S_BUTTON_BASE + UID_HYDRALISK * 12 + 0, 8);
+    dwwrite(S_BUTTON_BASE + UID_HYDRALISK * 12 + 4, BTN_BUF_HYDRA);
+    dwwrite(S_BUTTON_BASE + UID_HYDRALISK * 12 + 8, 0xFFFF);
+
+    // Connect building master status dispatcher (live research gauge during Order 75)
+    for (var i = 0; i < HERO_COUNT; i++) {
+        var uid = HERO_UIDS[i];
+        dwwrite(UNIT_INFO_BASE + uid * 12 + 4, FN_CHECK_LIVE);
+        dwwrite(UNIT_INFO_BASE + uid * 12 + 8, FN_DISPLAY_BLDG);
+    }
+
+    // Compress research duration and redirect requirement offsets to [0xFF07, 0xFFFF]
+    for (var j = 0; j < TECH_COUNT; j++) {
+        var tid = TECH_IDS[j];
+        wwrite(TECH_TIME_BASE + tid * 2, TECH_TIMES[j]);
+        wwrite(TECH_REQ_BASE + tid * 2, REQ_OFF_NOT_BUSY);
+    }
+
+    // Skip undeclared anim 19/20 on Tank & Hydralisk graphics; keep HT full-iscript for Storm
+    for (var m = 0; m < SAFE_IMG_COUNT; m++) {
+        bwrite(IMG_FULL_ISC + SAFE_IMG_IDS[m], 0);
+    }
+
+    // Redirect sprite-0 rock (image 589) to blank auto-end iscript 248 (0 pixels rendered)
+    dwwrite(IMG_ISCRIPT + IMG_SPRITE0 * 4, ISC_BLANK_END);
+
+    // Compress Lurker Egg hatch duration so Beat 3 morphs & hatches crisply in 1.5s
+    wwrite(UNITS_BUILDTIME + UID_LURKER * 2, TIME_LURKER_EGG);
+
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    patchActive = 1;
+    return 1;
+}
+
+function maintainSelfResearch() {
+    if (patchActive == 0) return;
+    for (var j = 0; j < TECH_COUNT; j++) {
+        var tid = TECH_IDS[j];
+        if (wread(TECH_REQ_BASE + tid * 2) != REQ_OFF_NOT_BUSY) {
+            wwrite(TECH_REQ_BASE + tid * 2, REQ_OFF_NOT_BUSY);
+        }
+        if (wread(TECH_TIME_BASE + tid * 2) != TECH_TIMES[j]) {
+            wwrite(TECH_TIME_BASE + tid * 2, TECH_TIMES[j]);
+        }
+    }
+}
+
+function disableSelfResearch() {
+    if (saved == 0) return 0;
+    patchActive = 0;
+    for (var i = 0; i < HERO_COUNT; i++) {
+        var uid = HERO_UIDS[i];
+        dwwrite(S_BUTTON_BASE + uid * 12 + 0, bakBtnCount[i]);
+        dwwrite(S_BUTTON_BASE + uid * 12 + 4, bakBtnPtr[i]);
+        dwwrite(S_BUTTON_BASE + uid * 12 + 8, bakBtnLink[i]);
+        dwwrite(UNIT_INFO_BASE + uid * 12 + 8, bakInfoDisp[i]);
+        dwwrite(UNIT_INFO_BASE + uid * 12 + 4, bakInfoChk[i]);
+    }
+    for (var j = 0; j < TECH_COUNT; j++) {
+        var tid = TECH_IDS[j];
+        wwrite(TECH_TIME_BASE + tid * 2, bakTechTime[j]);
+        wwrite(TECH_REQ_BASE + tid * 2, bakTechReq[j]);
+    }
+    for (var m = 0; m < SAFE_IMG_COUNT; m++) {
+        bwrite(IMG_FULL_ISC + SAFE_IMG_IDS[m], bakImgFull[m]);
+    }
+    dwwrite(IMG_ISCRIPT + IMG_SPRITE0 * 4, bakSprite0Isc);
+    wwrite(UNITS_BUILDTIME + UID_LURKER * 2, bakLurkerBTime);
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+function isPatchRestored() {
+    if (saved == 0 || patchActive != 0) return 0;
+    for (var i = 0; i < HERO_COUNT; i++) {
+        var uid = HERO_UIDS[i];
+        if (dwread(S_BUTTON_BASE + uid * 12 + 4) != bakBtnPtr[i]) return 0;
+        if (dwread(UNIT_INFO_BASE + uid * 12 + 4) != bakInfoChk[i]) return 0;
+        if (dwread(UNIT_INFO_BASE + uid * 12 + 8) != bakInfoDisp[i]) return 0;
+    }
+    for (var j = 0; j < TECH_COUNT; j++) {
+        var tid = TECH_IDS[j];
+        if (wread(TECH_TIME_BASE + tid * 2) != bakTechTime[j]) return 0;
+        if (wread(TECH_REQ_BASE + tid * 2) != bakTechReq[j]) return 0;
+    }
+    for (var m = 0; m < SAFE_IMG_COUNT; m++) {
+        if (bread(IMG_FULL_ISC + SAFE_IMG_IDS[m]) != bakImgFull[m]) return 0;
+    }
+    if (dwread(IMG_ISCRIPT + IMG_SPRITE0 * 4) != bakSprite0Isc) return 0;
+    if (wread(UNITS_BUILDTIME + UID_LURKER * 2) != bakLurkerBTime) return 0;
+    return 1;
+}
+
+function isPatchActive() {
+    return patchActive;
+}
+
+function isSafeIscriptGuardActive() {
+    for (var m = 0; m < SAFE_IMG_COUNT; m++) {
+        if (bread(IMG_FULL_ISC + SAFE_IMG_IDS[m]) != 0) return 0;
+    }
+    if (dwread(IMG_ISCRIPT + IMG_SPRITE0 * 4) != ISC_BLANK_END) return 0;
+    return 1;
+}
+
+// Initialize a freshly spawned living unit so the building status dispatcher renders normal
+// unit HUD while idle and switches cleanly to the research gauge only while Order 75 runs.
+// Uses a zero-tick Building-flag toggle to pass the CUnit+0xC4/+0xC8 union guard cleanly.
+function initLivingResearcher(u) {
+    if (u == 0) return 0;
+    if (bread(u + OFF_ORDER) == 0 || dwread(u + OFF_SPRITE) == 0) return 0;
+    var uid = wread(u + OFF_UNIT_ID);
+    bwrite(u + OFF_BUILD_SLOT, 0);
+    wwrite(u + OFF_BUILD_Q0, 0xE4);
+
+    var flagsAddr = UNITS_FLAGS + uid * 4;
+    var origFlags = dwread(flagsAddr);
+    dwwrite(flagsAddr, origFlags | 1);
+    dwwrite(u + 0xC4, 0);
+    dwwrite(u + OFF_RES_TECH, TECH_NONE + UPG_NONE * 256); // 0x3D2C
+    dwwrite(flagsAddr, origFlags);
+    return 1;
+}
+
+// Trigger native WalkingToIdle (anim 12) on a full-iscript researcher (High Templar) via
+// movementState 0x0F + movementFlags bit 0x02, recovering the body immediately after null
+// anim 19/20 without moving the unit or interrupting Order 75.
+function triggerWalkingToIdle(u) {
+    if (u == 0) return 0;
+    if (bread(u + OFF_ORDER) == 0 || dwread(u + OFF_SPRITE) == 0) return 0;
+    var mf = bread(u + OFF_MOVE_FLAGS);
+    bwrite(u + OFF_MOVE_FLAGS, mf | 2);
+    bwrite(u + OFF_MOVE_STATE, 0x0F);
+    return 1;
+}
+
+// Once movementState 0x0F transitions to 0x10 and clears bit 0x02, reset movementState to 0.
+function pollWalkingToIdleDone(u) {
+    if (u == 0) return 0;
+    if (bread(u + OFF_ORDER) == 0 || dwread(u + OFF_SPRITE) == 0) return 0;
+    if (bread(u + OFF_MOVE_STATE) == 0x10 && (bread(u + OFF_MOVE_FLAGS) & 2) == 0) {
+        bwrite(u + OFF_MOVE_STATE, 0);
+        return 1;
+    }
+    return 0;
+}
+
+// Reset P1 tech state: Storm (19), Siege (5), Lurker Aspect (32) = Available=1, Researched=0;
+// Burrowing (11) = Researched=1 so the freshly hatched Lurker can immediately burrow.
+function resetPlayerTechState(player) {
+    bwrite(TECH_AVAIL_SC + player * 24 + TECH_STORM,  1);
+    bwrite(TECH_RES_SC   + player * 24 + TECH_STORM,  0);
+    bwrite(TECH_AVAIL_SC + player * 24 + TECH_SIEGE,  1);
+    bwrite(TECH_RES_SC   + player * 24 + TECH_SIEGE,  0);
+    bwrite(TECH_AVAIL_SC + player * 24 + TECH_BURROW, 1);
+    bwrite(TECH_RES_SC   + player * 24 + TECH_BURROW, 1);
+    bwrite(TECH_AVAIL_BW + player * 20 + (TECH_LURKER - 24), 1);
+    bwrite(TECH_RES_BW   + player * 20 + (TECH_LURKER - 24), 0);
+    for (var b = 0; b < 6; b++) {
+        bwrite(TECH_INPROG + player * 6 + b, 0);
+    }
+}
+
+// --- Read-only inspection helpers ---
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + OFF_ORDER) == 0) return 0;
+    if (dwread(u + OFF_HP) == 0) return 0;
+    if (dwread(u + OFF_SPRITE) == 0) return 0;
+    return 1;
+}
+
+function isBuildingType(uid) {
+    if (uid >= 228) return 0;
+    if ((dwread(UNITS_FLAGS + uid * 4) & 1) != 0) return 1;
+    return 0;
+}
+
+function isBurrowed(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + OFF_STATUS) & STATUS_BURROWED) != 0) return 1;
+    return 0;
+}
+
+function getHpWhole(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + OFF_HP) + 255) / 256;
+}
+
+function getUnitId(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + OFF_UNIT_ID);
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + OFF_ORDER);
+}
+
+function getEnergyWhole(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + OFF_ENERGY) / 256;
+}
+
+function isTechResearched(player, tid) {
+    if (tid < 24) return bread(TECH_RES_SC + player * 24 + tid);
+    return bread(TECH_RES_BW + player * 20 + (tid - 24));
+}
+
+// Read CUnit+0xC8 (active research tech id; 44 = None) via zero-tick union guard toggle.
+function readActiveResearchTech(u) {
+    if (!isAlive(u)) return TECH_NONE;
+    var uid = wread(u + OFF_UNIT_ID);
+    var flagsAddr = UNITS_FLAGS + uid * 4;
+    var origFlags = dwread(flagsAddr);
+    dwwrite(flagsAddr, origFlags | 1);
+    var tid = bread(u + OFF_RES_TECH);
+    dwwrite(flagsAddr, origFlags);
+    return tid;
+}
+
+function getSelectedUnitId() {
+    var s = dwread(CLIENT_SEL_0);
+    if (s == 0 || !isAlive(s)) return 999;
+    return wread(s + OFF_UNIT_ID);
+}

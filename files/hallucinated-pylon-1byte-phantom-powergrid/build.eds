@@ -1,0 +1,8 @@
+[main]
+input: hallucinated-pylon-1byte-phantom-powergrid-base.scx
+output: hallucinated-pylon-1byte-phantom-powergrid.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

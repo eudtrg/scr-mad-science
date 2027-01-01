@@ -1,0 +1,129 @@
+// Pure 6-byte static DAT patch for Tri-Race 33% Building Burn & SCV Firefighting.
+//
+// In stock engine race resolution (Zerg 0x01 > Protoss 0x04 > Terran 0x02):
+//   - Completed buildings resolving to Terran lose 20/256 HP per frame whenever HP <= 33%,
+//     bypassing Protoss shields completely and overwhelming Zerg HP regeneration (+4/256) 5:1!
+//   - SCV Repair (order:34) requires target race == Terran AND Mechanical flag (0x40000000).
+//     Protoss Nexus (154) already has Mechanical set; Zerg Hatchery (131) needs bit 0x40000000.
+//   - Both Nexus and Hatchery already carry stock damage overlay tables, so roaring red flames
+//     and black smoke ignite and extinguish natively with zero image-table edits!
+//
+// Static patch (saved once & cleanly restorable to exact stock bytes):
+//   1) units.dat Group Flags [154 Nexus]    : clear Zerg/Protoss (0x05), set Terran (0x02) [1B]
+//   2) units.dat Group Flags [131 Hatchery] : clear Zerg/Protoss (0x05), set Terran (0x02) [1B]
+//   3) units.dat Spec Flags  [131 Hatchery] : set Mechanical (0x40000000)                  [4B]
+
+const UID_SCV      = 7;
+const UID_LARVA    = 35;
+const UID_CC       = 106;
+const UID_DEPOT    = 109;
+const UID_HATCHERY = 131;
+const UID_LAIR     = 132;
+const UID_NEXUS    = 154;
+const UID_PYLON    = 156;
+const UID_GATEWAY  = 160;
+
+const ORD_REPAIR   = 34;
+
+const U_GROUP_FLAGS = 0x6637A0; // units.dat Group Flags (1B x 228)
+const U_SPEC_FLAGS  = 0x664080; // units.dat Special Ability Flags (4B x 228)
+
+const RACE_NON_TERRAN_MASK = 0x05;       // Zerg (0x01) | Protoss (0x04)
+const RACE_TERRAN_BIT      = 0x02;       // Terran (0x02)
+const FLAG_MECHANICAL      = 0x40000000; // Mechanical bit required by SCV Repair
+
+var hasSaved       = 0;
+var patchActive    = 0;
+var bakNexusGrp    = 0;
+var bakHatchGrp    = 0;
+var bakHatchSpec   = 0;
+
+function saveStockFlags() {
+    if (hasSaved != 0) return 1;
+    bakNexusGrp  = bread(U_GROUP_FLAGS + UID_NEXUS);
+    bakHatchGrp  = bread(U_GROUP_FLAGS + UID_HATCHERY);
+    bakHatchSpec = dwread(U_SPEC_FLAGS + UID_HATCHERY * 4);
+    hasSaved = 1;
+    return 1;
+}
+
+function enableTerranBurnPatch() {
+    saveStockFlags();
+    bwrite(U_GROUP_FLAGS + UID_NEXUS,    (bakNexusGrp & (0xFF - RACE_NON_TERRAN_MASK)) | RACE_TERRAN_BIT);
+    bwrite(U_GROUP_FLAGS + UID_HATCHERY, (bakHatchGrp & (0xFF - RACE_NON_TERRAN_MASK)) | RACE_TERRAN_BIT);
+    dwwrite(U_SPEC_FLAGS + UID_HATCHERY * 4, bakHatchSpec | FLAG_MECHANICAL);
+    patchActive = 1;
+    return 1;
+}
+
+function restoreTerranBurnPatch() {
+    if (hasSaved == 0) return 0;
+    bwrite(U_GROUP_FLAGS + UID_NEXUS,    bakNexusGrp);
+    bwrite(U_GROUP_FLAGS + UID_HATCHERY, bakHatchGrp);
+    dwwrite(U_SPEC_FLAGS + UID_HATCHERY * 4, bakHatchSpec);
+    patchActive = 0;
+    return 1;
+}
+
+function countPatchedBytes() {
+    if (hasSaved == 0) return 0;
+    var n = 0;
+    if (bread(U_GROUP_FLAGS + UID_NEXUS) == ((bakNexusGrp & (0xFF - RACE_NON_TERRAN_MASK)) | RACE_TERRAN_BIT)) n += 1;
+    if (bread(U_GROUP_FLAGS + UID_HATCHERY) == ((bakHatchGrp & (0xFF - RACE_NON_TERRAN_MASK)) | RACE_TERRAN_BIT)) n += 1;
+    if (dwread(U_SPEC_FLAGS + UID_HATCHERY * 4) == (bakHatchSpec | FLAG_MECHANICAL)) n += 4;
+    return n;
+}
+
+function isAllRestored() {
+    if (hasSaved == 0) return 0;
+    if (bread(U_GROUP_FLAGS + UID_NEXUS) != bakNexusGrp) return 0;
+    if (bread(U_GROUP_FLAGS + UID_HATCHERY) != bakHatchGrp) return 0;
+    if (dwread(U_SPEC_FLAGS + UID_HATCHERY * 4) != bakHatchSpec) return 0;
+    return 1;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getRawHp(u) {
+    if (!isAlive(u)) return 0;
+    return dwread(u + 0x08);
+}
+
+function getHp(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function getShield(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + 0x60) + 255) / 256;
+}
+
+// Building damage overlay stage (+0xA7): 0 = maximum roaring flames, higher = extinguished/healthy.
+function getDamageStage(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0xA7);
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+// Issue stock SCV Repair (order:34) targeting a damaged Terran-flagged Mechanical building.
+function orderScvRepair(scv, target) {
+    if (!isAlive(scv) || !isAlive(target)) return 0;
+    wwrite(scv + 0x58, wread(target + 0x28));
+    wwrite(scv + 0x5A, wread(target + 0x2A));
+    dwwrite(scv + 0x5C, target);
+    bwrite(scv + 0x4E, 0);
+    bwrite(scv + 0x85, 0);
+    bwrite(scv + 0x4D, ORD_REPAIR);
+    return 1;
+}

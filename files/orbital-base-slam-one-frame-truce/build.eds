@@ -1,0 +1,8 @@
+[main]
+input: orbital-base-slam-one-frame-truce-base.scx
+output: orbital-base-slam-one-frame-truce.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

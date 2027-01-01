@@ -1,0 +1,106 @@
+// Medics of a human player that look after the whole map on their own.
+//
+// The game already knows how to do this: a Medic that carries a guard record looks for hurt friends in the
+// player's whole unit list instead of a 160 pixel circle, skips patients another Medic has taken, walks
+// there, heals, and goes back to the spot it was created on.
+//
+//   openTriage(player, loc)     once at map start, at a spot out of sight. The game only skips taken patients
+//                               when it meets a hurt Medic first in the player's unit list. So two Medics are
+//                               parked there: a hurt one, and a disabled one that is "treating" it forever,
+//                               which keeps the hurt one off the patient list.
+//   raiseTriage(player, loc)    after creating Medics. New units enter the list in front, so the hurt one is
+//                               handed to player 12 and back to be in front again.
+//   createOnCall(player, loc)   creates one Medic with that record. The player counts as a computer only
+//                               while the unit is being created. The record stays afterwards.
+//   keepOnCall(u)               once per frame for each of these Medics. Back at its post, a human player's
+//                               Medic falls into plain standing. One byte puts it on the lookout again.
+//
+// Leave Restoration and Optical Flare unresearched: a Medic with the record casts them by itself.
+
+const PLAYER_KIND = 0x57EEE8;      // 36 bytes per player, 1 = computer, 2 = human
+const NEXT_UNIT   = 0x628438;
+const UID_MEDIC   = 34;
+
+const INVINCIBLE = 0x04000000;
+const DISABLED   = 0x00000400;     // its order never runs, so it never ends
+
+const ORDER_STAND   = 3;
+const ORDER_LOOKOUT = 175;         // idle Medic, looks for a patient
+const ORDER_HEAL    = 176;         // walks to the patient and heals
+
+const hurt  = EUDArray(8);
+const clerk = EUDArray(8);
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUid(u)    { return wread(u + 0x64); }
+function getOrder(u)  { return bread(u + 0x4D); }
+function getTarget(u) { return dwread(u + 0x5C); }
+function getX(u)      { return wread(u + 0x28); }
+function getY(u)      { return wread(u + 0x2A); }
+
+// Orders that only a unit with a guard record goes through: thinking, guarding, walking back to the post.
+function isDutyOrder(u) {
+    const ord = getOrder(u);
+    if (ord == 156 || ord == 160 || ord == 163) return 1;
+    return 0;
+}
+
+// Returns the new Medic, or 0 when it could not be created.
+function createOnCall(player, loc) {
+    if (player >= 8) return 0;
+    const kind = PLAYER_KIND + 36 * player;
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    var before = bread(kind);
+    bwrite(kind, 1);
+    CreateUnit(1, UID_MEDIC, loc, player);
+    bwrite(kind, before);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function raiseTriage(player, loc) {
+    if (player >= 8) return 0;
+    const a = clerk[player];
+    const b = hurt[player];
+    if (isAlive(a) == 0 || isAlive(b) == 0) return 0;
+    const x = getX(b);
+    const y = getY(b);
+    setloc(loc, x - 2, y - 2, x + 2, y + 2);
+    GiveUnits(1, UID_MEDIC, player, loc, P12);
+    GiveUnits(1, UID_MEDIC, P12, loc, player);
+    dwwrite(b + 0x08, 30 * 256);
+    dwwrite(b + 0xDC, dwread(b + 0xDC) | INVINCIBLE);
+    dwwrite(a + 0x5C, b);
+    bwrite(a + 0x4D, ORDER_HEAL);
+    return 1;
+}
+
+function openTriage(player, loc) {
+    if (player >= 8) return 0;
+    var a = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_MEDIC, loc, player);
+    var b = dwread(NEXT_UNIT);
+    if (a == 0 || b == 0 || a == b) return 0;
+    CreateUnit(1, UID_MEDIC, loc, player);
+    if (dwread(NEXT_UNIT) == b) return 0;
+    clerk[player] = a;
+    hurt[player] = b;
+    dwwrite(a + 0xDC, dwread(a + 0xDC) | INVINCIBLE | DISABLED);
+    return raiseTriage(player, loc);
+}
+
+function keepOnCall(u) {
+    if (isAlive(u) == 0) return 0;
+    if (getUid(u) != UID_MEDIC) return 0;
+    if (getOrder(u) != ORDER_STAND) return 0;
+    bwrite(u + 0x4D, ORDER_LOOKOUT);
+    return 1;
+}

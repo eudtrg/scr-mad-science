@@ -1,0 +1,694 @@
+// 100% Pure Vanilla (EUD 0B) 2-Lane Showcase for Identical Flat Rampless Elevation Curtain.
+//
+// Zero bytes of game memory, unit tables, terrain arrays, orders, or vision timers are
+// modified anywhere. All combat, spawns, invincibility, HP scaling, and alliances use
+// pure standard triggers on bright golden Desert (ERA = 5) flat sand:
+//   - Top lane (ty < 29) & bottom-left (tx < 32): Low (elevation 0) bright golden sand
+//   - Bottom-right quadrant (tx >= 32, ty >= 29): Mid (elevation 1) 100% identical sand
+//   - Zero cliffs, zero ramps, zero trees, zero sight blockers anywhere on the map.
+//
+// Scene 1 ([J] 2-Lane Curtain & Charge, ~15-16s continuous showcase):
+//   Act 1a (0.0-2.3s): TOP lane (Low vs Low) sees enemies clearly at t=0 and engages right away
+//                      across wide open golden sand. Directly beneath it, ONLY the bottom-right
+//                      quadrant (tx>=32, ty>=29) is sliced by a razor-sharp 90-degree pitch-black
+//                      shroud curtain on the exact same flat sand!
+//   Act 1b (2.3-3.9s): Hidden P2 Siege Tanks (4) & Dragoons (4) inside the bottom-right curtain
+//                      open one-way artillery fire into bottom-left P1 while P1 cannot see or
+//                      fire back (0 return shots).
+//   Act 2  (3.9-9.5s): Box-select bottom P1 squad (4 Zealots + 6 Dragoons) -> right-click march
+//                      straight across the rampless elevation seam -> 10/10 walk straight through
+//                      with zero detour, snapping the black curtain open in 1 frame to reveal the
+//                      8 hidden enemies on identical flat sand -> rapid ambush wipe!
+//   Act 3 (9.5-15.0s): Holding the captured bottom-right Mid plain, P1 crushes an 8-Marine Wave 2
+//                      charging from the bottom-left Low plain with high-ground sight + 46.5% miss
+//                      for a clean 8-0 victory!
+//
+// Scene 2 ([K] High-Ground Duel):
+//   Pure 8 vs 8 Marine mirror duel across the invisible bottom flat seam (Mid vs Low).
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_SRC  = $L("Location 2");
+const LOC_DST  = $L("Location 3");
+const LOC_AREA = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+// Camera framing (screen_x = wx - 704, screen_y = wy - 772):
+//   Vertical seam tx = 32 (wx = 1024) sits at exact center screen_x = 320 (video_x = 480).
+//   Horizontal seam ty = 29 (wy = 928) sits at screen_y = 156 (video_y = 234).
+//   Top control lane: wy = 822..870 -> screen_y = 50..98 (video_y = 75..147).
+//   Bottom trick lane: wy = 944..1004 -> screen_y = 172..232 (video_y = 258..348).
+const CAM_X = 1024;
+const CAM_Y = 964;
+
+// TOP CONTROL LANE (Low <-> Low, visible at t=0, stays strictly north of ty=29):
+//   5 P1 (3 Dragoons + 2 Tanks) vs 5 P2 (3 Dragoons + 2 Tanks), >=36px spacing (zero push-out!)
+//   Top P2 (wx>=1140, wy<=840) is >=244px from bottom P1 Dragoons (wx<=880, wy>=960) -> 0 cross-lane fire!
+const TOP_N    = 5;
+const TOP_UID  = [66, 66, 66, 5, 5];
+const TOP1_X   = [988, 988, 948, 908, 908];
+const TOP1_Y   = [804, 840, 822, 804, 840];
+const TOP2_X   = [1140, 1140, 1176, 1176, 1212];
+const TOP2_Y   = [ 804,  840,  804,  840,  822];
+
+// BOTTOM TRICK LANE — P1 10-unit Protoss strike force on Low sand (tx = 26..30, ty = 29..31):
+//   4 Zealots (front, 1.4 tiles left of seam, 22px spacing)
+//   6 Dragoons (3 rows x 2 cols, wx=880/844, 36px spacing -> zero push-out! >=244px from top P2, >=232px from bottom P2!)
+const BOT_N   = 10;
+const BOT_UID = [65, 65, 65, 65, 66, 66, 66, 66, 66, 66];
+const BOT_X   = [980, 980, 980, 980, 880, 880, 880, 844, 844, 844];
+const BOT_Y   = [948, 970, 992, 1014, 946, 982, 1018, 946, 982, 1018];
+
+// BOTTOM TRICK LANE — P2 8-unit high-ground ambush hidden on Mid quadrant (tx = 35..40, ty = 29..31):
+//   4 Siege Tanks (Siege Mode, 2x2 grid 44x40px spacing) + 2 front Dragoons (wx=1144, 132px to Zealots -> instant volley,
+//     yet 232px > 192px from P1 Dragoons -> 0 return fire!) + 2 rear hidden Dragoons (wx=1268, 100% hidden until breakthrough!)
+const AMB_N   = 8;
+const AMB_UID = [30, 30, 30, 30, 66, 66, 66, 66];
+const AMB_X   = [1180, 1180, 1224, 1224, 1144, 1144, 1268, 1268];
+const AMB_Y   = [ 956,  998,  956,  998,  958,  998,  958,  998];
+
+// BOTTOM ACT 3 — P2 8-Marine counter-wave charging from bottom-left Low sand (tx = 25..27, ty = 29..31)
+const REV_N   = 8;
+const REV_UID = [0, 0, 0, 0, 0, 0, 0, 0];
+const REV_X   = [872, 872, 872, 872, 836, 836, 836, 836];
+const REV_Y   = [944, 964, 984, 1004, 944, 964, 984, 1004];
+
+// SCENE 2 ([K] High-Ground Duel): 8 P1 Marines on bottom Mid vs 8 P2 Marines on bottom Low
+const DUEL_N = 8;
+const D1_X   = [1072, 1072, 1072, 1072, 1100, 1100, 1100, 1100];
+const D1_Y   = [ 944,  964,  984, 1004,  944,  964,  984, 1004];
+const D2_X   = [ 976,  976,  976,  976,  948,  948,  948,  948];
+const D2_Y   = [ 944,  964,  984, 1004,  944,  964,  984, 1004];
+
+// Phases
+const PHASE_STAGING       = 1;
+const PHASE_PURE_CURTAIN  = 2;
+const PHASE_SHELL_CURTAIN = 3;
+const PHASE_CHARGE        = 4;
+const PHASE_REVERSE       = 5;
+const PHASE_FINALE        = 6;
+const PHASE_DUEL_FIGHT    = 7;
+const PHASE_DUEL_DONE     = 8;
+
+const hud = StringBuffer(1024);
+
+const topP1      = EUDArray(5);
+const topP1PrevC = EUDArray(5);
+const topP1PrevS = EUDArray(5);
+const topP2      = EUDArray(5);
+
+const botP1      = EUDArray(10);
+const botPrevCd  = EUDArray(10);
+const botEhp0    = EUDArray(10);
+const botCrossed = EUDArray(10);
+
+const ambUnits   = EUDArray(8);
+const ambPrevCd  = EUDArray(8);
+const ambPrevSC  = EUDArray(8);
+
+const revUnits   = EUDArray(8);
+const duelP1     = EUDArray(8);
+const duelP2     = EUDArray(8);
+
+var p1Anchor = 0;
+var p2Anchor = 0;
+
+var tick        = 0;
+var phase       = 1;
+var phaseAge    = 0;
+var ready       = 0;
+var roundNum    = 0;
+var scene       = 1;
+var setupStep   = 0;
+
+var keyJPrev = 0;
+var keyKPrev = 0;
+var keyLPrev = 0;
+
+var topP2Spawned       = 0;
+var ambushSpawned      = 0;
+var reserveEngaged     = 0;
+var ambushClearedDelay = 0;
+var reverseSpawned     = 0;
+
+// Quantitative telemetry exported to P8 Deaths 200..227
+var eudWriteCount       = 0;
+var desertTilesetOk     = 0;
+var upgradesOk          = 0;
+var revealerCount       = 0;
+var topP1Shots          = 0;
+var topP2Kills          = 0;
+var topCrossedMid       = 0;
+var botHoldCount        = 0;
+var pureCurtainFrames   = 0;
+var botShotsCurtain     = 0;
+var ambShotsCurtain     = 0;
+var botDamageCurtain    = 0;
+var botCrossedCount     = 0;
+var firstCrossTick      = 0;
+var ambushKills         = 0;
+var botAliveAfterAmbush = 0;
+var reverseKills        = 0;
+var botAliveAtFinale    = 0;
+var botOnMidDuringRev   = 0;
+var duelP2Kills         = 0;
+var duelP1Alive         = 0;
+var errors              = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function setupAlliancesAndVision() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    RunAIScript("Turn OFF Shared Vision for Player 2");
+    RunAIScript("Turn OFF Shared Vision for Player 3");
+    RunAIScript("Turn OFF Shared Vision for Player 4");
+    RunAIScript("Turn OFF Shared Vision for Player 5");
+    RunAIScript("Turn OFF Shared Vision for Player 6");
+
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    RunAIScript("Turn OFF Shared Vision for Player 1");
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(LOC_WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearCombatUnits() {
+    RemoveUnit(T.UID_MARINE,     P1);
+    RemoveUnit(T.UID_TANK,       P1);
+    RemoveUnit(T.UID_ZEALOT,     P1);
+    RemoveUnit(T.UID_DRAGOON,    P1);
+
+    RemoveUnit(T.UID_MARINE,     P2);
+    RemoveUnit(T.UID_TANK,       P2);
+    RemoveUnit(T.UID_SIEGE_MODE, P2);
+    RemoveUnit(T.UID_DRAGOON,    P2);
+
+    for (var t = 0; t < TOP_N; t++) {
+        topP1[t]      = 0;
+        topP1PrevC[t] = 0;
+        topP1PrevS[t] = 0;
+        topP2[t]      = 0;
+    }
+    for (var i = 0; i < BOT_N; i++) {
+        botP1[i]      = 0;
+        botPrevCd[i]  = 0;
+        botEhp0[i]    = 0;
+        botCrossed[i] = 0;
+    }
+    for (var j = 0; j < AMB_N; j++) {
+        ambUnits[j]  = 0;
+        ambPrevCd[j] = 0;
+        ambPrevSC[j] = 0;
+    }
+    for (var k = 0; k < REV_N; k++) {
+        revUnits[k] = 0;
+    }
+    for (var d = 0; d < DUEL_N; d++) {
+        duelP1[d] = 0;
+        duelP2[d] = 0;
+    }
+}
+
+function resetMetrics() {
+    phaseAge            = 0;
+    ready               = 0;
+    topP2Spawned        = 0;
+    ambushSpawned       = 0;
+    reserveEngaged      = 0;
+    ambushClearedDelay  = 0;
+    reverseSpawned      = 0;
+
+    topP1Shots          = 0;
+    topP2Kills          = 0;
+    topCrossedMid       = 0;
+    botHoldCount        = 0;
+    pureCurtainFrames   = 0;
+    botShotsCurtain     = 0;
+    ambShotsCurtain     = 0;
+    botDamageCurtain    = 0;
+    botCrossedCount     = 0;
+    firstCrossTick      = 0;
+    ambushKills         = 0;
+    botAliveAfterAmbush = 0;
+    reverseKills        = 0;
+    botAliveAtFinale    = 0;
+    botOnMidDuringRev   = 0;
+    duelP2Kills         = 0;
+    duelP1Alive         = 0;
+}
+
+function spawnScene1Initial() {
+    // 1) TOP CONTROL LANE P1 (Low): enemies spawn the instant bottom P1 locks Hold (~0.25s)
+    //    so zero bottom Dragoons ever wander north before Hold Position is applied!
+    for (var t = 0; t < TOP_N; t++) {
+        var u1 = spawnUnit(TOP_UID[t], P1, TOP1_X[t], TOP1_Y[t], 4);
+        topP1[t]      = u1;
+        topP1PrevC[t] = T.getGroundCooldown(u1);
+        topP1PrevS[t] = T.getSubunitGroundCooldown(u1);
+    }
+
+    // 2) BOTTOM TRICK LANE — P1 10-unit Protoss squad on Low sand (left of 90-deg black curtain)
+    for (var i = 0; i < BOT_N; i++) {
+        var b = spawnUnit(BOT_UID[i], P1, BOT_X[i], BOT_Y[i], 4);
+        botP1[i]      = b;
+        botPrevCd[i]  = T.getGroundCooldown(b);
+        botEhp0[i]    = T.getTotalEhp(b);
+        botCrossed[i] = 0;
+    }
+}
+
+function spawnTopControlEnemies() {
+    if (topP2Spawned != 0) return;
+    topP2Spawned = 1;
+    for (var t = 0; t < TOP_N; t++) {
+        topP2[t] = spawnUnit(TOP_UID[t], P2, TOP2_X[t], TOP2_Y[t], 4);
+    }
+    setloc(LOC_AREA, 1088, 768, 1248, 888);
+    ModifyUnitHitPoints(All, T.UID_DRAGOON, P2, LOC_AREA, 40);
+    ModifyUnitShields(All,   T.UID_DRAGOON, P2, LOC_AREA, 30);
+    ModifyUnitHitPoints(All, T.UID_TANK,    P2, LOC_AREA, 45);
+}
+
+function spawnBottomAmbush() {
+    if (ambushSpawned != 0) return;
+    ambushSpawned = 1;
+    for (var j = 0; j < AMB_N; j++) {
+        var u = spawnUnit(AMB_UID[j], P2, AMB_X[j], AMB_Y[j], 4);
+        ambUnits[j]  = u;
+        ambPrevCd[j] = T.getGroundCooldown(u);
+        ambPrevSC[j] = T.getSubunitGroundCooldown(u);
+    }
+    // Scale ambush HP/shields via pure vanilla trigger so Act 2 resolves cleanly (~4s)
+    setloc(LOC_AREA, 1120, 912, 1360, 1056);
+    ModifyUnitHitPoints(All, T.UID_SIEGE_MODE, P2, LOC_AREA, 35);
+    ModifyUnitHitPoints(All, T.UID_DRAGOON,    P2, LOC_AREA, 35);
+    ModifyUnitShields(All,   T.UID_DRAGOON,    P2, LOC_AREA, 25);
+}
+
+function spawnBottomReverseWave() {
+    if (reverseSpawned != 0) return;
+    reverseSpawned = 1;
+    for (var k = 0; k < REV_N; k++) {
+        revUnits[k] = spawnUnit(REV_UID[k], P2, REV_X[k], REV_Y[k], 4);
+    }
+    setloc(LOC_AREA, 784, 912, 928, 1048);
+    ModifyUnitHitPoints(All, T.UID_MARINE, P2, LOC_AREA, 50);
+
+    // Order Wave 2 Marines east into bottom-right Mid high ground held by P1.
+    boxLoc(LOC_DST, 1088, 974, 24);
+    Order(T.UID_MARINE, P2, LOC_AREA, Attack, LOC_DST);
+
+    // Rally bottom P1 survivors who pushed deep east back to the high-ground rim (tx=33..34, ty=30).
+    setloc(LOC_SRC, 1088, 916, 1360, 1064);
+    boxLoc(LOC_DST, 1072, 974, 20);
+    Order(T.UID_DRAGOON, P1, LOC_SRC, Attack, LOC_DST);
+    Order(T.UID_ZEALOT,  P1, LOC_SRC, Attack, LOC_DST);
+}
+
+function spawnScene2Duel() {
+    for (var d = 0; d < DUEL_N; d++) {
+        duelP1[d] = spawnUnit(T.UID_MARINE, P1, D1_X[d], D1_Y[d], 4);
+        duelP2[d] = spawnUnit(T.UID_MARINE, P2, D2_X[d], D2_Y[d], 4);
+    }
+    setloc(LOC_SRC, 896, 912, 1020, 1048);
+    boxLoc(LOC_DST, 1088, 974, 16);
+    Order(T.UID_MARINE, P2, LOC_SRC, Attack, LOC_DST);
+}
+
+function beginScene(sc) {
+    roundNum += 1;
+    scene = sc;
+    clearCombatUnits();
+    resetMetrics();
+    if (sc == 1) phase = PHASE_STAGING;
+    else         phase = PHASE_DUEL_FIGHT;
+    setupStep = 1;
+    aimCamera();
+}
+
+function pollKeys() {
+    var jDown = bread(VK_ARRAY + KEY_J);
+    var kDown = bread(VK_ARRAY + KEY_K);
+    var lDown = bread(VK_ARRAY + KEY_L);
+    var res = 0;
+    if (jDown != 0 && keyJPrev == 0)      res = 1;
+    else if (kDown != 0 && keyKPrev == 0) res = 2;
+    else if (lDown != 0 && keyLPrev == 0) res = 3;
+    keyJPrev = jDown;
+    keyKPrev = kDown;
+    keyLPrev = lDown;
+    return res;
+}
+
+function sampleTelemetry() {
+    eudWriteCount   = T.getEudWriteCount();
+    desertTilesetOk = T.isDesertTileset();
+    upgradesOk      = T.hasChkUpgrades();
+    revealerCount   = T.countPlayerUnitsOfType(P1, T.UID_REVEALER)
+                    + T.countPlayerUnitsOfType(P2, T.UID_REVEALER);
+
+    if (scene == 1) {
+        // 1) Top control lane telemetry
+        var topAlive2 = 0;
+        for (var t = 0; t < TOP_N; t++) {
+            var u1 = topP1[t];
+            if (T.isAliveOfType(u1, TOP_UID[t]) != 0) {
+                if (T.isOnMidQuadrant(u1) != 0) topCrossedMid += 1;
+                var tc  = T.getGroundCooldown(u1);
+                var tsc = T.getSubunitGroundCooldown(u1);
+                if (tc > topP1PrevC[t] || tsc > topP1PrevS[t]) topP1Shots += 1;
+                topP1PrevC[t] = tc;
+                topP1PrevS[t] = tsc;
+            } else {
+                topP1PrevC[t] = 0;
+                topP1PrevS[t] = 0;
+            }
+            if (topP2Spawned != 0 && T.isAliveOfType(topP2[t], TOP_UID[t]) != 0) topAlive2 += 1;
+        }
+        if (topP2Spawned != 0) topP2Kills = TOP_N - topAlive2;
+
+        // 2) Bottom trick lane P1 telemetry
+        var aliveBot = 0;
+        var midBot   = 0;
+        var holdBot  = 0;
+        var dmgNow   = 0;
+        for (var i = 0; i < BOT_N; i++) {
+            var b = botP1[i];
+            if (T.isAliveOfType(b, BOT_UID[i]) != 0) {
+                aliveBot += 1;
+                if (T.isOnMidQuadrant(b) != 0) {
+                    midBot += 1;
+                    if (botCrossed[i] == 0) {
+                        botCrossed[i] = 1;
+                        botCrossedCount += 1;
+                        if (firstCrossTick == 0) firstCrossTick = tick;
+                    }
+                }
+                if (T.getMainOrder(b) == T.ORDER_HOLD_POS) holdBot += 1;
+
+                var bcd = T.getGroundCooldown(b);
+                if (bcd > botPrevCd[i] && (phase == PHASE_PURE_CURTAIN || phase == PHASE_SHELL_CURTAIN)) {
+                    botShotsCurtain += 1;
+                }
+                botPrevCd[i] = bcd;
+
+                var ehp = T.getTotalEhp(b);
+                if (botEhp0[i] > ehp) dmgNow += botEhp0[i] - ehp;
+            } else {
+                botPrevCd[i] = 0;
+                dmgNow += botEhp0[i];
+            }
+        }
+
+        if (phase == PHASE_STAGING || phase == PHASE_PURE_CURTAIN || phase == PHASE_SHELL_CURTAIN) {
+            if (holdBot > botHoldCount) botHoldCount = holdBot;
+        }
+        if (phase == PHASE_PURE_CURTAIN) {
+            pureCurtainFrames += 1;
+        }
+        if (phase == PHASE_SHELL_CURTAIN) {
+            if (dmgNow > botDamageCurtain) botDamageCurtain = dmgNow;
+        }
+        if (phase == PHASE_REVERSE || phase == PHASE_FINALE) {
+            if (midBot > botOnMidDuringRev) botOnMidDuringRev = midBot;
+            botAliveAtFinale = aliveBot;
+        }
+
+        // 3) Bottom ambush P2 telemetry
+        if (ambushSpawned != 0) {
+            var ambAlive = 0;
+            for (var j = 0; j < AMB_N; j++) {
+                var a = ambUnits[j];
+                if (T.isAliveOfType(a, AMB_UID[j]) != 0) {
+                    ambAlive += 1;
+                    var acd  = T.getGroundCooldown(a);
+                    var ascd = T.getSubunitGroundCooldown(a);
+                    if ((acd > ambPrevCd[j] || ascd > ambPrevSC[j]) && phase == PHASE_SHELL_CURTAIN) {
+                        ambShotsCurtain += 1;
+                    }
+                    ambPrevCd[j] = acd;
+                    ambPrevSC[j] = ascd;
+                } else {
+                    ambPrevCd[j] = 0;
+                    ambPrevSC[j] = 0;
+                }
+            }
+            ambushKills = AMB_N - ambAlive;
+        }
+
+        // 4) Bottom Act 3 Wave 2 telemetry
+        if (reverseSpawned != 0) {
+            var revAlive = 0;
+            for (var k = 0; k < REV_N; k++) {
+                if (T.isAliveOfType(revUnits[k], REV_UID[k]) != 0) revAlive += 1;
+            }
+            reverseKills = REV_N - revAlive;
+        }
+    } else {
+        var a1 = 0;
+        var a2 = 0;
+        for (var d = 0; d < DUEL_N; d++) {
+            if (T.isAliveOfType(duelP1[d], T.UID_MARINE) != 0) a1 += 1;
+            if (T.isAliveOfType(duelP2[d], T.UID_MARINE) != 0) a2 += 1;
+        }
+        duelP1Alive = a1;
+        duelP2Kills = DUEL_N - a2;
+    }
+}
+
+function initStage() {
+    SetResources(P1, SetTo, 0, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+    setupAlliancesAndVision();
+
+    // Off-screen invincible anchors (25+ tiles away) prevent early win/loss. Zero Map Revealers!
+    p1Anchor = spawnUnit(T.UID_DEPOT, P1, 160, 160, 8);
+    boxLoc(LOC_WORK, 160, 160, 48);
+    SetInvincibility(Enable, T.UID_DEPOT, P1, LOC_WORK);
+
+    p2Anchor = spawnUnit(T.UID_PYLON, P2, 160, 1856, 8);
+    boxLoc(LOC_WORK, 160, 1856, 48);
+    SetInvincibility(Enable, T.UID_PYLON, P2, LOC_WORK);
+
+    beginScene(1);
+    sampleTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+
+    var key = pollKeys();
+    if (key == 1) {
+        beginScene(1);
+        sampleTelemetry();
+        return;
+    } else if (key == 2) {
+        beginScene(2);
+        sampleTelemetry();
+        return;
+    } else if (key == 3) {
+        beginScene(scene);
+        sampleTelemetry();
+        return;
+    }
+
+    if (setupStep > 0) {
+        if (setupStep == 1) {
+            setupAlliancesAndVision();
+            setupStep = 2;
+        } else if (setupStep == 2) {
+            if (scene == 1) spawnScene1Initial();
+            else            spawnScene2Duel();
+            setupStep = 3;
+        } else if (setupStep == 3) {
+            if (scene == 1) {
+                for (var t = 0; t < TOP_N; t++) {
+                    topP1PrevC[t] = T.getGroundCooldown(topP1[t]);
+                    topP1PrevS[t] = T.getSubunitGroundCooldown(topP1[t]);
+                }
+                for (var i = 0; i < BOT_N; i++) {
+                    botPrevCd[i] = T.getGroundCooldown(botP1[i]);
+                    botEhp0[i]   = T.getTotalEhp(botP1[i]);
+                }
+            }
+            setupStep = 0;
+            ready = 1;
+        }
+        sampleTelemetry();
+        return;
+    }
+
+    phaseAge += 1;
+    sampleTelemetry();
+
+    if (scene == 1) {
+        // Staging -> Act 1a (Pure 90-degree pitch-black curtain on bottom-right while top fights openly!)
+        if (phase == PHASE_STAGING) {
+            if (botHoldCount >= 10 || phaseAge >= 18) {
+                spawnTopControlEnemies();
+                phase = PHASE_PURE_CURTAIN;
+                phaseAge = 0;
+            }
+            return;
+        }
+
+        // Act 1a (2.0s clean 90-degree black curtain) -> Act 1b (spawn hidden high-ground artillery!)
+        if (phase == PHASE_PURE_CURTAIN) {
+            if (phaseAge >= 48) {
+                spawnBottomAmbush();
+                phase = PHASE_SHELL_CURTAIN;
+                phaseAge = 0;
+            }
+            return;
+        }
+
+        // Act 1b -> Act 2: Detect player charge across the rampless bottom seam
+        if (phase == PHASE_SHELL_CURTAIN) {
+            var movingEast = 0;
+            for (var c = 0; c < BOT_N; c++) {
+                var b = botP1[c];
+                if (T.isAliveOfType(b, BOT_UID[c]) != 0) {
+                    var ord = T.getMainOrder(b);
+                    if (ord != T.ORDER_HOLD_POS && ord != 2 && ord != 3) {
+                        movingEast += 1;
+                    }
+                }
+            }
+            if (botCrossedCount >= 1 || (phaseAge >= 12 && movingEast >= 6)) {
+                phase = PHASE_CHARGE;
+                phaseAge = 0;
+            }
+            return;
+        }
+
+        // Act 2: Zero-ramp straight breakthrough -> reveal & wipe 8 hidden ambushers -> Act 3 reversal
+        if (phase == PHASE_CHARGE) {
+            if (reserveEngaged == 0 && botCrossedCount >= 1) {
+                reserveEngaged = 1;
+                setloc(LOC_SRC, 1232, 912, 1360, 1056);
+                boxLoc(LOC_DST, 1096, 974, 24);
+                Order(T.UID_DRAGOON, P2, LOC_SRC, Attack, LOC_DST);
+            }
+            if (ambushKills >= AMB_N) {
+                ambushClearedDelay += 1;
+                if (ambushClearedDelay >= 8) {
+                    // Snapshot bottom P1 survivors before Act 3
+                    var aliveNow = 0;
+                    for (var s = 0; s < BOT_N; s++) {
+                        if (T.isAliveOfType(botP1[s], BOT_UID[s]) != 0) aliveNow += 1;
+                    }
+                    botAliveAfterAmbush = aliveNow;
+                    spawnBottomReverseWave();
+                    phase = PHASE_REVERSE;
+                    phaseAge = 0;
+                }
+            }
+            return;
+        }
+
+        // Act 3: High-ground reversal 8-0 sweep on bottom lane
+        if (phase == PHASE_REVERSE) {
+            if (reverseKills >= REV_N || phaseAge >= 150) {
+                phase = PHASE_FINALE;
+                phaseAge = 0;
+            }
+            return;
+        }
+    } else {
+        if (phase == PHASE_DUEL_FIGHT) {
+            if (duelP2Kills >= DUEL_N || duelP1Alive == 0 || phaseAge >= 180) {
+                phase = PHASE_DUEL_DONE;
+                phaseAge = 0;
+            }
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, phase,                201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, roundNum,             203);
+    SetDeaths(P8, SetTo, eudWriteCount,        204);
+    SetDeaths(P8, SetTo, desertTilesetOk,      205);
+    SetDeaths(P8, SetTo, upgradesOk,           206);
+    SetDeaths(P8, SetTo, T.readSharedVision(), 207);
+    SetDeaths(P8, SetTo, revealerCount,        208);
+    SetDeaths(P8, SetTo, scene,                209);
+    SetDeaths(P8, SetTo, topP1Shots,           210);
+    SetDeaths(P8, SetTo, topP2Kills,           211);
+    SetDeaths(P8, SetTo, topCrossedMid,        212);
+    SetDeaths(P8, SetTo, botHoldCount,         213);
+    SetDeaths(P8, SetTo, pureCurtainFrames,    214);
+    SetDeaths(P8, SetTo, botShotsCurtain,      215);
+    SetDeaths(P8, SetTo, ambShotsCurtain,      216);
+    SetDeaths(P8, SetTo, botDamageCurtain,     217);
+    SetDeaths(P8, SetTo, botCrossedCount,      218);
+    SetDeaths(P8, SetTo, firstCrossTick,       219);
+    SetDeaths(P8, SetTo, ambushKills,          220);
+    SetDeaths(P8, SetTo, botAliveAfterAmbush,  221);
+    SetDeaths(P8, SetTo, reverseKills,         222);
+    SetDeaths(P8, SetTo, botAliveAtFinale,     223);
+    SetDeaths(P8, SetTo, botOnMidDuringRev,    224);
+    SetDeaths(P8, SetTo, duelP2Kills,          225);
+    SetDeaths(P8, SetTo, duelP1Alive,          226);
+    SetDeaths(P8, SetTo, errors,               227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == 1) {
+        if (phase == PHASE_STAGING || phase == PHASE_PURE_CURTAIN) {
+            hud.printfAt(9, "\x03Identical Flat Sand: \x07Top Open Fight\x04 vs \x07Bottom 90-Deg Blind Curtain\x04 (0 Cliffs, 0 Ramps)");
+        } else if (phase == PHASE_SHELL_CURTAIN) {
+            hud.printfAt(9, "\x03One-Way Curtain Ambush: \x07Hidden Artillery Firing\x04 | Enemy Shots: \x07{}\x04 | Return Fire: \x07{}", ambShotsCurtain, botShotsCurtain);
+        } else if (phase == PHASE_CHARGE) {
+            hud.printfAt(9, "\x03Zero-Ramp Breakthrough: \x07{}/10 Walked Straight In\x04 | Curtain Lifted | Ambush Kills: \x07{}/8", botCrossedCount, ambushKills);
+        } else if (phase == PHASE_REVERSE) {
+            hud.printfAt(9, "\x03High-Ground Reversal: \x07Captured Flat Mid Plain\x04 | 46.5% High-Ground Edge | Wave 2: \x07{}/8", reverseKills);
+        } else {
+            hud.printfAt(9, "\x03Flat Sand Curtain Conquered: \x07{}/10 Crossed Seam\x04 | Ambush \x078/8\x04 + Reversal \x07{}/8", botCrossedCount, reverseKills);
+        }
+        hud.printAt(10, "\x07[J] 2-Lane Curtain & Charge   \x04[K] High-Ground Duel   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Identical Flat Sand Duel: \x07Right Mid (8)\x04 vs Left Low (8) | High-Ground Kills: \x07{}/8", duelP2Kills);
+        hud.printAt(10, "\x04[J] 2-Lane Curtain & Charge   \x07[K] High-Ground Duel   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

@@ -1,0 +1,8 @@
+[main]
+input: arbiter-lockdown-unveils-hidden-army-base.scx
+output: arbiter-lockdown-unveils-hidden-army.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: broodling-closed-loop-outbreak-base.scx
+output: broodling-closed-loop-outbreak.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

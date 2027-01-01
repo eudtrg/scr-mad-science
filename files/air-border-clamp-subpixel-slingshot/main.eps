@@ -1,0 +1,8 @@
+import stage as S;
+
+function onPluginStart() { S.init(); }
+function beforeTriggerExec() { S.step(); }
+function afterTriggerExec() {
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

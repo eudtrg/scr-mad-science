@@ -1,0 +1,8 @@
+[main]
+input: beta-1997-obsidian-stealth-missile-turret-hd4-base.scx
+output: beta-1997-obsidian-stealth-missile-turret-hd4.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: fog-snapshot-mode13-vanish-and-xray-mirror-city-base.scx
+output: fog-snapshot-mode13-vanish-and-xray-mirror-city.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

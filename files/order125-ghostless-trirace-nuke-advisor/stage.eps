@@ -1,0 +1,490 @@
+// Installation indoor stage for Ghostless Tri-Race Nuclear Launch Advisor:
+//   - Zero Ghosts, zero Nuclear Silos, zero Nuclear Missiles anywhere on the map.
+//   - Three distinct race shrines in a symmetrical arch (strictly inside video_y 48..336):
+//       Left   (P2 Red)    : Zerg Beacon    + Ultralisk + 2 Hydralisks + 2 Zerglings -> Race 0 (Overmind)
+//       Center (P3 Blue)   : Terran Beacon  + Siege Tank + 2 Firebats + 2 Marines    -> Race 1 (Adjutant)
+//       Right  (P4 Yellow) : Protoss Beacon + Archon + 2 Dragoons + 2 Zealots        -> Race 2 (Aldaris)
+//   - Player controls a single Terran SCV (P1 Teal). Stepping onto each race beacon switches
+//     Game+0xF2 (0/1/2) and fires 1-frame order:125 state=1 on the SCV -> tri-race advisor voice
+//     + official white "Nuclear launch detected." banner + silent Scanner Sweep pulse + MinimapPing,
+//     then cleanly restores SCV to Guard (3) on state=2 with zero damage and zero nuke drops.
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_CAM  = $L("Location 2");
+
+// Camera centered at (1024, 1024): screen_x = world_x - 704, screen_y = world_y - 832.
+// Exact 3x2 tile-snap centers for all 3 Beacons (x % 32 == 16, y % 32 == 0):
+//   Zerg    (idx 0): ( 848,  992) -> screen (144, 160), video (216, 240)
+//   Terran  (idx 1): (1008,  960) -> screen (304, 128), video (456, 192)
+//   Protoss (idx 2): (1200,  992) -> screen (496, 160), video (744, 240)
+// SCV start: (1024, 1044) -> screen (320, 212), video (480, 318)
+//   - Stage units/beacons: screen_y [52..212] -> video_y [78..318]
+//   - 2-line HUD (lines 9-10): video_y ~[370..418]
+//   - Official "Nuclear launch detected." banner (slot 12, screen_y=295): video_y ~[442..468]
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Unit IDs (strictly NO Ghost=1, NO Nuclear Silo=108, NO Nuclear Missile=14!)
+const UID_MARINE         = 0;
+const UID_GHOST          = 1;
+const UID_TANK           = 5;
+const UID_TANK_TURRET    = 6;
+const UID_SCV            = 7;
+const UID_NUKE           = 14;
+const UID_FIREBAT        = 32;
+const UID_SCANNER        = 33;
+const UID_ZERGLING       = 37;
+const UID_HYDRALISK      = 38;
+const UID_ULTRALISK      = 39;
+const UID_ZEALOT         = 65;
+const UID_DRAGOON        = 66;
+const UID_ARCHON         = 68;
+const UID_OBSERVER       = 84;
+const UID_REVEALER       = 101;
+const UID_SILO           = 108;
+const UID_ZERG_BEACON    = 194;
+const UID_TERRAN_BEACON  = 195;
+const UID_PROTOSS_BEACON = 196;
+
+// Engine logical addresses (read-only stage helpers)
+const NEXT_UNIT  = 0x628438;
+const ALL_COUNTS = 0x582324; // (uid * 12 + player) * 4
+const KEYS       = 0x596A18;
+const ALLIES     = 0x58D634;
+
+const KEY_L = 0x4C;
+const STATUS_INVINCIBLE = 0x04000000;
+
+const INIT_BEACON_X = [848, 1008, 1200];
+const INIT_BEACON_Y = [992,  960,  992];
+
+const SCV_START_X = 1024;
+const SCV_START_Y = 1044;
+
+// Hysteresis thresholds for 96x64 beacon pads (tight center trigger for clean visual framing)
+const ENTER_DX = 24;
+const ENTER_DY = 18;
+const EXIT_DX  = 40;
+const EXIT_DY  = 32;
+
+const INPUT   = Db(8);
+const hud     = StringBuffer(1024);
+const beaconX = EUDArray(3);
+const beaconY = EUDArray(3);
+
+var scvPtr = 0;
+var keyLPrev = 0;
+var keyFlashTicks = 0;
+var requestReset = 0;
+var pendingReset = 0;
+
+// Stage state & P8 Deaths telemetry (200..227)
+var tick                = 0;
+var ready               = 0;
+var scvAlive            = 0;
+var scvHp               = 0;
+var scvX                = 0;
+var scvY                = 0;
+var scvOrder            = 0;
+var ghostCountAll       = 0;
+var siloCountAll        = 0;
+var nukeCountAll        = 0;
+var curAdvisorRace      = 1;
+var activeZone          = 0; // 0=None, 1=Zerg, 2=Terran, 3=Protoss
+var lastZone            = 0;
+var alertArmed          = 0;
+var alertArmedZone      = 0;
+var alertArmedFrames    = 0;
+var alertsTriggered     = 0;
+var state2Observed      = 0;
+var zergAlerts          = 0;
+var terranAlerts        = 0;
+var protossAlerts       = 0;
+var zergRaceReadback    = 99;
+var terranRaceReadback  = 99;
+var protossRaceReadback = 99;
+var alertTextNonEmpty   = 0;
+var alertTextFirstByte  = 0;
+var alertTextHits       = 0;
+var guardRejectedOob    = 0;
+var connectedPtrZero    = 1;
+var resetCount          = 0;
+var decorSpawned        = 0;
+var errors              = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_CAM, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function spawnRaw(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    var curUid = wread(u + 0x64);
+    if (uid == UID_TANK && curUid == UID_TANK_TURRET) {
+        u = dwread(u + 0x70);
+    }
+    if (u == 0 || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnDecor(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u != 0) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INVINCIBLE);
+        var sub = dwread(u + 0x70);
+        if (sub != 0 && dwread(sub + 0x0C) != 0) {
+            dwwrite(sub + 0xDC, dwread(sub + 0xDC) | STATUS_INVINCIBLE);
+        }
+        decorSpawned += 1;
+    } else {
+        errors += 1;
+    }
+    return u;
+}
+
+function countAllPlayersUnit(uid) {
+    var sum = 0;
+    var base = ALL_COUNTS + uid * 48;
+    for (var p = 0; p < 12; p++) {
+        sum += dwread(base + p * 4);
+    }
+    return sum;
+}
+
+// Synchronized [L] reset bridge via unused P7 alliance bit
+function sendResetRequest() {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= 1 << 12;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function pollInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_L) != 0) {
+            if (keyLPrev == 0) {
+                keyLPrev = 1;
+                sendResetRequest();
+            }
+        } else {
+            keyLPrev = 0;
+        }
+    }
+    if ((bread(ALLIES + 6) & 1) != 0) {
+        wwrite(ALLIES + 6, 0);
+        requestReset = 1;
+    }
+}
+
+function pulseBeaconVisual(zoneIdx) {
+    var bx = beaconX[zoneIdx];
+    var by = beaconY[zoneIdx];
+    RemoveUnit(UID_SCANNER, P1);
+    boxLoc(LOC_WORK, bx, by, 8);
+    CreateUnit(1, UID_SCANNER, LOC_WORK, P1);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    MinimapPing(LOC_WORK);
+    setcurpl(cp);
+}
+
+function detectBeaconZone(x, y) {
+    for (var i = 0; i < 3; i++) {
+        if (absDiff(x, beaconX[i]) <= ENTER_DX && absDiff(y, beaconY[i]) <= ENTER_DY) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+function isOutsideZone(x, y, z) {
+    if (z == 0) return 1;
+    var idx = z - 1;
+    if (absDiff(x, beaconX[idx]) > EXIT_DX || absDiff(y, beaconY[idx]) > EXIT_DY) {
+        return 1;
+    }
+    return 0;
+}
+
+function spawnScv() {
+    RemoveUnit(UID_SCV, P1);
+    scvPtr = spawnRaw(UID_SCV, P1, SCV_START_X, SCV_START_Y);
+    if (scvPtr == 0) errors += 1;
+}
+
+function buildShrines() {
+    decorSpawned = 0;
+
+    // 1) Left ZERG SHRINE (P2 Red): Zerg Beacon + Ultralisk + 2 Hydralisks + 2 Zerglings
+    var b0 = spawnDecor(UID_ZERG_BEACON, P2, INIT_BEACON_X[0], INIT_BEACON_Y[0]);
+    beaconX[0] = (b0 != 0) ? wread(b0 + 0x28) : INIT_BEACON_X[0];
+    beaconY[0] = (b0 != 0) ? wread(b0 + 0x2A) : INIT_BEACON_Y[0];
+    spawnDecor(UID_ULTRALISK, P2, 848, 900);
+    spawnDecor(UID_HYDRALISK, P2, 792, 916);
+    spawnDecor(UID_HYDRALISK, P2, 904, 916);
+    spawnDecor(UID_ZERGLING,  P2, 768, 944);
+    spawnDecor(UID_ZERGLING,  P2, 928, 944);
+
+    // 2) Center TERRAN SHRINE (P3 Blue): Terran Beacon + Siege Tank + 2 Firebats + 2 Marines
+    //    (ZERO Ghosts, ZERO Nuclear Silos!)
+    var b1 = spawnDecor(UID_TERRAN_BEACON, P3, INIT_BEACON_X[1], INIT_BEACON_Y[1]);
+    beaconX[1] = (b1 != 0) ? wread(b1 + 0x28) : INIT_BEACON_X[1];
+    beaconY[1] = (b1 != 0) ? wread(b1 + 0x2A) : INIT_BEACON_Y[1];
+    spawnDecor(UID_TANK,    P3, 1008, 884);
+    spawnDecor(UID_FIREBAT, P3,  956, 896);
+    spawnDecor(UID_FIREBAT, P3, 1060, 896);
+    spawnDecor(UID_MARINE,  P3,  928, 916);
+    spawnDecor(UID_MARINE,  P3, 1088, 916);
+
+    // 3) Right PROTOSS SHRINE (P4 Yellow): Protoss Beacon + Archon + 2 Dragoons + 2 Zealots
+    var b2 = spawnDecor(UID_PROTOSS_BEACON, P4, INIT_BEACON_X[2], INIT_BEACON_Y[2]);
+    beaconX[2] = (b2 != 0) ? wread(b2 + 0x28) : INIT_BEACON_X[2];
+    beaconY[2] = (b2 != 0) ? wread(b2 + 0x2A) : INIT_BEACON_Y[2];
+    spawnDecor(UID_ARCHON,  P4, 1200, 900);
+    spawnDecor(UID_DRAGOON, P4, 1144, 916);
+    spawnDecor(UID_DRAGOON, P4, 1256, 916);
+    spawnDecor(UID_ZEALOT,  P4, 1120, 944);
+    spawnDecor(UID_ZEALOT,  P4, 1280, 944);
+}
+
+function resetStage() {
+    resetCount += 1;
+    keyFlashTicks = 20;
+    if (T.isAliveUnit(scvPtr)) T.forceCleanUnitOrder(scvPtr);
+    T.restoreAdvisorRace();
+    T.clearOfficialAlertText();
+    RemoveUnit(UID_SCANNER, P1);
+
+    activeZone = 0;
+    lastZone = 0;
+    alertArmed = 0;
+    alertArmedZone = 0;
+    alertArmedFrames = 0;
+
+    spawnScv();
+    aimCamera();
+}
+
+function refreshTelemetry() {
+    scvAlive = T.isAliveUnit(scvPtr);
+    if (scvAlive != 0) {
+        scvHp    = (dwread(scvPtr + 0x08) + 255) / 256;
+        scvX     = wread(scvPtr + 0x28);
+        scvY     = wread(scvPtr + 0x2A);
+        scvOrder = bread(scvPtr + 0x4D);
+        connectedPtrZero = (dwread(scvPtr + 0x80) == 0) ? 1 : 0;
+    } else {
+        scvHp = 0;
+        scvX = 0;
+        scvY = 0;
+        scvOrder = 0;
+        connectedPtrZero = 0;
+    }
+
+    ghostCountAll      = countAllPlayersUnit(UID_GHOST);
+    siloCountAll       = countAllPlayersUnit(UID_SILO);
+    nukeCountAll       = countAllPlayersUnit(UID_NUKE);
+    curAdvisorRace     = T.getAdvisorRace();
+    alertTextNonEmpty  = T.hasOfficialAlertText();
+    alertTextFirstByte = T.getAlertTextFirstByte();
+}
+
+function initStage() {
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+    wwrite(ALLIES + 6, 0);
+
+    // Full mutual alliance among P1..P4 so decorative race guards stay completely peaceful
+    const cp = getcurpl();
+    for (var a = 0; a < 4; a++) {
+        setcurpl(a);
+        for (var b = 0; b < 4; b++) {
+            if (a != b) SetAllianceStatus(b, Ally);
+        }
+    }
+    setcurpl(cp);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+
+    // Full bright vision over the indoor arena (Map Revealers outside the play corridor)
+    boxLoc(LOC_WORK,  784,  784, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1008,  784, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1232,  784, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK,  784, 1136, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1232, 1136, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+
+    // Off-screen invincible anchors (Observer for P1..P4 so game never triggers victory)
+    for (var k = 0; k < 4; k++) {
+        var ax = 128 + k * 64;
+        var anc = spawnRaw(UID_OBSERVER, k, ax, 160);
+        if (anc != 0) dwwrite(anc + 0xDC, dwread(anc + 0xDC) | STATUS_INVINCIBLE);
+    }
+
+    // Verify 0/1/2 safety guard rejects OOB race value (3) without touching 0x57F1E2
+    T.restoreAdvisorRace();
+    if (T.setAdvisorRace(3) == 0 && T.getAdvisorRace() == T.RACE_TERRAN) {
+        guardRejectedOob = 1;
+    } else {
+        errors += 1;
+    }
+
+    buildShrines();
+    spawnScv();
+    T.clearOfficialAlertText();
+    ready = 1;
+    aimCamera();
+    refreshTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+    if (keyFlashTicks > 0) keyFlashTicks -= 1;
+
+    pollInput();
+    if (requestReset != 0) {
+        requestReset = 0;
+        pendingReset = 1;
+        return;
+    }
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) resetStage();
+        refreshTelemetry();
+        return;
+    }
+
+    // 1) Check if previous frame's order:125 state=1 progressed to state=2 in the engine!
+    if (alertArmed != 0) {
+        alertArmedFrames += 1;
+        if (T.consumeAlertAndRestore(scvPtr) != 0) {
+            state2Observed += 1;
+            if (alertArmedZone == 1)      zergAlerts += 1;
+            else if (alertArmedZone == 2) terranAlerts += 1;
+            else if (alertArmedZone == 3) protossAlerts += 1;
+
+            if (T.hasOfficialAlertText() != 0) {
+                alertTextHits += 1;
+            }
+            pulseBeaconVisual(alertArmedZone - 1);
+            alertArmed = 0;
+            alertArmedZone = 0;
+            alertArmedFrames = 0;
+        } else if (alertArmedFrames >= 12) {
+            T.forceCleanUnitOrder(scvPtr);
+            alertArmed = 0;
+            alertArmedZone = 0;
+            alertArmedFrames = 0;
+            errors += 1;
+        }
+    }
+
+    // 2) Detect SCV stepping onto Zerg (1), Terran (2), or Protoss (3) Beacon
+    if (T.isAliveUnit(scvPtr) && alertArmed == 0) {
+        var ux = wread(scvPtr + 0x28);
+        var uy = wread(scvPtr + 0x2A);
+        var zNow = detectBeaconZone(ux, uy);
+
+        if (zNow != 0) {
+            if (zNow != lastZone) {
+                var race = zNow - 1; // 0=Zerg, 1=Terran, 2=Protoss
+                if (T.fireGhostlessNukeAlert(scvPtr, race) != 0) {
+                    activeZone = zNow;
+                    lastZone = zNow;
+                    alertArmed = 1;
+                    alertArmedZone = zNow;
+                    alertArmedFrames = 0;
+                    alertsTriggered += 1;
+                    var rb = T.getAdvisorRace();
+                    if (race == 0)      zergRaceReadback = rb;
+                    else if (race == 1) terranRaceReadback = rb;
+                    else                protossRaceReadback = rb;
+                } else {
+                    errors += 1;
+                }
+            }
+        } else if (lastZone != 0 && isOutsideZone(ux, uy, lastZone) != 0) {
+            lastZone = 0;
+        }
+    }
+
+    refreshTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                200);
+    SetDeaths(P8, SetTo, ready,               201);
+    SetDeaths(P8, SetTo, scvAlive,            202);
+    SetDeaths(P8, SetTo, scvHp,               203);
+    SetDeaths(P8, SetTo, scvX,                204);
+    SetDeaths(P8, SetTo, scvY,                205);
+    SetDeaths(P8, SetTo, scvOrder,            206);
+    SetDeaths(P8, SetTo, ghostCountAll,       207);
+    SetDeaths(P8, SetTo, siloCountAll,        208);
+    SetDeaths(P8, SetTo, nukeCountAll,        209);
+    SetDeaths(P8, SetTo, curAdvisorRace,      210);
+    SetDeaths(P8, SetTo, activeZone,          211);
+    SetDeaths(P8, SetTo, alertsTriggered,     212);
+    SetDeaths(P8, SetTo, state2Observed,      213);
+    SetDeaths(P8, SetTo, zergAlerts,          214);
+    SetDeaths(P8, SetTo, terranAlerts,        215);
+    SetDeaths(P8, SetTo, protossAlerts,       216);
+    SetDeaths(P8, SetTo, zergRaceReadback,    217);
+    SetDeaths(P8, SetTo, terranRaceReadback,  218);
+    SetDeaths(P8, SetTo, protossRaceReadback, 219);
+    SetDeaths(P8, SetTo, alertTextNonEmpty,   220);
+    SetDeaths(P8, SetTo, alertTextFirstByte,  221);
+    SetDeaths(P8, SetTo, alertTextHits,       222);
+    SetDeaths(P8, SetTo, guardRejectedOob,    223);
+    SetDeaths(P8, SetTo, connectedPtrZero,    224);
+    SetDeaths(P8, SetTo, resetCount,          225);
+    SetDeaths(P8, SetTo, decorSpawned,        226);
+    SetDeaths(P8, SetTo, errors,              227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    // IMPORTANT: Never use eprintf() — slot 12 (0x641598) belongs to the engine's
+    // official centered white "Nuclear launch detected." warning banner!
+    if (activeZone == 1) {
+        hud.printfAt(9, "\x03Ghost: 0  Silo: 0  \x04|  Advisor: \x07Zerg Overmind (0)  \x04|  Alerts: \x07{}  \x04SCV: 1 Alive", state2Observed);
+    } else if (activeZone == 2) {
+        hud.printfAt(9, "\x03Ghost: 0  Silo: 0  \x04|  Advisor: \x07Terran Adjutant (1)  \x04|  Alerts: \x07{}  \x04SCV: 1 Alive", state2Observed);
+    } else if (activeZone == 3) {
+        hud.printfAt(9, "\x03Ghost: 0  Silo: 0  \x04|  Advisor: \x07Protoss Aldaris (2)  \x04|  Alerts: \x07{}  \x04SCV: 1 Alive", state2Observed);
+    } else {
+        hud.printfAt(9, "\x03Ghost: 0  Silo: 0  \x04|  Advisor: \x04Standby (Terran 1)  |  Alerts: \x07{}  \x04SCV: 1 Alive", state2Observed);
+    }
+
+    if (keyFlashTicks > 0) {
+        hud.printAt(10, "\x04Right-Click Zerg / Terran / Protoss Beacon   \x07[L] Reset");
+    } else {
+        hud.printAt(10, "\x07Right-Click Zerg / Terran / Protoss Beacon   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

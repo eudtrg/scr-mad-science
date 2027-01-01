@@ -1,0 +1,38 @@
+const WR = 0x6617C8 + 8*8 + 4;
+const BC = 0x6617C8 + 12*8 + 4;
+const WALL = 1507;
+var oldW, oldB;
+function save() {
+    oldW = wread(WR);
+    oldB = wread(BC);
+}
+function release() { wwrite(BC, oldB); }
+function clean() {
+    if (wread(WR) == oldW && wread(BC) == oldB) return 1;
+    return 0;
+}
+function command(u, id, xy, target) {
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4E, 0);
+    dwwrite(u + 0x58, xy);
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4D, id);
+}
+function fly(u,x) {
+    command(u,6,x + (dwread(u+0x28) & 0xFFFF0000),0);
+}
+function charge(u,v,id) {
+    wwrite(u+0xA2, 200*256);
+    command(u,id,dwread(v+0x28),v);
+}
+
+// A heading is one byte per turn. East is one quarter of a turn.
+function east(u) {
+    bwrite(u+0x21,64);
+    bwrite(u+0x22,64);
+    bwrite(u+0x23,64);
+}
+function aim(u,v) {
+    wwrite(u+0x50,124);
+    charge(u,v,113);   // Visible target
+}

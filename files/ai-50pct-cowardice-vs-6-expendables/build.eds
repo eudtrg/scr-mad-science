@@ -1,0 +1,8 @@
+[main]
+input: ai-50pct-cowardice-vs-6-expendables-base.scx
+output: ai-50pct-cowardice-vs-6-expendables.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

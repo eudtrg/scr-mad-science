@@ -1,0 +1,100 @@
+// Photon Cannons that finish warping in while they are frozen in Stasis.
+//
+//   1) A Probe starts the cannon as an ordinary building.
+//   2) Stasis Field asks the unit type table whether its target is a building. The building bit of the
+//      Photon Cannon is switched off only while the field lands, then switched back on.
+//   3) The ice makes the half-built cannon invincible.
+//   4) The Protoss warp-in order is the one order that keeps running inside Stasis: build time keeps
+//      falling, hit points and shields keep rising, and the cannon completes inside the ice.
+//   5) Setting the Stasis timer to its last tick lets the engine thaw the finished cannon, which then
+//      opens fire on its own.
+
+const UID_CANNON    = 162;
+const TRAITS        = 0x664080;   // unit traits, 4 bytes per type
+const BUILD_TIME    = 0x660428;   // build time in frames, 2 bytes per type
+const TRAIT_BUILDING = 0x01;
+
+const ORD_WARP_IN   = 48;
+const ST_COMPLETED  = 0x00000001;
+const ST_INVINCIBLE = 0x04000000;
+
+var savedTraits, savedTime, saved;
+
+function backup() {
+    if (saved != 0) return;
+    savedTraits = dwread(TRAITS + UID_CANNON * 4);
+    savedTime   = wread(BUILD_TIME + UID_CANNON * 2);
+    saved = 1;
+}
+
+function setWarpTime(frames) {
+    wwrite(BUILD_TIME + UID_CANNON * 2, frames);
+}
+
+// Call after the cannons have been placed, right before the field lands.
+function openForStasis() {
+    dwwrite(TRAITS + UID_CANNON * 4, savedTraits & (0xFFFFFFFF - TRAIT_BUILDING));
+}
+
+// Call as soon as the cannons are frozen.
+function closeForStasis() {
+    dwwrite(TRAITS + UID_CANNON * 4, savedTraits);
+}
+
+function isStock() {
+    if (dwread(TRAITS + UID_CANNON * 4) == savedTraits) return 1;
+    return 0;
+}
+
+function restoreAll() {
+    closeForStasis();
+    wwrite(BUILD_TIME + UID_CANNON * 2, savedTime);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isCannon(u) {
+    if (isAlive(u) == 0) return 0;
+    if (wread(u + 0x64) == UID_CANNON) return 1;
+    return 0;
+}
+
+function isFrozen(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x119) != 0) return 1;
+    return 0;
+}
+
+function isInvincible(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & ST_INVINCIBLE) != 0) return 1;
+    return 0;
+}
+
+function isCompleted(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & ST_COMPLETED) != 0) return 1;
+    return 0;
+}
+
+function warpLeft(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0xAC);
+}
+
+// Hit points plus shields, in whole points.
+function toughness(u) {
+    if (isAlive(u) == 0) return 0;
+    return (dwread(u + 0x08) >> 8) + (dwread(u + 0x60) >> 8);
+}
+
+// A finished cannon keeps the ice timer. Let its last tick run out so the engine itself thaws it.
+function thaw(u) {
+    if (isCompleted(u) && isFrozen(u)) bwrite(u + 0x119, 1);
+}

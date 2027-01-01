@@ -1,0 +1,88 @@
+// Skip the front, kill the back: three table cells written once, no running triggers.
+//
+// A bouncing shot visits up to three enemies. At the first two it asks its picture for the "bounce"
+// animation, and only at the last one for the "death" animation. Both normally deal damage.
+//
+//   1) The shot gets the Spore Colony picture. That picture is marked as "no full script" in the
+//      original data, so the engine lets only its start and death animations through. The two bounce
+//      requests are dropped, and with them the damage on the first two enemies.
+//   2) The same picture sets off on its own right after it appears, so it still flies normally.
+//   3) A normal hit is divided by 9 at the third enemy. The Yamato effect has no such division, so
+//      the last enemy takes the full amount.
+//
+// An enemy standing alone is the first and the last at once and takes the full amount too.
+// The regular Mutalisk uses another weapon, and none of its cells are touched here.
+
+const WPN_PLAIN = 48;          // Mutalisk
+const WPN_SKIP  = 49;          // Kukulza (Mutalisk)
+
+const GRAPHICS = 0x656CA8;     // picture of the shot  (4 bytes per weapon)
+const EFFECT   = 0x6566F8;     // what a hit does      (1 byte per weapon)
+const DAMAGE   = 0x656EB0;     // damage amount        (2 bytes per weapon)
+
+const PICTURE_SPORE = 166;
+const EFFECT_YAMATO = 15;
+const SHOT_DAMAGE   = 120;
+
+const STOCK_PICTURE = 165;
+const STOCK_EFFECT  = 1;
+
+var saved = 0;
+var savedPicture, savedEffect, savedDamage;
+
+function backupOriginals() {
+    if (saved != 0) return;
+    savedPicture = dwread(GRAPHICS + WPN_SKIP * 4);
+    savedEffect  = bread(EFFECT + WPN_SKIP);
+    savedDamage  = wread(DAMAGE + WPN_SKIP * 2);
+    saved = 1;
+}
+
+function enableSkip() {
+    backupOriginals();
+    dwwrite(GRAPHICS + WPN_SKIP * 4, PICTURE_SPORE);
+    bwrite(EFFECT + WPN_SKIP, EFFECT_YAMATO);
+    wwrite(DAMAGE + WPN_SKIP * 2, SHOT_DAMAGE);
+}
+
+function restoreAll() {
+    if (saved == 0) return;
+    dwwrite(GRAPHICS + WPN_SKIP * 4, savedPicture);
+    bwrite(EFFECT + WPN_SKIP, savedEffect);
+    wwrite(DAMAGE + WPN_SKIP * 2, savedDamage);
+}
+
+function isEnabled() {
+    if (dwread(GRAPHICS + WPN_SKIP * 4) != PICTURE_SPORE) return 0;
+    if (bread(EFFECT + WPN_SKIP) != EFFECT_YAMATO) return 0;
+    if (wread(DAMAGE + WPN_SKIP * 2) != SHOT_DAMAGE) return 0;
+    return 1;
+}
+
+function isRestored() {
+    if (saved == 0) return 0;
+    if (dwread(GRAPHICS + WPN_SKIP * 4) != savedPicture) return 0;
+    if (bread(EFFECT + WPN_SKIP) != savedEffect) return 0;
+    if (wread(DAMAGE + WPN_SKIP * 2) != savedDamage) return 0;
+    return 1;
+}
+
+// The regular Mutalisk shot keeps its own picture and its own divided hits.
+function isPlainStock() {
+    if (dwread(GRAPHICS + WPN_PLAIN * 4) != STOCK_PICTURE) return 0;
+    if (bread(EFFECT + WPN_PLAIN) != STOCK_EFFECT) return 0;
+    return 1;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function hitPoints(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x08) / 256;
+}

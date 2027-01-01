@@ -1,0 +1,115 @@
+// Self-Building Terran: an SCV only breaks ground, then the building finishes by itself.
+//
+// A Terran building under construction just waits. Its timer and its health only move while an SCV
+// stands there and welds, so a site without an SCV stays half built forever.
+//
+// Two orders that belong to Zerg fill that gap, and neither of them checks the race:
+//   1) The order of a morphing Zerg building counts its own timer down and heals itself every frame.
+//      It also asks for the same two scaffold pictures at the same step numbers as the Terran order,
+//      so the scaffold keeps growing without a jump.
+//   2) The order of a freshly hatched unit takes the scaffold off and runs the regular completion:
+//      finished-building count, supply and idle order all come from the engine.
+//
+// The hand-over from 1) to 2) has to happen in the single frame in which the timer has run out. One
+// frame later the first order would ask for a hatching picture that no scaffold has. That is why
+// stepSites() must run every frame.
+//
+// No data table is changed. Only the building and the SCV that let go of it are written.
+
+const ORD_WELD  = 33;     // SCV welding a building
+const ORD_HATCH = 41;     // hatched unit, waits for its "picture finished" signal
+const ORD_SITE  = 44;     // Terran building waiting for its SCV
+const ORD_MORPH = 45;     // Zerg building growing by itself
+
+const STEP_PICTURE_SWAP = 5;   // the waiting order swaps the scaffold for the final picture here
+const STEP_TIME_UP      = 5;   // the growing order has counted down to zero
+const SIGNAL_HATCHED    = 4;
+const STATUS_COMPLETED  = 1;
+
+const MAX_SITES = 16;
+const site = EUDArray(MAX_SITES);
+var finished = 0;              // buildings completed by stepSites()
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isFinished(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & STATUS_COMPLETED) == 0) return 0;
+    return 1;
+}
+
+// The building this SCV is welding right now, or 0.
+function siteOf(scv) {
+    if (isAlive(scv) == 0) return 0;
+    if (bread(scv + 0x4D) != ORD_WELD) return 0;
+    var b = dwread(scv + 0x5C);
+    if (isAlive(b) == 0) return 0;
+    if (bread(b + 0x4D) != ORD_SITE) return 0;
+    return b;
+}
+
+// Switch a waiting site to grow by itself. Works for a fresh site and for one left at any scaffold
+// step. Returns 1 when the site has been taken over.
+function growAlone(b) {
+    if (isAlive(b) == 0) return 0;
+    if (bread(b + 0x4D) != ORD_SITE) return 0;
+    if (bread(b + 0x4E) >= STEP_PICTURE_SWAP) return 0;
+    for (var i = 0; i < MAX_SITES; i++) {
+        if (site[i] != 0) continue;
+        site[i] = b;
+        dwwrite(b + 0x80, 0);            // forget the SCV
+        bwrite(b + 0x4D, ORD_MORPH);     // the step number stays, both orders count alike
+        return 1;
+    }
+    return 0;
+}
+
+// Let the SCV go. Without a target its weld order ends the regular way: the engine puts it back on
+// the ground, turns its collision on again and it takes the next command. Returns the building.
+function letGo(scv) {
+    var b = siteOf(scv);
+    if (b == 0) return 0;
+    if (growAlone(b) == 0) return 0;
+    dwwrite(scv + 0x5C, 0);
+    return b;
+}
+
+// Call once per frame, every frame.
+function stepSites() {
+    for (var i = 0; i < MAX_SITES; i++) {
+        var b = site[i];
+        if (b == 0) continue;
+        if (isAlive(b) == 0) { site[i] = 0; continue; }                  // destroyed or cancelled
+        if (bread(b + 0x4D) != ORD_MORPH) { site[i] = 0; continue; }
+        if (bread(b + 0x4E) != STEP_TIME_UP) continue;
+        bwrite(b + 0x4E, 0);
+        bwrite(b + 0x4F, bread(b + 0x4F) | SIGNAL_HATCHED);
+        bwrite(b + 0x4D, ORD_HATCH);
+        site[i] = 0;
+        finished += 1;
+    }
+}
+
+// Undo: every site that is still growing goes back to waiting for an SCV, at the same step.
+function restoreAll() {
+    for (var i = 0; i < MAX_SITES; i++) {
+        var b = site[i];
+        site[i] = 0;
+        if (isAlive(b) == 0) continue;
+        if (bread(b + 0x4D) == ORD_MORPH) bwrite(b + 0x4D, ORD_SITE);
+    }
+}
+
+function growingCount() {
+    var n = 0;
+    for (var i = 0; i < MAX_SITES; i++) {
+        if (site[i] != 0) n += 1;
+    }
+    return n;
+}

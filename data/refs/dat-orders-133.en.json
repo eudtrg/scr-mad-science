@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-133","table":"orders","index":133,"name":"Script (Right-Click Action)","does":"Moves to the target position (CUnit+0x58), and when that spot becomes visible, calls the right-click handling for that spot again","ends":"Does not change its order on its own","runs":"every 9 frames"}

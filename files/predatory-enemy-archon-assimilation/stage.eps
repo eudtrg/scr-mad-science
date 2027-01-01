@@ -1,0 +1,521 @@
+// Stage layout, camera, Installation arena, synchronized [L] reset, 2-line HUD,
+// and P8 Deaths telemetry for Predatory Enemy Archon Assimilation.
+//   [Right-Click Enemy] Pull & devour enemy into alternating Archon / Dark Archon evolutions.
+//   [E] Cast Maelstrom once Dark Archon awakens with absorbed energy.
+//   [L] Reset the arena for another chain assimilation run.
+import tech as T;
+
+const WORK         = $L("Location 1");
+const ALL_LOC      = $L("Anywhere");
+
+// Camera centered at (1024, 964) so world_y in [840, 960] maps to screen_y [68, 188]
+// (video_y [102, 282] at 960x720, strictly inside the safe HUD-free viewport).
+const CAM_X        = 1024;
+const CAM_Y        = 964;
+
+// Arena actor positions (all strictly inside video_y 144..240, balanced left-to-right)
+const PRED_X       = 824;      // screen (120, 128) - Dark Templar predator
+const PRED_Y       = 900;
+const BOSS1_X      = 944;      // screen (240, 128) - Invincible buffed Ultralisk (12 kills)
+const BOSS1_Y      = 900;
+const BOSS2_X      = 1132;     // screen (428, 126) - Invincible Siege Tank + Turret (8 kills)
+const BOSS2_Y      = 898;
+
+// Off-screen Science Vessel spot (within 10-tile Defensive Matrix range of Boss 1, above viewport)
+const VESSEL_X     = 944;
+const VESSEL_Y     = 696;
+
+// Unit IDs
+const MARINE       = 0;
+const TANK_MODE    = 5;
+const VESSEL       = 9;
+const HYDRALISK    = 38;
+const ULTRALISK    = 39;
+const REVEALER     = 101;
+const DEPOT        = 109;
+const PYLON        = 156;
+
+const ORD_DMATRIX  = 141;
+const FIRST_EMPTY  = 0x628438;
+const LOCAL_SEL0   = 0x6284B8;
+const ALLIES       = 0x58D634;
+const KEYS         = 0x596A18;
+
+// Stage state machine
+const PH_SETUP     = 0;
+const PH_READY_DT  = 1;
+const PH_PULL_1    = 2;
+const PH_MORPH_1   = 3;
+const PH_ARCHON    = 4;
+const PH_PULL_2    = 5;
+const PH_MORPH_2   = 6;
+const PH_DARCHON   = 7;
+
+// Wave 1 escort Marines (4 units tightly packed behind Boss 1, strictly inside Archon 4-tile aggro)
+const MARINE_CNT   = 4;
+const MARINE_X     = [978,  978,  1002, 1002];
+const MARINE_Y     = [882,  918,  886,  914];
+
+// Wave 2 organic Hydralisks (4 units on right flank for Dark Archon Maelstrom finale)
+const HYDRA_CNT    = 4;
+const HYDRA_X      = [1212, 1212, 1238, 1238];
+const HYDRA_Y      = [872,  924,  886,  910];
+
+const marines      = EUDArray(MARINE_CNT);
+const hydras       = EUDArray(HYDRA_CNT);
+const INPUT        = Db(8);
+const keyDown      = EUDArray(1);   // 0: [L] Reset
+const hud          = StringBuffer(1024);
+
+var predator       = 0;
+var boss1          = 0;
+var boss2          = 0;
+var boss2Turret    = 0;
+var vessel         = 0;
+var activePrey     = 0;
+var activeOrder    = 0;
+var activeColor    = 1;
+
+var tick, roundNum, ready, request;
+var phase, setupTicks, devourCount;
+
+// Telemetry exported to P8 Deaths 200..226
+var predAlive, predUid, predKills, predStim, predMatrix, predEnergy;
+var boss1Ready, boss1Alive, boss2Alive, boss2TurretAlive;
+var marinesAlive, hydrasAlive, hydrasStunned;
+var predOrder, predSelected, errors;
+var boss1PreInvinc, boss1PreKills, boss1PreStim, boss1PreMatrix;
+var post1Stim, post2Energy;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(FIRST_EMPTY);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(FIRST_EMPTY) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Synchronized key bridge for [L] Reset via unused P7 alliance bit.
+function sendResetRequest() {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (1 << 12);
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + 0x4C) != 0) {
+            if (!keyDown[0]) sendResetRequest();
+            keyDown[0] = 1;
+        } else {
+            keyDown[0] = 0;
+        }
+    }
+    var n = bread(ALLIES + 6) & 1;
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = 1;
+    }
+}
+
+function clearArenaUnits() {
+    RemoveUnit(T.UID_DT, P1);
+    RemoveUnit(T.UID_ARCHON, P1);
+    RemoveUnit(T.UID_DARK_ARCHON, P1);
+    RemoveUnit(ULTRALISK, P1);
+    RemoveUnit(TANK_MODE, P1);
+    RemoveUnit(MARINE, P1);
+    RemoveUnit(HYDRALISK, P1);
+
+    RemoveUnit(ULTRALISK, P2);
+    RemoveUnit(TANK_MODE, P2);
+    RemoveUnit(MARINE, P2);
+    RemoveUnit(HYDRALISK, P2);
+    RemoveUnit(VESSEL, P2);
+
+    predator = 0;
+    boss1 = 0;
+    boss2 = 0;
+    boss2Turret = 0;
+    vessel = 0;
+    activePrey = 0;
+    activeOrder = 0;
+    for (var i = 0; i < MARINE_CNT; i++) marines[i] = 0;
+    for (var j = 0; j < HYDRA_CNT; j++) hydras[j] = 0;
+}
+
+function resetMetrics() {
+    ready = 0;
+    phase = PH_SETUP;
+    setupTicks = 0;
+    devourCount = 0;
+    boss1Ready = 0;
+    boss1PreInvinc = 0;
+    boss1PreKills = 0;
+    boss1PreStim = 0;
+    boss1PreMatrix = 0;
+    post1Stim = 0;
+    post2Energy = 0;
+}
+
+function spawnArena() {
+    clearArenaUnits();
+    resetMetrics();
+
+    // Predator A: P1 Dark Templar (0 kills, no turret subunit)
+    predator = spawnChecked(T.UID_DT, P1, PRED_X, PRED_Y);
+    if (predator != 0) {
+        bwrite(predator + 0x8F, 0);
+        bwrite(predator + 0x4E, 0);
+        bwrite(predator + 0x4D, T.ORD_HOLD);
+    }
+
+    // Boss 1: P2 Ultralisk (12 kills, Stimpack active; Defensive Matrix cast by off-screen Vessel)
+    boss1 = spawnChecked(ULTRALISK, P2, BOSS1_X, BOSS1_Y);
+    if (boss1 != 0) {
+        bwrite(boss1 + 0x8F, 12);
+        bwrite(boss1 + 0x115, 250);          // Stimpack timer active
+        bwrite(boss1 + 0x4E, 0);
+        bwrite(boss1 + 0x4D, T.ORD_HOLD);
+    }
+
+    // Temporary off-screen P2 Science Vessel casts authentic Defensive Matrix visual onto Boss 1
+    vessel = spawnChecked(VESSEL, P2, VESSEL_X, VESSEL_Y);
+    if (vessel != 0 && boss1 != 0) {
+        wwrite(vessel + 0xA2, 0xC800);       // 200 energy
+        wwrite(vessel + 0x58, BOSS1_X);
+        wwrite(vessel + 0x5A, BOSS1_Y);
+        dwwrite(vessel + 0x5C, boss1);
+        bwrite(vessel + 0x4E, 0);
+        bwrite(vessel + 0x85, 0);
+        bwrite(vessel + 0x4D, ORD_DMATRIX);
+    }
+
+    // Wave 1 escort Marines (4 killable P2 Marines for Stimmed Blue Archon rampage)
+    for (var i = 0; i < MARINE_CNT; i++) {
+        var m = spawnChecked(MARINE, P2, MARINE_X[i], MARINE_Y[i]);
+        marines[i] = m;
+        if (m != 0) {
+            bwrite(m + 0x4E, 0);
+            bwrite(m + 0x4D, T.ORD_HOLD);
+        }
+    }
+
+    // Boss 2: P2 Invincible Siege Tank (Tank Mode + Turret subunit, 8 kills, Stimpack)
+    boss2 = spawnChecked(TANK_MODE, P2, BOSS2_X, BOSS2_Y);
+    if (boss2 != 0) {
+        dwwrite(boss2 + 0xDC, dwread(boss2 + 0xDC) | T.STATUS_INVINC);
+        bwrite(boss2 + 0x8F, 8);
+        bwrite(boss2 + 0x115, 250);
+        bwrite(boss2 + 0x4E, 0);
+        bwrite(boss2 + 0x4D, T.ORD_HOLD);
+        boss2Turret = dwread(boss2 + 0x70);
+    }
+
+    // Wave 2 organic Hydralisks (4 P2 Hydralisks for Dark Archon Maelstrom finale)
+    for (var j = 0; j < HYDRA_CNT; j++) {
+        var h = spawnChecked(HYDRALISK, P2, HYDRA_X[j], HYDRA_Y[j]);
+        hydras[j] = h;
+        if (h != 0) {
+            bwrite(h + 0x4E, 0);
+            bwrite(h + 0x4D, T.ORD_HOLD);
+        }
+    }
+
+    aimCamera();
+}
+
+function stepSetupPhase() {
+    setupTicks += 1;
+    if (T.isAlive(boss1) == 0) {
+        errors += 1;
+        return;
+    }
+
+    // Keep Boss 1 topped up with Stimpack while waiting for Defensive Matrix bubble
+    bwrite(boss1 + 0x115, 250);
+
+    var matHp = wread(boss1 + 0x112);
+    if (matHp > 0 || setupTicks >= 16) {
+        if (matHp == 0) {
+            // Fallback numeric Defensive Matrix if Vessel failed to cast in time
+            wwrite(boss1 + 0x112, 64000);
+            bwrite(boss1 + 0x114, 168);
+        }
+        // Apply Invincible now that Defensive Matrix bubble is attached
+        dwwrite(boss1 + 0xDC, dwread(boss1 + 0xDC) | T.STATUS_INVINC);
+        bwrite(boss1 + 0x8F, 12);
+        bwrite(boss1 + 0x115, 250);
+
+        if (vessel != 0) {
+            RemoveUnit(VESSEL, P2);
+            vessel = 0;
+        }
+
+        // Latch pre-devour Boss 1 invariants for telemetry verification
+        boss1PreInvinc = ((dwread(boss1 + 0xDC) & T.STATUS_INVINC) != 0) ? 1 : 0;
+        boss1PreKills  = bread(boss1 + 0x8F);
+        boss1PreStim   = bread(boss1 + 0x115);
+        boss1PreMatrix = wread(boss1 + 0x112);
+        if (boss1PreInvinc == 1 && boss1PreKills == 12 && boss1PreStim > 0 && boss1PreMatrix > 0) {
+            boss1Ready = 1;
+        }
+
+        phase = PH_READY_DT;
+        if (T.isAlive(predator) == 1 && boss1Ready == 1 && T.isAlive(boss2) == 1 && errors == 0) {
+            ready = 1;
+        }
+    }
+}
+
+function tryStartAssimilation() {
+    var tgt = T.detectRightClickedPrey(predator);
+    if (tgt == 0) return 0;
+
+    // Odd devours -> Blue Archon (Order 105); Even devours -> Red Dark Archon (Order 183)
+    var nextOrd = ((devourCount & 1) == 0) ? T.ORD_ARCHON_MELD : T.ORD_DARK_MELD;
+    var color   = bread(tgt + 0x4C);
+    var ok = T.bindPredatoryMeld(predator, tgt, nextOrd, WORK);
+    if (ok == 0) {
+        errors += 1;
+        return 0;
+    }
+
+    activePrey  = tgt;
+    activeOrder = nextOrd;
+    activeColor = color;
+    if (nextOrd == T.ORD_ARCHON_MELD) phase = PH_PULL_1;
+    else                              phase = PH_PULL_2;
+    return 1;
+}
+
+function updateTelemetry() {
+    predAlive = T.isAlive(predator);
+    if (predAlive == 1) {
+        predUid    = wread(predator + 0x64);
+        predKills  = bread(predator + 0x8F);
+        predStim   = bread(predator + 0x115);
+        predMatrix = wread(predator + 0x112);
+        predEnergy = wread(predator + 0xA2);
+        predOrder  = bread(predator + 0x4D);
+    } else {
+        predUid = 0;
+        predKills = 0;
+        predStim = 0;
+        predMatrix = 0;
+        predEnergy = 0;
+        predOrder = 0;
+    }
+
+    predSelected = (predator != 0 && dwread(LOCAL_SEL0) == predator) ? 1 : 0;
+    boss1Alive = T.isAlive(boss1);
+    boss2Alive = T.isAlive(boss2);
+    boss2TurretAlive = T.isAlive(boss2Turret);
+
+    var mCnt = 0;
+    for (var i = 0; i < MARINE_CNT; i++) {
+        if (T.isAlive(marines[i]) == 1) mCnt += 1;
+    }
+    marinesAlive = mCnt;
+
+    var hCnt = 0;
+    var hStun = 0;
+    for (var j = 0; j < HYDRA_CNT; j++) {
+        var h = hydras[j];
+        if (T.isAlive(h) == 1) {
+            hCnt += 1;
+            if (bread(h + 0x124) > 0) hStun += 1;
+        }
+    }
+    hydrasAlive = hCnt;
+    hydrasStunned = hStun;
+}
+
+function initStage() {
+    T.applyAssimilationTables();
+    T.enableMaelstromFor(P1);
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+
+    // Off-screen map revealers for full permanent arena vision (outside unit paths)
+    setBox(WORK, 704, 900, 16);
+    CreateUnit(1, REVEALER, WORK, P1);
+    setBox(WORK, 1024, 700, 16);
+    CreateUnit(1, REVEALER, WORK, P1);
+    setBox(WORK, 1344, 900, 16);
+    CreateUnit(1, REVEALER, WORK, P1);
+
+    // Off-screen invincible anchor buildings keep both players alive across resets
+    var d1 = spawnRaw(DEPOT, P1, 160, 160);
+    if (d1 != 0) dwwrite(d1 + 0xDC, dwread(d1 + 0xDC) | T.STATUS_INVINC);
+    var d2 = spawnRaw(PYLON, P2, 288, 160);
+    if (d2 != 0) dwwrite(d2 + 0xDC, dwread(d2 + 0xDC) | T.STATUS_INVINC);
+
+    roundNum = 1;
+    spawnArena();
+    updateTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (request != 0) {
+        request = 0;
+        roundNum += 1;
+        spawnArena();
+        updateTelemetry();
+        return;
+    }
+
+    if (phase == PH_SETUP) {
+        stepSetupPhase();
+        updateTelemetry();
+        return;
+    }
+
+    // Keep Boss 1 & Boss 2 Stimpack timers fresh before they are devoured
+    if (phase == PH_READY_DT && T.isAlive(boss1) == 1) {
+        bwrite(boss1 + 0x115, 250);
+    }
+    if (phase < PH_PULL_2 && T.isAlive(boss2) == 1) {
+        bwrite(boss2 + 0x115, 250);
+    }
+
+    if (phase == PH_PULL_1 || phase == PH_PULL_2) {
+        var res = T.stepPredatoryPull(predator, activePrey, activeOrder, activeColor);
+        if (res == 2) {
+            devourCount += 1;
+            activePrey = 0;
+            if (phase == PH_PULL_1) {
+                post1Stim = bread(predator + 0x115);
+                phase = PH_MORPH_1;
+            } else {
+                post2Energy = wread(predator + 0xA2);
+                phase = PH_MORPH_2;
+            }
+        } else if (res == 0) {
+            activePrey = 0;
+            phase = (devourCount == 0) ? PH_READY_DT : PH_ARCHON;
+        }
+    } else if (phase == PH_MORPH_1) {
+        if (T.isAlive(predator) == 1 && bread(predator + 0x4D) != T.ORD_MELD_DONE) {
+            phase = PH_ARCHON;
+        }
+    } else if (phase == PH_MORPH_2) {
+        if (T.isAlive(predator) == 1 && bread(predator + 0x4D) != T.ORD_MELD_DONE) {
+            phase = PH_DARCHON;
+        }
+    } else {
+        // Ready / Archon / Dark Archon: listen for explicit player right-click onto any enemy
+        tryStartAssimilation();
+    }
+
+    updateTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, roundNum,          201);
+    SetDeaths(P8, SetTo, ready,             202);
+    SetDeaths(P8, SetTo, phase,             203);
+    SetDeaths(P8, SetTo, predAlive,         204);
+    SetDeaths(P8, SetTo, predUid,           205);
+    SetDeaths(P8, SetTo, predKills,         206);
+    SetDeaths(P8, SetTo, predStim,          207);
+    SetDeaths(P8, SetTo, predMatrix,        208);
+    SetDeaths(P8, SetTo, predEnergy,        209);
+    SetDeaths(P8, SetTo, boss1Ready,        210);
+    SetDeaths(P8, SetTo, boss1Alive,        211);
+    SetDeaths(P8, SetTo, boss2Alive,        212);
+    SetDeaths(P8, SetTo, boss2TurretAlive,  213);
+    SetDeaths(P8, SetTo, marinesAlive,      214);
+    SetDeaths(P8, SetTo, hydrasAlive,       215);
+    SetDeaths(P8, SetTo, hydrasStunned,     216);
+    SetDeaths(P8, SetTo, devourCount,       217);
+    SetDeaths(P8, SetTo, predOrder,         218);
+    SetDeaths(P8, SetTo, predSelected,      219);
+    SetDeaths(P8, SetTo, errors,            220);
+    SetDeaths(P8, SetTo, boss1PreInvinc,    221);
+    SetDeaths(P8, SetTo, boss1PreKills,     222);
+    SetDeaths(P8, SetTo, boss1PreStim,      223);
+    SetDeaths(P8, SetTo, boss1PreMatrix,    224);
+    SetDeaths(P8, SetTo, post1Stim,         225);
+    SetDeaths(P8, SetTo, post2Energy,       226);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    var eng = predEnergy >> 8;
+    if (phase == PH_PULL_1) {
+        hud.printfAt(9, "\x03Predator\x04 | \x07Assimilating Invincible Enemy\x04 | Kills: {} | Devoured: {}",
+            predKills, devourCount);
+        hud.printAt(10, "\x07[Right-Click Enemy] Assimilate\x04   [E] Maelstrom   [L] Reset");
+    } else if (phase == PH_MORPH_1) {
+        hud.printfAt(9, "\x03Predator\x04 | \x07Archon Meld Orb\x04 | Kills: {} | Stim: ACTIVE",
+            predKills);
+        hud.printAt(10, "\x04[Right-Click Enemy] Assimilate   [E] Maelstrom   [L] Reset");
+    } else if (phase == PH_ARCHON) {
+        if (predStim > 0) {
+            hud.printfAt(9, "\x03Predator\x04 | Form: \x07Archon\x04 | Kills: {} | \x07Stim: ACTIVE\x04 | Devoured: {}",
+                predKills, devourCount);
+        } else {
+            hud.printfAt(9, "\x03Predator\x04 | Form: \x07Archon\x04 | Kills: {} | Devoured: {}",
+                predKills, devourCount);
+        }
+        hud.printAt(10, "\x07[Right-Click Enemy] Chain Assimilate\x04   [E] Maelstrom   [L] Reset");
+    } else if (phase == PH_PULL_2) {
+        hud.printfAt(9, "\x03Predator\x04 | \x07Chain Assimilation!\x04 | Kills: {} | Devoured: {}",
+            predKills, devourCount);
+        hud.printAt(10, "\x07[Right-Click Enemy] Chain Assimilate\x04   [E] Maelstrom   [L] Reset");
+    } else if (phase == PH_MORPH_2) {
+        hud.printfAt(9, "\x03Predator\x04 | \x07Dark Archon Meld Orb\x04 | Kills: {} | Energy: {}",
+            predKills, eng);
+        hud.printAt(10, "\x04[Right-Click Enemy] Assimilate   [E] Maelstrom   [L] Reset");
+    } else if (phase == PH_DARCHON) {
+        hud.printfAt(9, "\x03Predator\x04 | Form: \x07Dark Archon\x04 | Kills: {} | Energy: {} | Devoured: {}",
+            predKills, eng, devourCount);
+        hud.printAt(10, "\x04[Right-Click Enemy] Assimilate   \x07[E] Maelstrom\x04   [L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Predator\x04 | Form: \x07Dark Templar\x04 | Kills: {} | Devoured: {}",
+            predKills, devourCount);
+        hud.printAt(10, "\x07[Right-Click Enemy] Assimilate\x04   [E] Maelstrom   [L] Reset");
+    }
+    setcurpl(cp);
+}

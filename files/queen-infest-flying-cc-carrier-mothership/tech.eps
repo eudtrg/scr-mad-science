@@ -1,0 +1,187 @@
+// Airborne Command Center Multi-Class Infestation pure technique library (v2).
+//
+// Core mechanism (6-byte DAT patch per active morph target, zero per-frame EUD writes):
+//   1) units.dat[3][0]   (0x664980, 2B): Terran Command Center (unit 106) Infestation result
+//      switched cleanly between Protoss Carrier (72), Protoss Dark Archon (63), Protoss
+//      Arbiter (71), or stock Infested Command Center (130).
+//   2) units.dat[4][uid] (0x6610B0 + uid*4, 4B): Target unit Construction Graphic patched from
+//      0 (Scourge image) to 999 (>= 999 skips the infestation construction overlay).
+//
+// Because the infestation eligibility check requires only Completed, unitType == 106, and
+// HP < 50% without checking GroundedBuilding, a Zerg Queen can infest a burning airborne
+// Command Center mid-flight into any of these three distinct Protoss classes while retaining
+// the giant flying Terran Command Center sprite and airborne altitude:
+//   - Carrier (72):     8 golden Protoss Interceptors launched from the flying CC hull
+//   - Dark Archon (63): Pure-engine purple Mind Control hijacking an enemy Battlecruiser
+//   - Arbiter (71):     Pure-engine blue Recall vortex warping an allied Tank+Zealot army
+//
+// Safety guard: Buildings initialize CUnit+0xC8..0xC9 to techType(44)/upgradeType(61), which
+// overlaps Carrier's inHangar/outHangar counts (44+61=105 >= 8, blocking Interceptors and
+// crashing on Carrier death). clearInfestedHangarUnion() zeroes those 2 union bytes once on
+// infestation completion.
+
+const UID_MARINE      = 0;
+const UID_TANK        = 5;
+const UID_BC          = 12;
+const UID_QUEEN       = 45;
+const UID_DARK_ARCHON = 63;
+const UID_ZEALOT      = 65;
+const UID_ARBITER     = 71;
+const UID_CARRIER     = 72;
+const UID_INTERCEPTOR = 73;
+const UID_REVEALER    = 101;
+const UID_CC          = 106;
+const UID_DEPOT       = 109;
+const UID_BUNKER      = 125;
+const UID_INFESTED_CC = 130;
+
+// DAT logical addresses
+const UNITS_INFEST_CC      = 0x664980; // units.dat[3][0] (2B: Infestation result for unit 106)
+const UNITS_CONSTRUCT_BASE = 0x6610B0; // units.dat[4]    (4B x 228: Construction Graphic)
+const UNITS_SHIELD_EN      = 0x6647B8; // units.dat[6]    (1B x 228: Has Shields, read-only)
+
+const NO_CONSTRUCT_OVERLAY = 999;
+
+// Status flags (CUnit+0xDC)
+const STATUS_COMPLETED  = 0x00000001;
+const STATUS_GROUNDED   = 0x00000002;
+const STATUS_IN_AIR     = 0x00000004;
+const STATUS_INVINCIBLE = 0x04000000;
+
+// Relevant orders
+const ORD_INFESTED      = 15;
+const ORD_NOTHING       = 23;
+const ORD_CARRIER_IDLE  = 50;
+const ORD_LIFTOFF       = 72;
+const ORD_LIFTING       = 74;
+const ORD_HOLD          = 107;
+const ORD_RECALL        = 137;
+const ORD_MIND_CONTROL  = 182;
+
+var saved             = 0;
+var bakInfestCc       = 130;
+var bakConstructCar   = 0;
+var bakConstructDA    = 0;
+var bakConstructArb   = 0;
+
+function saveStock() {
+    if (saved != 0) return;
+    bakInfestCc     = wread(UNITS_INFEST_CC);
+    bakConstructCar = dwread(UNITS_CONSTRUCT_BASE + UID_CARRIER * 4);
+    bakConstructDA  = dwread(UNITS_CONSTRUCT_BASE + UID_DARK_ARCHON * 4);
+    bakConstructArb = dwread(UNITS_CONSTRUCT_BASE + UID_ARBITER * 4);
+    saved = 1;
+}
+
+// Restore all patched DAT bytes back to stock defaults.
+function restoreStock() {
+    if (saved == 0) return 0;
+    wwrite(UNITS_INFEST_CC, bakInfestCc);
+    dwwrite(UNITS_CONSTRUCT_BASE + UID_CARRIER * 4,     bakConstructCar);
+    dwwrite(UNITS_CONSTRUCT_BASE + UID_DARK_ARCHON * 4, bakConstructDA);
+    dwwrite(UNITS_CONSTRUCT_BASE + UID_ARBITER * 4,     bakConstructArb);
+    return 1;
+}
+
+// Apply 6-byte DAT patch for the requested morph target (72 Carrier / 63 Dark Archon / 71 Arbiter).
+function setInfestMorph(targetUid) {
+    saveStock();
+    restoreStock();
+    if (targetUid == UID_INFESTED_CC) return 1;
+    wwrite(UNITS_INFEST_CC, targetUid);
+    dwwrite(UNITS_CONSTRUCT_BASE + targetUid * 4, NO_CONSTRUCT_OVERLAY);
+    return 1;
+}
+
+function currentInfestResult() {
+    return wread(UNITS_INFEST_CC);
+}
+
+function currentConstructGfx(uid) {
+    return dwread(UNITS_CONSTRUCT_BASE + uid * 4);
+}
+
+// One-time union safety guard right after CC -> non-building infestation:
+// clears CUnit+0xC0..0xCF (building addon/tech/upgrade union -> Carrier hangar union).
+function clearInfestedHangarUnion(u) {
+    if (u == 0) return 0;
+    dwwrite(u + 0xC0, 0);
+    dwwrite(u + 0xC4, 0);
+    dwwrite(u + 0xC8, 0);
+    dwwrite(u + 0xCC, 0);
+    return 1;
+}
+
+// --- Read-only unit inspection helpers ---
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getUnitId(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getOwner(u) {
+    if (!isAlive(u)) return 255;
+    return bread(u + 0x4C);
+}
+
+function isAirborne(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_IN_AIR) != 0) return 1;
+    return 0;
+}
+
+function isGrounded(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_GROUNDED) != 0) return 1;
+    return 0;
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getHp(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function getShields(u) {
+    if (!isAlive(u)) return 0;
+    var uid = wread(u + 0x64);
+    if (bread(UNITS_SHIELD_EN + uid) == 0) return 0;
+    return dwread(u + 0x60) / 256;
+}
+
+function getEnergy(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0xA2) / 256;
+}
+
+function getInHangar(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0xC8);
+}
+
+function getOutHangar(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0xC9);
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}

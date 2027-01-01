@@ -1,0 +1,103 @@
+// Pure read-only observer for vanilla narrow-dike obstacle-unlocked drop teleport (EUD 0B).
+//
+// Zero bytes of game rules, unit flags, terrain, or transport state are written.
+// All behavior runs purely under stock StarCraft engine logic and standard CHK:
+//   1) When an air transport runs Unload on a 1-tile (32px) walkable dike with NO
+//      ground unit obstructing the center drop box:
+//        - Center unit collision query returns NULL.
+//        - Terrain fit check fails for an Ultralisk (width 38px > 32px dike).
+//        - Because air-drop placement disallows terrain-only displacement, the
+//          placement routine aborts immediately WITHOUT running spiral search (0/2).
+//   2) When a single Zergling (16x16px) stands on the 1-tile dike inside the
+//      Ultralisk's center drop box:
+//        - Center unit collision query returns the blocking Zergling (non-NULL).
+//        - Placement skips the terrain-only abort guard and enters the +/-128px
+//          spiral search directly.
+//        - Because a 1-tile U-shaped neck connects the dike to the wide mainland
+//          in the same walkable region group, the spiral jumps straight across the
+//          2-tile (64px) blue river (+104px < 128px) and drops both Ultralisks
+//          onto the far mainland (2/2)!
+
+const UID_ZERGLING  = 37;
+const UID_ULTRALISK = 39;
+const UID_OVERLORD  = 42;
+const UID_REVEALER  = 101;
+const UID_PYLON     = 156;
+
+const ORD_UNLOAD      = 111;
+const ORD_MOVE_UNLOAD = 112;
+
+const UPG_VENTRAL_SACS = 24;
+
+const STATUS_IN_TRANSPORT = 0x00000040;
+const UPG_LEVEL_TABLE     = 0x58D2B0; // SC upgrades researched (12 x 46 bytes, read-only)
+
+// Ultralisk collision box half-extents (L=19, T=16, R=18, B=15)
+const ULTRA_L = 19;
+const ULTRA_T = 16;
+const ULTRA_R = 18;
+const ULTRA_B = 15;
+
+// Zergling collision box half-extents (L=8, T=4, R=7, B=11)
+const ZL_L = 8;
+const ZL_T = 4;
+const ZL_R = 7;
+const ZL_B = 11;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getOrderRaw(u) {
+    return bread(u + 0x4D);
+}
+
+function getXRaw(u) {
+    return wread(u + 0x28);
+}
+
+function getYRaw(u) {
+    return wread(u + 0x2A);
+}
+
+function isInTransport(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_IN_TRANSPORT) != 0) return 1;
+    return 0;
+}
+
+function isActiveOnGround(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_IN_TRANSPORT) != 0) return 0;
+    return 1;
+}
+
+function getVentralSacsLevel(player) {
+    if (player >= 12) return 0;
+    return bread(UPG_LEVEL_TABLE + player * 46 + UPG_VENTRAL_SACS);
+}
+
+function isUnloadOrder(ord) {
+    if (ord == ORD_UNLOAD || ord == ORD_MOVE_UNLOAD) return 1;
+    return 0;
+}
+
+// Check whether Zergling z overlaps an Ultralisk's center drop box at Overlord ovl.
+function isZerglingBlockingDrop(ovl, zl) {
+    if (!isAliveUnit(ovl) || !isActiveOnGround(zl)) return 0;
+    const ox = getXRaw(ovl);
+    const oy = getYRaw(ovl);
+    const zx = getXRaw(zl);
+    const zy = getYRaw(zl);
+
+    // Axis-aligned box overlap: [ox-19, ox+18] vs [zx-8, zx+7] and [oy-16, oy+15] vs [zy-4, zy+11]
+    if (zx + ZL_R < ox - ULTRA_L) return 0;
+    if (zx - ZL_L > ox + ULTRA_R) return 0;
+    if (zy + ZL_B < oy - ULTRA_T) return 0;
+    if (zy - ZL_T > oy + ULTRA_B) return 0;
+    return 1;
+}

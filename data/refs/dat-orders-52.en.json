@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-52","table":"orders","index":52,"name":"Stop (Carrier)","does":"Stops in place and gives Return To Parent (Interceptor)(69) to every hangar unit (Interceptor) that is out","ends":"Goes on to Idle (Carrier)(50) on the first run","runs":"every 9 frames"}

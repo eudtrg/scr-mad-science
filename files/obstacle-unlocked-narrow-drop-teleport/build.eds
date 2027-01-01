@@ -1,0 +1,8 @@
+[main]
+input: obstacle-unlocked-narrow-drop-teleport-base.scx
+output: obstacle-unlocked-narrow-drop-teleport.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

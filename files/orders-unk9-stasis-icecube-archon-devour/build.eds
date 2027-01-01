@@ -1,0 +1,8 @@
+[main]
+input: orders-unk9-stasis-icecube-archon-devour-base.scx
+output: orders-unk9-stasis-icecube-archon-devour.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

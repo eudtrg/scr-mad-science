@@ -1,0 +1,8 @@
+[main]
+input: human-medic-mapwide-triage-base.scx
+output: human-medic-mapwide-triage.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

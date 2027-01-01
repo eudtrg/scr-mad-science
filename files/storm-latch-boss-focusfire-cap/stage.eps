@@ -1,0 +1,410 @@
+// Two arenas, one difference. Twelve blue Dragoons stand on an arc at the same distance from a red boss.
+//   Left   the shot uses an ordinary weapon number
+//   Right  the shot uses weapon 84 (see tech.eps)
+// Every other column of the two weapon rows is identical, and both arenas fire on the same tick.
+//   [K] Send twelve scattered Zerglings into both arenas
+//   [L] Reset
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const U_FLINGY  = 0x6644F8;   // Units.dat - Graphics, 1B
+const U_HP      = 0x662350;   // Units.dat - Hit Points, 4B
+const U_SHIELD  = 0x660E00;   // Units.dat - Shield Amount, 2B
+const U_ARMOR   = 0x65FEC8;   // Units.dat - Armor, 1B
+const U_ABILITY = 0x664080;   // Units.dat - Special Ability Flags, 4B
+
+const UID_LING     = 37;
+const UID_ULTRA    = 39;
+const UID_FENIX    = 78;      // same body as the Dragoon, but a separate row, so it can keep a normal weapon
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const NORMAL_WEAPON = 67;
+const NO_WEAPON     = 130;
+
+const ORD_ATTACK    = 10;
+const ORD_NOTHING   = 23;
+const ORD_HOLD      = 107;
+const ORD_UNBURROW  = 118;
+
+const INVINCIBLE = 0x04000000;
+const CAN_MOVE   = 0x00020000;
+const REGENERATE = 0x80;
+
+const CAM_X = 1040;
+const CAM_Y = 303;
+const BOSS_X = [872, 1208];
+const BOSS_Y = 307;
+const BOSS_HP = 400;
+
+// Offsets from the boss, stored with +200 so they stay positive.
+const GX = [328, 325, 312, 285, 251, 217, 183, 149, 115, 88, 75, 72];
+const GY = [206, 172, 138, 104, 83, 73, 73, 83, 104, 138, 172, 206];
+const LX = [298, 270, 286, 248, 239, 210, 190, 161, 152, 114, 130, 102];
+const LY = [205, 184, 153, 146, 110, 129, 129, 110, 146, 153, 184, 205];
+
+const SIDE  = 12;
+const BEAT  = 32;             // ticks between two volleys, the same for both arenas
+const FIRST = 34;             // earliest tick of the first volley
+const START = 1;              // wipe counter of the boss at the first volley, see runVolleys
+const OPEN  = 12;             // ticks the guns stay unlocked at each volley
+const LEAD  = 10;             // new targets are handed out this long before a volley (orders run every 9 ticks)
+
+// All 24 columns of a weapon row: address of entry 0 and entry width.
+const COLS = 24;
+const COL_ADDR = [
+    0x6572E0, 0x656CA8, 0x6573E8, 0x657998, 0x656A18, 0x657470, 0x6571D0, 0x657258,
+    0x656670, 0x657040, 0x6566F8, 0x656888, 0x6570C8, 0x657780, 0x656EB0, 0x657678,
+    0x656FB8, 0x6564E0, 0x656990, 0x657888, 0x657910, 0x656C20, 0x656568, 0x656780
+];
+const COL_SIZE = [
+    2, 4, 1, 2, 4, 4, 1, 1,
+    1, 1, 1, 2, 2, 2, 2, 2,
+    1, 1, 1, 1, 1, 1, 2, 2
+];
+
+const hud  = StringBuffer(1024);
+const goon = EUDArray(24);    // 0..11 left, 12..23 right
+const ling = EUDArray(24);
+const boss = EUDArray(2);
+const hp   = EUDArray(2);
+const hpAt = EUDArray(2);     // boss hit points when the current volley was released
+const down = EUDArray(2);     // Zerglings killed
+const shot = EUDArray(2);     // Dragoons that fired in the current volley
+
+var tick, sTick, ready, errors, restoredOk, camLeft, prevK, prevL, sameRows;
+var base, late;               // late: latest tick after a release at which a right gun was still silent
+var beats, bossBeats, firstDrop, maxDrop, minDrop, leftDead, minShots;
+var pack, packAt, packBeat, packHeld, packBeats, packUp, riseTicks, lingFirst, lingLast, packBoss;
+
+function boxLoc(x, y, r) {
+    setloc(LOC_WORK, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function giveOrder(u, order) {
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, order);
+}
+
+function attack(u, target) {
+    if (bread(u + 0x4D) == ORD_ATTACK && dwread(u + 0x5C) == target) return;
+    dwwrite(u + 0x58, dwread(target + 0x28));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_ATTACK);
+    bwrite(u + 0x85, 0);          // take the new target at once
+}
+
+function readCol(c, w) {
+    var a = COL_ADDR[c];
+    var s = COL_SIZE[c];
+    if (s == 4) return dwread(a + w * 4);
+    if (s == 2) return wread(a + w * 2);
+    return bread(a + w);
+}
+
+// The left weapon becomes a copy of the right one. Only the weapon number is left as a difference.
+function matchLeftWeapon() {
+    for (var c = 0; c < COLS; c++) {
+        var a = COL_ADDR[c];
+        var s = COL_SIZE[c];
+        var v = readCol(c, T.LATCH_WEAPON);
+        if (s == 4)      dwwrite(a + NORMAL_WEAPON * 4, v);
+        else if (s == 2) wwrite(a + NORMAL_WEAPON * 2, v);
+        else             bwrite(a + NORMAL_WEAPON, v);
+    }
+    sameRows = 1;
+    for (var k = 0; k < COLS; k++) {
+        if (readCol(k, T.LATCH_WEAPON) != readCol(k, NORMAL_WEAPON)) sameRows = 0;
+    }
+}
+
+function setupTypes() {
+    bwrite(T.U_GROUND + UID_FENIX, NORMAL_WEAPON);
+    bwrite(T.U_AIR + UID_FENIX, NORMAL_WEAPON);
+    bwrite(U_FLINGY + UID_FENIX, bread(U_FLINGY + T.UID_DRAGOON));
+    dwwrite(U_HP + UID_FENIX * 4, dwread(U_HP + T.UID_DRAGOON * 4));
+    wwrite(U_SHIELD + UID_FENIX * 2, wread(U_SHIELD + T.UID_DRAGOON * 2));
+
+    // The boss is a target dummy: no weapon, no armor, no regeneration. Same type in both arenas.
+    dwwrite(U_HP + UID_ULTRA * 4, BOSS_HP * 256);
+    bwrite(U_ARMOR + UID_ULTRA, 0);
+    dwwrite(U_ABILITY + UID_ULTRA * 4, dwread(U_ABILITY + UID_ULTRA * 4) & (0xFFFFFFFF - REGENERATE));
+    bwrite(T.U_GROUND + UID_ULTRA, NO_WEAPON);
+    bwrite(T.U_AIR + UID_ULTRA, NO_WEAPON);
+    bwrite(T.U_GROUND + UID_LING, NO_WEAPON);
+}
+
+function startScene() {
+    ready = 0;
+    RemoveUnit(UID_ULTRA, P1);
+    RemoveUnit(UID_LING, P1);
+    RemoveUnit(T.UID_DRAGOON, P2);
+    RemoveUnit(UID_FENIX, P2);
+    T.restoreAll();
+    if (T.isRestored()) restoredOk += 1;
+    T.enableFocusCap();
+    matchLeftWeapon();
+
+    sTick = 0; base = 0; late = 0; beats = 0; bossBeats = 0; firstDrop = 0; maxDrop = 0; minDrop = 9999; leftDead = 0; minShots = 99;
+    pack = 0; packAt = 0; packBeat = 0; packHeld = 0; packBeats = 0; packUp = 0; riseTicks = 0; lingFirst = 0; lingLast = 0; packBoss = 0;
+
+    for (var s = 0; s < 2; s++) {
+        var uid = UID_FENIX;
+        if (s == 1) uid = T.UID_DRAGOON;
+        var b = spawnU(UID_ULTRA, P1, BOSS_X[s], BOSS_Y);
+        if (b != 0) {
+            dwwrite(b + 0xDC, dwread(b + 0xDC) & (0xFFFFFFFF - CAN_MOVE));
+            giveOrder(b, ORD_HOLD);
+        }
+        boss[s] = b;
+        hp[s] = BOSS_HP; hpAt[s] = BOSS_HP; down[s] = 0; shot[s] = 0;
+        for (var i = 0; i < SIDE; i++) {
+            var n = s * SIDE + i;
+            var u = spawnU(uid, P2, BOSS_X[s] + GX[i] - 200, BOSS_Y + GY[i] - 200);
+            goon[n] = u;
+            ling[n] = 0;
+            if (u != 0) bwrite(u + 0x55, 200);
+        }
+    }
+    camLeft = 4;
+    aimCamera();
+    ready = 1;
+}
+
+// Twelve Zerglings come out of the ground, one on each line between a Dragoon and the boss.
+function sendPack() {
+    if (pack != 0) return;
+    pack = 1;
+    packAt = sTick;
+    for (var s = 0; s < 2; s++) {
+        for (var i = 0; i < SIDE; i++) {
+            boxLoc(BOSS_X[s] + LX[i] - 200, BOSS_Y + LY[i] - 200, 4);
+            var u = dwread(NEXT_UNIT);
+            CreateUnitWithProperties(1, UID_LING, LOC_WORK, P1, UnitProperty(burrowed = True));
+            if (dwread(NEXT_UNIT) == u) { errors += 1; u = 0; }
+            if (u != 0) giveOrder(u, ORD_UNBURROW);
+            ling[s * SIDE + i] = u;
+        }
+    }
+}
+
+// Each Dragoon: its own Zergling if the pack is being shot at, otherwise the boss, otherwise nothing.
+function assignTargets() {
+    for (var n = 0; n < 24; n++) {
+        var u = goon[n];
+        if (isAlive(u) == 0) continue;
+        var s = 0;
+        if (n >= SIDE) s = 1;
+        var target = 0;
+        if (packHeld != 0 && ling[n] != 0) target = ling[n];
+        else if (hp[s] != 0) target = boss[s];
+        if (target != 0) attack(u, target);
+        else if (bread(u + 0x4D) != ORD_NOTHING) giveOrder(u, ORD_NOTHING);
+    }
+}
+
+function trackUnits() {
+    for (var s = 0; s < 2; s++) {
+        if (isAlive(boss[s])) hp[s] = dwread(boss[s] + 0x08) >> 8;
+        else {
+            hp[s] = 0;
+            boss[s] = 0;
+        }
+    }
+    if (hp[0] == 0 && leftDead == 0) leftDead = sTick - base;
+    if (pack == 0) return;
+    var up = 0;
+    for (var n = 0; n < 24; n++) {
+        var z = ling[n];
+        if (z == 0) continue;
+        if (isAlive(z)) {
+            var o = bread(z + 0x4D);
+            if (o == ORD_HOLD) up += 1;
+            else if (o != ORD_UNBURROW) giveOrder(z, ORD_HOLD);
+            continue;
+        }
+        ling[n] = 0;
+        if (n < SIDE) down[0] += 1;
+        else          down[1] += 1;
+        if (lingFirst == 0) lingFirst = sTick;
+        lingLast = sTick;
+    }
+    if (packUp == 0 && up == 24) { packUp = 1; riseTicks = sTick - packAt; }
+    if (packBeats == 0 && down[0] == SIDE && down[1] == SIDE) packBeats = beats - packBeat + 1;
+}
+
+// Book the volley that has just ended.
+function closeVolley() {
+    if (beats == 0) return;
+    if (beats == 1) firstDrop = hpAt[0] - hp[0];
+    if (shot[1] < minShots) minShots = shot[1];
+    if (packBeat != 0 && beats >= packBeat && beats < packBeat + 1) {
+        packBoss = hpAt[1] - hp[1];
+        return;
+    }
+    var d = hpAt[1] - hp[1];
+    bossBeats += 1;
+    if (d > maxDrop) maxDrop = d;
+    if (d < minDrop) minDrop = d;
+}
+
+function runVolleys() {
+    var phase = BEAT - 1;
+    // The engine wipes the mark on a unit every 8 ticks, counted per unit. A beat is 4 x 8 ticks, so once
+    // the first volley lands between two wipes, every later volley does too.
+    if (base == 0 && sTick >= FIRST && bread(boss[1] + 0x122) == START) base = sTick;
+    if (base != 0) phase = (sTick - base) % BEAT;
+    if (phase == 0) {
+        closeVolley();
+        beats += 1;
+        for (var s = 0; s < 2; s++) { hpAt[s] = hp[s]; shot[s] = 0; }
+        if (packHeld != 0 && packBeat == 0) packBeat = beats;
+        for (var n = 0; n < 24; n++) {
+            if (goon[n] == 0) continue;
+            bwrite(goon[n] + 0x85, 0);   // orders are handled every 9 ticks; line everybody up
+            bwrite(goon[n] + 0x55, 0);
+        }
+        return;
+    }
+    if (base != 0 && phase < OPEN) {
+        for (var j = SIDE; j < 24; j++) {
+            if (goon[j] != 0 && bread(goon[j] + 0x55) == 0 && phase > late) late = phase;
+        }
+        if (phase == OPEN - 1) {
+            for (var k = 0; k < 24; k++) {
+                if (goon[k] == 0) continue;
+                if (bread(goon[k] + 0x55) != 0) {
+                    if (k < SIDE) shot[0] += 1;
+                    else          shot[1] += 1;
+                }
+            }
+        }
+        return;
+    }
+    // Between volleys every gun in both arenas is held, so all of them open up together.
+    for (var m = 0; m < 24; m++) {
+        if (goon[m] != 0) bwrite(goon[m] + 0x55, 200);
+    }
+    if (packUp != 0 && packHeld == 0 && phase == BEAT - LEAD) packHeld = 1;
+}
+
+function initStage() {
+    setupTypes();
+    for (var i = 0; i < 3; i++) {
+        var x = 768 + 256 * i;
+        boxLoc(x,  48, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(x, 420, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    var a = spawnU(UID_DEPOT, P1, 256, 672);
+    var b = spawnU(UID_DEPOT, P2, 384, 672);
+    if (a != 0) dwwrite(a + 0xDC, dwread(a + 0xDC) | INVINCIBLE);
+    if (b != 0) dwwrite(b + 0xDC, dwread(b + 0xDC) | INVINCIBLE);
+    startScene();
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var k = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (k != 0 && prevK == 0) sendPack();
+    else if (l != 0 && prevL == 0) startScene();
+    prevK = k; prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    trackUnits();
+    runVolleys();
+    assignTargets();
+}
+
+function countGoons() {
+    var n = 0;
+    for (var i = 0; i < 24; i++) {
+        if (isAlive(goon[i])) n += 1;
+    }
+    return n;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,          200);
+    SetDeaths(P8, SetTo, pack,          201);
+    SetDeaths(P8, SetTo, ready,         202);
+    SetDeaths(P8, SetTo, sTick,         203);
+    SetDeaths(P8, SetTo, T.isEnabled(), 204);
+    SetDeaths(P8, SetTo, sameRows,      205);
+    SetDeaths(P8, SetTo, beats,         206);
+    SetDeaths(P8, SetTo, hp[0],         207);
+    SetDeaths(P8, SetTo, hp[1],         208);
+    SetDeaths(P8, SetTo, firstDrop,     209);
+    SetDeaths(P8, SetTo, maxDrop,       210);
+    SetDeaths(P8, SetTo, minDrop,       211);
+    SetDeaths(P8, SetTo, bossBeats,     212);
+    SetDeaths(P8, SetTo, leftDead,      213);
+    SetDeaths(P8, SetTo, shot[0],       214);
+    SetDeaths(P8, SetTo, shot[1],       215);
+    SetDeaths(P8, SetTo, minShots,      216);
+    SetDeaths(P8, SetTo, down[0],       217);
+    SetDeaths(P8, SetTo, down[1],       218);
+    SetDeaths(P8, SetTo, packBeats,     219);
+    SetDeaths(P8, SetTo, lingLast - lingFirst, 220);
+    SetDeaths(P8, SetTo, riseTicks,     221);
+    SetDeaths(P8, SetTo, packBoss,      222);
+    SetDeaths(P8, SetTo, countGoons(),  223);
+    SetDeaths(P8, SetTo, late,          224);
+    SetDeaths(P8, SetTo, restoredOk,    225);
+    SetDeaths(P8, SetTo, packHeld,      226);
+    SetDeaths(P8, SetTo, errors,        227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (pack == 0) {
+        hud.printfAt(9, "\x03Same 12-shot volleys \x04| Left: normal shot, boss {}/400 | \x07Right: one hit per beat, boss {}/400", hp[0], hp[1]);
+        hud.printAt(10, "\x07[K] Send 12 scattered Zerglings   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Scattered Zerglings killed \x04| Left: normal shot, {}/12 | \x07Right: one hit per beat, {}/12", down[0], down[1]);
+        hud.printAt(10, "\x04[K] Send 12 scattered Zerglings   \x07[L] Reset");
+    }
+    setcurpl(cp);
+}

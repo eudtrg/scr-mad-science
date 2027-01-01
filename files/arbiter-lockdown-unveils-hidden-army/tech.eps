@@ -1,0 +1,34 @@
+// One Arbiter hides its whole army, anywhere on the map. Lock it down and the army is in plain sight.
+//
+// The radius of the Arbiter's cloaking field is the range of its air weapon. Once a frame the game
+// counts for every unit how many fields cover it, and a unit without any field appears.
+// A locked down Arbiter does not run its field, so the army shows up in the same frame. When the
+// Lockdown is removed, the next frame hides it again. Nothing has to run every frame here.
+//
+//   1) Air weapon: an unused one, so the range of the ground weapon stays as it is.
+//   2) That weapon has no targets, so the Arbiter never fires it across the map.
+//   3) Its range: 4096 pixels, enough for 64x64. Use 6144 for 128x128.
+//
+// Seven bytes. The field covers units of the same player only, but no buildings and no Arbiters.
+// Every Arbiter on the map gets the long field: with two of them, both have to be locked down.
+// A detector of the enemy still sees the army.
+
+const ARBITER = 71;
+const SPARE   = 125;                              // unused weapon
+
+const AIR_WEAPON = 0x6616E0 + ARBITER;            // 1 byte per unit type
+const TARGETS    = 0x657998 + SPARE * 2;          // 2 bytes per weapon
+const RANGE      = 0x657470 + SPARE * 4;          // 4 bytes per weapon
+
+const PHASE_DISRUPTOR = 77;                       // the air weapon it normally has
+const WHOLE_MAP = 4096;
+
+function enable() {
+    wwrite(TARGETS, 0);
+    dwwrite(RANGE, WHOLE_MAP);
+    bwrite(AIR_WEAPON, SPARE);
+}
+
+function disable() {
+    bwrite(AIR_WEAPON, PHASE_DISRUPTOR);
+}

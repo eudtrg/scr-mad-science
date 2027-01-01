@@ -1,0 +1,8 @@
+[main]
+input: rolling-volley-countermarch-line-base.scx
+output: rolling-volley-countermarch-line.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

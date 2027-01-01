@@ -1,0 +1,165 @@
+// 14-byte Carrier <-> Reaver Stop command-card swap + crash-free boomerang guards.
+//
+// Swaps the Stop button action callbacks and order requirement indices between
+// Carrier/Gantrithor and Reaver/Warbringer:
+//   1) Carrier/Gantrithor Stop action (4B @ 0x516FC4): 0x4233D0 -> 0x4233B0 (Reaver Stop)
+//   2) Reaver/Warbringer Stop action  (4B @ 0x517054): 0x4233B0 -> 0x4233D0 (Carrier Stop)
+//   3) Order 7  requirement index     (2B @ 0x66558E): 79 -> 71 (allow Carrier/Gantrithor)
+//   4) Order 52 requirement index     (2B @ 0x6655E8): 71 -> 79 (allow Reaver/Warbringer)
+//   5) Interceptor MaxShields guard   (1B @ 0x660E92): 40 -> 41 (safe Order 64 -> 69 fallback)
+//   6) Scarab Elevation Level         (1B @ 0x6631A5):  4 -> 12 (clears ground collision with
+//      Reaver's 16px body so Order 69 can reach <=10px center distance and dock back inside!)
+//
+// Effect:
+//   - Clicking Stop on Carrier/Gantrithor issues Order 7 -> every launched Interceptor
+//     receives Order 165 and self-destructs simultaneously in mid-air fireworks.
+//   - Clicking Stop on Reaver/Warbringer issues Order 52 -> every mid-flight Scarab
+//     receives Order 69, makes a 180-degree boomerang U-turn, and docks back into the
+//     Reaver hangar (+1 Scarab recovered).
+
+const UID_TANK        = 5;
+const UID_CARRIER     = 72;
+const UID_INTERCEPTOR = 73;
+const UID_WARBRINGER  = 81;
+const UID_GANTRITHOR  = 82;
+const UID_REAVER      = 83;
+const UID_SCARAB      = 85;
+const UID_REVEALER    = 101;
+const UID_CC          = 106;
+const UID_DEPOT       = 109;
+const UID_BARRACKS    = 111;
+const UID_BUNKER      = 125;
+const UID_PYLON       = 156;
+
+// Command-card Stop button action callback slots (logical addresses)
+const BTN_CARRIER_STOP_ACT = 0x516FC4;
+const BTN_REAVER_STOP_ACT  = 0x517054;
+
+const ACT_REAVER_STOP  = 0x4233B0;
+const ACT_CARRIER_STOP = 0x4233D0;
+
+// orders.dat[17] requirement index table (2B x 189)
+const ORD_REQ_BASE     = 0x665580;
+const ORD_REAVER_STOP  = 7;
+const ORD_CARRIER_IDLE = 50;
+const ORD_CARRIER_STOP = 52;
+const ORD_REAVER_IDLE  = 58;
+const ORD_INTERCEPTOR  = 64;
+const ORD_SCARAB       = 65;
+const ORD_RETURN       = 69;
+const ORD_HOLD         = 107;
+const ORD_SCARAB_KILL  = 165;
+
+const REQ_CARRIER_GROUP = 71; // Carrier (72) or Gantrithor (82)
+const REQ_REAVER_GROUP  = 79; // Reaver (83) or Warbringer (81)
+
+// units.dat[7] MaxShields table (2B x 228)
+const UNITS_MAX_SHIELDS = 0x660E00;
+const STOCK_INT_SHIELD  = 40;
+const GUARD_INT_SHIELD  = 41;
+
+// units.dat[9] Elevation Level table (1B x 228)
+const UNITS_ELEVATION   = 0x663150;
+const STOCK_SCARAB_ELEV = 4;
+const AIR_SCARAB_ELEV   = 12;
+
+var saved         = 0;
+var swapActive    = 0;
+var bakCarrierAct = ACT_CARRIER_STOP;
+var bakReaverAct  = ACT_REAVER_STOP;
+var bakIntShield  = STOCK_INT_SHIELD;
+var bakScarabElev = STOCK_SCARAB_ELEV;
+
+function saveStock() {
+    if (saved != 0) return;
+    bakCarrierAct = dwread(BTN_CARRIER_STOP_ACT);
+    bakReaverAct  = dwread(BTN_REAVER_STOP_ACT);
+    bakIntShield  = wread(UNITS_MAX_SHIELDS + UID_INTERCEPTOR * 2);
+    bakScarabElev = bread(UNITS_ELEVATION + UID_SCARAB);
+    saved = 1;
+}
+
+function applySwap() {
+    saveStock();
+    dwwrite(BTN_CARRIER_STOP_ACT, ACT_REAVER_STOP);
+    dwwrite(BTN_REAVER_STOP_ACT,  ACT_CARRIER_STOP);
+    wwrite(ORD_REQ_BASE + ORD_REAVER_STOP * 2,  REQ_CARRIER_GROUP);
+    wwrite(ORD_REQ_BASE + ORD_CARRIER_STOP * 2, REQ_REAVER_GROUP);
+    wwrite(UNITS_MAX_SHIELDS + UID_INTERCEPTOR * 2, GUARD_INT_SHIELD);
+    bwrite(UNITS_ELEVATION + UID_SCARAB, AIR_SCARAB_ELEV);
+    swapActive = 1;
+    return 1;
+}
+
+// Maintains the two orders.dat[17] entries after the engine's first lazy-init pass.
+function maintainSwap() {
+    if (swapActive == 0) return;
+    if (wread(ORD_REQ_BASE + ORD_REAVER_STOP * 2) != REQ_CARRIER_GROUP) {
+        wwrite(ORD_REQ_BASE + ORD_REAVER_STOP * 2, REQ_CARRIER_GROUP);
+    }
+    if (wread(ORD_REQ_BASE + ORD_CARRIER_STOP * 2) != REQ_REAVER_GROUP) {
+        wwrite(ORD_REQ_BASE + ORD_CARRIER_STOP * 2, REQ_REAVER_GROUP);
+    }
+}
+
+function restoreSwap() {
+    saveStock();
+    swapActive = 0;
+    dwwrite(BTN_CARRIER_STOP_ACT, bakCarrierAct);
+    dwwrite(BTN_REAVER_STOP_ACT,  bakReaverAct);
+    wwrite(ORD_REQ_BASE + ORD_REAVER_STOP * 2,  REQ_REAVER_GROUP);
+    wwrite(ORD_REQ_BASE + ORD_CARRIER_STOP * 2, REQ_CARRIER_GROUP);
+    wwrite(UNITS_MAX_SHIELDS + UID_INTERCEPTOR * 2, bakIntShield);
+    bwrite(UNITS_ELEVATION + UID_SCARAB, bakScarabElev);
+    return 1;
+}
+
+function isSwapActive()    { return swapActive; }
+function getCarrierActLo() { return dwread(BTN_CARRIER_STOP_ACT) & 0xFFFF; }
+function getReaverActLo()  { return dwread(BTN_REAVER_STOP_ACT) & 0xFFFF; }
+function getOrd7Req()      { return wread(ORD_REQ_BASE + ORD_REAVER_STOP * 2); }
+function getOrd52Req()     { return wread(ORD_REQ_BASE + ORD_CARRIER_STOP * 2); }
+function getIntMaxShield() { return wread(UNITS_MAX_SHIELDS + UID_INTERCEPTOR * 2); }
+function getScarabElev()   { return bread(UNITS_ELEVATION + UID_SCARAB); }
+
+function isStockRestored() {
+    if (dwread(BTN_CARRIER_STOP_ACT) == bakCarrierAct
+        && dwread(BTN_REAVER_STOP_ACT) == bakReaverAct
+        && wread(ORD_REQ_BASE + ORD_REAVER_STOP * 2) == REQ_REAVER_GROUP
+        && wread(ORD_REQ_BASE + ORD_CARRIER_STOP * 2) == REQ_CARRIER_GROUP
+        && wread(UNITS_MAX_SHIELDS + UID_INTERCEPTOR * 2) == bakIntShield
+        && bread(UNITS_ELEVATION + UID_SCARAB) == bakScarabElev) {
+        return 1;
+    }
+    return 0;
+}
+
+// --- Read-only unit inspection helpers ---
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getHp(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function getInHangar(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0xC8);
+}
+
+function getOutHangar(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0xC9);
+}

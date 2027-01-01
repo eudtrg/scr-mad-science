@@ -1,0 +1,105 @@
+// Spider Mine hover-immunity polarity flip via units.dat movement flag byte (1 byte per unit).
+//
+// When an armed Spider Mine scans for ground targets, the engine checks the candidate's
+// units.dat[10] byte against the exact value 0xC1 (193):
+//   == 0xC1 (hover class: Vulture, Archon, Probe, workers) -> immune, mine ignores it.
+//   != 0xC1 (ground class: Ultralisk, Siege Tank = 0x41)   -> valid target, mine pops and attacks.
+//
+// Because the table is read live on every scan tick, swapping 0x41 <-> 0xC1 flips mine immunity
+// immediately for units already on the battlefield without touching movement physics.
+
+const UNITS_DAT_10   = 0x660FC8;
+const VAL_GROUND     = 0x41;
+const VAL_HOVER      = 0xC1;
+
+const UID_VULTURE    = 2;
+const UID_TANK       = 5;
+const UID_TANK_SUB   = 6;
+const UID_MINE       = 13;
+const UID_ULTRALISK  = 39;
+const UID_PROBE      = 64;
+const UID_ARCHON     = 68;
+const UID_OBSERVER   = 84;
+const UID_REVEALER   = 101;
+const UID_DEPOT      = 109;
+
+const STATUS_INVINCIBLE = 0x04000000;
+
+var savedFlag   = 0;
+var origUltra   = 0;
+var origTank    = 0;
+var origVulture = 0;
+var origArchon  = 0;
+var origProbe   = 0;
+
+function backupOriginals() {
+    if (savedFlag != 0) return;
+    origUltra   = bread(UNITS_DAT_10 + UID_ULTRALISK);
+    origTank    = bread(UNITS_DAT_10 + UID_TANK);
+    origVulture = bread(UNITS_DAT_10 + UID_VULTURE);
+    origArchon  = bread(UNITS_DAT_10 + UID_ARCHON);
+    origProbe   = bread(UNITS_DAT_10 + UID_PROBE);
+    savedFlag   = 1;
+}
+
+function enableFlippedPolarity() {
+    backupOriginals();
+    bwrite(UNITS_DAT_10 + UID_ULTRALISK, VAL_HOVER);
+    bwrite(UNITS_DAT_10 + UID_TANK,      VAL_HOVER);
+    bwrite(UNITS_DAT_10 + UID_VULTURE,   VAL_GROUND);
+    bwrite(UNITS_DAT_10 + UID_ARCHON,    VAL_GROUND);
+    bwrite(UNITS_DAT_10 + UID_PROBE,     VAL_GROUND);
+}
+
+function restoreVanilla() {
+    backupOriginals();
+    bwrite(UNITS_DAT_10 + UID_ULTRALISK, origUltra);
+    bwrite(UNITS_DAT_10 + UID_TANK,      origTank);
+    bwrite(UNITS_DAT_10 + UID_VULTURE,   origVulture);
+    bwrite(UNITS_DAT_10 + UID_ARCHON,    origArchon);
+    bwrite(UNITS_DAT_10 + UID_PROBE,     origProbe);
+}
+
+function getUnits10Byte(uid) {
+    return bread(UNITS_DAT_10 + uid);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAliveOfType(u, uid) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getOrderState(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4E);
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+// Combined whole hit points and shields (raw 256-fixed sum shifted right 8 bits).
+function getDurability(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + 0x08) >> 8) + (dwread(u + 0x60) >> 8);
+}

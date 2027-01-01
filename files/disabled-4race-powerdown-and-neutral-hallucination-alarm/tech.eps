@@ -1,0 +1,94 @@
+// Pure reusable 1-bit Disabled-building flag helper & race-index readback.
+// Directly flips bit 0x400 (IsDisabled) on completed buildings without calling
+// Set Doodad State, preventing missing-animation crashes on Zerg/Neutral units.
+
+const STATUS_COMPLETED      = 0x00000001;
+const STATUS_DISABLED       = 0x00000400;
+const STATUS_HALLUCINATION  = 0x40000000;
+
+const UNITS_DAT_MAX_HP      = 0x662350;
+const UNITS_DAT_GROUP_FLAGS = 0x6637A0;
+const UNITS_DAT_FLAGS       = 0x664080;
+
+const FLAG_BUILDING         = 0x00000001;
+const TECH_NONE             = 0x2C;
+const UPGRADE_NONE          = 0x3D;
+
+const RACE_ZERG             = 0;
+const RACE_TERRAN           = 1;
+const RACE_PROTOSS          = 2;
+const RACE_NEUTRAL          = 4;
+
+function isAliveUnit(uPtr) {
+    if (uPtr == 0) return 0;
+    if (bread(uPtr + 0x4D) == 0) return 0;
+    if (dwread(uPtr + 0x08) == 0) return 0;
+    if (dwread(uPtr + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isCompletedBuilding(uPtr) {
+    if (isAliveUnit(uPtr) == 0) return 0;
+    var uid = wread(uPtr + 0x64);
+    if (uid >= 228) return 0;
+    if ((dwread(UNITS_DAT_FLAGS + uid * 4) & FLAG_BUILDING) == 0) return 0;
+    if ((dwread(uPtr + 0xDC) & STATUS_COMPLETED) == 0) return 0;
+    return 1;
+}
+
+// Direct 1-bit write: sets IsDisabled (0x400) on a completed building.
+function setBuildingDisabled(uPtr) {
+    if (isCompletedBuilding(uPtr) == 0) return 0;
+    dwwrite(uPtr + 0xDC, dwread(uPtr + 0xDC) | STATUS_DISABLED);
+    return 1;
+}
+
+// Clean restore: clears IsDisabled (0x400) on a live unit.
+function clearBuildingDisabled(uPtr) {
+    if (isAliveUnit(uPtr) == 0) return 0;
+    dwwrite(uPtr + 0xDC, dwread(uPtr + 0xDC) & ~STATUS_DISABLED);
+    return 1;
+}
+
+function isBuildingDisabled(uPtr) {
+    if (isAliveUnit(uPtr) == 0) return 0;
+    if ((dwread(uPtr + 0xDC) & STATUS_DISABLED) != 0) return 1;
+    return 0;
+}
+
+function isHallucinationFlag(uPtr) {
+    if (isAliveUnit(uPtr) == 0) return 0;
+    if ((dwread(uPtr + 0xDC) & STATUS_HALLUCINATION) != 0) return 1;
+    return 0;
+}
+
+function isFullHp(uPtr) {
+    if (isAliveUnit(uPtr) == 0) return 0;
+    var uid = wread(uPtr + 0x64);
+    if (uid >= 228) return 0;
+    var curHp = dwread(uPtr + 0x08);
+    var maxHp = dwread(UNITS_DAT_MAX_HP + uid * 4);
+    if (maxHp != 0 && curHp >= maxHp) return 1;
+    return 0;
+}
+
+function hasIdleStatusSlot(uPtr) {
+    if (isAliveUnit(uPtr) == 0) return 0;
+    if (bread(uPtr + 0xC8) == TECH_NONE && bread(uPtr + 0xC9) == UPGRADE_NONE) return 1;
+    return 0;
+}
+
+function getUnitGroupFlags(uid) {
+    if (uid >= 228) return 0;
+    return bread(UNITS_DAT_GROUP_FLAGS + uid);
+}
+
+// Mirrors engine race classification from units.dat GroupFlags (low 3 bits):
+//   bit 0 -> 0 (Zerg), bit 2 -> 2 (Protoss), bit 1 -> 1 (Terran), none -> 4 (Neutral).
+function getUnitRaceIndex(uid) {
+    var gf = getUnitGroupFlags(uid);
+    if ((gf & 1) != 0) return RACE_ZERG;
+    if ((gf & 4) != 0) return RACE_PROTOSS;
+    if ((gf & 2) != 0) return RACE_TERRAN;
+    return RACE_NEUTRAL;
+}

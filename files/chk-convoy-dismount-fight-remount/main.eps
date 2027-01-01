@@ -1,0 +1,20 @@
+import tech as T;
+import stage as S;
+
+// Keep the map's own trigger exactly as it was saved, so the game runs the stock Order action itself.
+const _keepRawTrig = py_eval("PRT_SetInliningRate(0)");
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.stepStage();
+}
+
+function afterTriggerExec() {
+    S.observeStage();
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

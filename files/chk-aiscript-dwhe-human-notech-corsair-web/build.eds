@@ -1,0 +1,8 @@
+[main]
+input: chk-aiscript-dwhe-human-notech-corsair-web-base.scx
+output: chk-aiscript-dwhe-human-notech-corsair-web.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

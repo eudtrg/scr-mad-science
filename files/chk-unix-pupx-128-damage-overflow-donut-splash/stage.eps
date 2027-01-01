@@ -1,0 +1,665 @@
+// Three-Scene Showcase Stage for Pure 0B CHK UNIx + PUPx 128-Up Damage Overflow Donut Splash:
+//   [H] Scene 1 (CAM 640, 1024):
+//       Siege Tank 127-up vs 128-up Donut Splash (40 HP Marine + 20 Zerglings -> Wave 2 16 Zerglings!)
+//   [J] Scene 2 (CAM 1408, 1024):
+//       Reaver Scarab 127-up vs 128-up Giant 120px Donut (40 HP Marine outlives 8 Giant 400 HP Ultralisks!)
+//   [K] Scene 3 (CAM 640, 1536):
+//       64-up Real vs Hallucination x2 Inversion (Real 125 HP Goliath one-shot; Hallucination survives 0.5 dmg!)
+//   [L] Reset current scene
+import tech as T;
+
+const LOC_SRC   = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_H     = 0x48;
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+// Arena 1 [H]: Siege Tank 127-up vs 128-up (CAM 640, 1024; 396px split > 384px maxRange -> zero cross-fire)
+const CAM1_X    = 640;
+const CAM1_Y    = 1024;
+const S1_LX     = 442;
+const S1_RX     = 838;
+const S1_CY     = 936;
+const S1_TANK_Y = 1052;
+
+// Arena 2 [J]: Reaver Scarab 127-up vs 128-up (CAM 1408, 1024)
+const CAM2_X      = 1408;
+const CAM2_Y      = 1024;
+const S2_LX       = 1210;
+const S2_RX       = 1606;
+const S2_CY       = 936;
+const S2_REAVER_Y = 1052;
+
+// Arena 3 [K]: 64-up Real vs Hallucination x2 Inversion (CAM 640, 1536; 396px split > 384px maxRange)
+const CAM3_X    = 640;
+const CAM3_Y    = 1536;
+const S3_LX     = 442;
+const S3_RX     = 838;
+const S3_CY     = 1448;
+const S3_TANK_Y = 1564;
+
+// Scene 1: pad=1 symmetric 16-Zergling octagonal donut around 40 HP Marine (edge_dist 17..35, Tank 10/25/40)
+const S1_RING_N  = 16;
+const S1_WAVE2_N = 16;
+const s1Dx = [
+    -26, -26,  26,  26,  -9,   9,  -9,   9,
+    -43, -43,  43,  43, -26,  26, -26,  26
+];
+const s1Dy = [
+    -12,   5, -12,   5, -29, -29,  22,  22,
+    -12,   5, -12,   5, -29, -29,  22,  22
+];
+
+// Scene 2: pad=1 jitter-proof 8 Giant 400 HP Ultralisks around 40 HP Marine (edge_dist 22..57, Reaver 20/40/60)
+const S2_RING_N = 8;
+const s2Dx = [ 58, -58,   0,   0,  46, -46,  54, -54 ];
+const s2Dy = [  0,   0, -40,  64, -34, -34,  48,  48 ];
+
+// Scene 3: pad=1 symmetric 16-Zergling octagonal donut around 125 HP Goliath (edge_dist 17..35, Tank 10/25/40)
+const S3_RING_N = 16;
+const s3Dx = [
+    -26, -26,  26,  26,  -9,   9,  -9,   9,
+    -43, -43,  43,  43, -26,  26, -26,  26
+];
+const s3Dy = [
+    -12,   5, -12,   5, -29, -29,  22,  22,
+    -12,   5, -12,   5, -29, -29,  22,  22
+];
+
+const hud = StringBuffer(1024);
+
+var tick     = 0;
+var scene    = 1;
+var ready    = 0;
+var errors   = 0;
+var keyHPrev = 0;
+var keyJPrev = 0;
+var keyKPrev = 0;
+var keyLPrev = 0;
+
+// CHK invariant checks (exported to P8 Deaths 203..209)
+var eudWriteCount = 0;
+var unixOk        = 0;
+var pupxOk        = 0;
+var p1TankUpg     = 0;
+var p3TankUpg     = 0;
+var p4TankUpg     = 0;
+
+// Scene 1 state & telemetry (210..216)
+var s1Age              = 0;
+var s1Phase            = 0;
+var s1LeftCenter       = 0;
+var s1RightCenter      = 0;
+var s1Shot1Tick        = 0;
+var s1LeftDisarmed     = 0;
+var s1LeftDead         = 0;
+var s1LeftRingKills    = 0;
+var s1RightRingKills1  = 0;
+var s1RightCenterAlive = 0;
+var s1RightHalfDmg     = 0;
+var s1RightRingKills2  = 0;
+var s1RightHpWhole     = 40;
+var s1RightHpHalf      = 0;
+
+// Scene 2 state & telemetry (217..222)
+var s2Age              = 0;
+var s2Phase            = 0;
+var s2LeftCenter       = 0;
+var s2RightCenter      = 0;
+var s2LeftDead         = 0;
+var s2LeftRingKills    = 0;
+var s2RightRingKills   = 0;
+var s2RightCenterAlive = 0;
+var s2RightHalfDmg     = 0;
+var s2RightHpWhole     = 40;
+var s2RightHpHalf      = 0;
+
+// Scene 3 state & telemetry (223..227)
+var s3Age              = 0;
+var s3Phase            = 0;
+var s3LeftCenter       = 0;
+var s3RightCenter      = 0;
+var s3LeftRealDead     = 0;
+var s3RightHallAlive   = 0;
+var s3RightRingKills   = 0;
+var s3RightHallHalfDmg = 0;
+var s3RightHpWhole     = 125;
+var s3RightHpHalf      = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cx, cy) {
+    boxLoc(LOC_SRC, cx, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function setOneWayAlliance(a, b, status) {
+    const cp = getcurpl();
+    setcurpl(a);
+    SetAllianceStatus(b, status);
+    setcurpl(cp);
+}
+
+function setAllPeaceful() {
+    setOneWayAlliance(P1, P2, Ally);
+    setOneWayAlliance(P3, P2, Ally);
+    setOneWayAlliance(P4, P2, Ally);
+    setOneWayAlliance(P1, P5, Ally);
+    setOneWayAlliance(P3, P5, Ally);
+    setOneWayAlliance(P4, P5, Ally);
+    // P2 & P5 stay permanently Allied to attackers so target rings hold crisp geometry
+    setOneWayAlliance(P2, P1, Ally);
+    setOneWayAlliance(P2, P3, Ally);
+    setOneWayAlliance(P2, P4, Ally);
+    setOneWayAlliance(P2, P5, Ally);
+    setOneWayAlliance(P5, P1, Ally);
+    setOneWayAlliance(P5, P2, Ally);
+    setOneWayAlliance(P5, P3, Ally);
+    setOneWayAlliance(P5, P4, Ally);
+    // Attackers mutually allied
+    setOneWayAlliance(P1, P3, Ally);
+    setOneWayAlliance(P3, P1, Ally);
+    setOneWayAlliance(P1, P4, Ally);
+    setOneWayAlliance(P4, P1, Ally);
+    setOneWayAlliance(P3, P4, Ally);
+    setOneWayAlliance(P4, P3, Ally);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 2);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors |= 1; return 0; }
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) { errors |= 2; return 0; }
+    return u;
+}
+
+function spawnHallucinationUnit(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 2);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors |= 4; return 0; }
+    CreateUnitWithProperties(1, uid, LOC_SRC, owner, UnitProperty(hallucinated=True));
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) { errors |= 8; return 0; }
+    return u;
+}
+
+function pollKey(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2;
+        return 1;
+    }
+    return 0;
+}
+
+function countP5InBox(x1, y1, x2, y2) {
+    var cnt = 0;
+    var u = dwread(T.P5_UNIT_HEAD);
+    var g = 0;
+    while (u != 0 && g < 128) {
+        g += 1;
+        if (T.isAliveUnit(u)) {
+            var ux = T.getX(u);
+            var uy = T.getY(u);
+            if (ux >= x1 && ux <= x2 && uy >= y1 && uy <= y2) {
+                cnt += 1;
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+    return cnt;
+}
+
+function clearAllArenas() {
+    setAllPeaceful();
+    setloc(LOC_ARENA, 280, 768, 1792, 1200);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P3);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P4);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P5);
+
+    setloc(LOC_ARENA, 280, 1280, 1024, 1760);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P3);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P4);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P5);
+}
+
+function spawnS1Ring(cx, cy, count) {
+    for (var i = 0; i < count; i++) {
+        spawnUnit(T.UID_ZERGLING, P5, cx + s1Dx[i], cy + s1Dy[i]);
+    }
+}
+
+function spawnS2UltraRing(cx, cy) {
+    for (var i = 0; i < S2_RING_N; i++) {
+        spawnUnit(T.UID_ULTRA, P5, cx + s2Dx[i], cy + s2Dy[i]);
+    }
+}
+
+function spawnS3Ring(cx, cy) {
+    for (var i = 0; i < S3_RING_N; i++) {
+        spawnUnit(T.UID_ZERGLING, P5, cx + s3Dx[i], cy + s3Dy[i]);
+    }
+}
+
+function startScene1() {
+    clearAllArenas();
+    scene              = 1;
+    s1Age              = 0;
+    s1Phase            = 1;
+    s1Shot1Tick        = 0;
+    s1LeftDisarmed     = 0;
+    s1LeftDead         = 0;
+    s1LeftRingKills    = 0;
+    s1RightRingKills1  = 0;
+    s1RightCenterAlive = 1;
+    s1RightHalfDmg     = 0;
+    s1RightRingKills2  = 0;
+    s1RightHpWhole     = 40;
+    s1RightHpHalf      = 0;
+
+    // Left Control (P3 127-up Siege Tank vs 40 HP Marine + 20 Zerglings)
+    s1LeftCenter = spawnUnit(T.UID_MARINE, P2, S1_LX, S1_CY);
+    spawnS1Ring(S1_LX, S1_CY, S1_RING_N);
+    spawnUnit(T.UID_SIEGE, P3, S1_LX, S1_TANK_Y);
+
+    // Right Experiment (P1 128-up Siege Tank vs 40 HP Marine + 20 Zerglings)
+    s1RightCenter = spawnUnit(T.UID_MARINE, P2, S1_RX, S1_CY);
+    spawnS1Ring(S1_RX, S1_CY, S1_RING_N);
+    spawnUnit(T.UID_SIEGE, P1, S1_RX, S1_TANK_Y);
+
+    aimCamera(CAM1_X, CAM1_Y);
+}
+
+function startScene2() {
+    clearAllArenas();
+    scene              = 2;
+    s2Age              = 0;
+    s2Phase            = 1;
+    s2LeftDead         = 0;
+    s2LeftRingKills    = 0;
+    s2RightRingKills   = 0;
+    s2RightCenterAlive = 1;
+    s2RightHalfDmg     = 0;
+    s2RightHpWhole     = 40;
+    s2RightHpHalf      = 0;
+
+    // Left Control (P3 127-up Reaver vs 40 HP Marine + 8 Giant 400 HP Ultralisks)
+    s2LeftCenter = spawnUnit(T.UID_MARINE, P2, S2_LX, S2_CY);
+    spawnS2UltraRing(S2_LX, S2_CY);
+    spawnUnit(T.UID_REAVER, P3, S2_LX, S2_REAVER_Y);
+    boxLoc(LOC_SRC, S2_LX, S2_REAVER_Y, 32);
+    ModifyUnitHangarCount(5, All, T.UID_REAVER, P3, LOC_SRC);
+
+    // Right Experiment (P1 128-up Reaver vs 40 HP Marine + 8 Giant 400 HP Ultralisks)
+    s2RightCenter = spawnUnit(T.UID_MARINE, P2, S2_RX, S2_CY);
+    spawnS2UltraRing(S2_RX, S2_CY);
+    spawnUnit(T.UID_REAVER, P1, S2_RX, S2_REAVER_Y);
+    boxLoc(LOC_SRC, S2_RX, S2_REAVER_Y, 32);
+    ModifyUnitHangarCount(5, All, T.UID_REAVER, P1, LOC_SRC);
+
+    aimCamera(CAM2_X, CAM2_Y);
+}
+
+function startScene3() {
+    clearAllArenas();
+    scene              = 3;
+    s3Age              = 0;
+    s3Phase            = 1;
+    s3LeftRealDead     = 0;
+    s3RightHallAlive   = 1;
+    s3RightRingKills   = 0;
+    s3RightHallHalfDmg = 0;
+    s3RightHpWhole     = 125;
+    s3RightHpHalf      = 0;
+
+    // Left Control (P4 64-up Siege Tank vs REAL 125 HP Goliath + 20 Zerglings)
+    s3LeftCenter = spawnUnit(T.UID_GOLIATH, P2, S3_LX, S3_CY);
+    spawnS3Ring(S3_LX, S3_CY);
+    spawnUnit(T.UID_SIEGE, P4, S3_LX, S3_TANK_Y);
+
+    // Right Experiment (P4 64-up Siege Tank vs HALLUCINATION 125 HP Goliath + 20 Zerglings)
+    s3RightCenter = spawnHallucinationUnit(T.UID_GOLIATH, P2, S3_RX, S3_CY);
+    spawnS3Ring(S3_RX, S3_CY);
+    spawnUnit(T.UID_SIEGE, P4, S3_RX, S3_TANK_Y);
+
+    aimCamera(CAM3_X, CAM3_Y);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+
+    setAllPeaceful();
+
+    // Off-screen defeat-prevention anchors (128px apart so 96x64 Depots never overlap)
+    spawnUnit(T.UID_DEPOT, P1, 128, 128);
+    spawnUnit(T.UID_DEPOT, P2, 256, 128);
+    spawnUnit(T.UID_DEPOT, P3, 384, 128);
+    spawnUnit(T.UID_DEPOT, P4, 128, 256);
+    spawnUnit(T.UID_DEPOT, P5, 256, 256);
+    setloc(LOC_SRC, 64, 64, 480, 320);
+    SetInvincibility(Enable, "(any unit)", P1, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P2, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P3, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P4, LOC_SRC);
+    SetInvincibility(Enable, "(any unit)", P5, LOC_SRC);
+
+    // Full daylight vision outside all three arenas for P1, P3, P4
+    for (var vp = 0; vp < 4; vp++) {
+        if (vp == 1) continue;
+        boxLoc(LOC_SRC,  480,  704, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC,  800,  704, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC,  480, 1232, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC,  800, 1232, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+
+        boxLoc(LOC_SRC, 1248,  704, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1568,  704, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1248, 1232, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC, 1568, 1232, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+
+        boxLoc(LOC_SRC,  480, 1792, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+        boxLoc(LOC_SRC,  800, 1792, 16); CreateUnit(1, T.UID_REVEALER, LOC_SRC, vp);
+    }
+
+    // Verify pure CHK UNIx & PUPx values (read-only)
+    eudWriteCount = T.getEudWriteCount();
+    if (T.getWeaponBaseDmg(T.WID_SHOCK_CANNON) == 65535
+        && T.getWeaponBonusDmg(T.WID_SHOCK_CANNON) == 65535
+        && T.getWeaponBaseDmg(T.WID_SCARAB) == 65535
+        && T.getWeaponBonusDmg(T.WID_SCARAB) == 65535) {
+        unixOk = 1;
+    }
+    p1TankUpg = T.getUpgradeLevel(0, T.UPG_VEH_WEP);
+    p3TankUpg = T.getUpgradeLevel(2, T.UPG_VEH_WEP);
+    p4TankUpg = T.getUpgradeLevel(3, T.UPG_VEH_WEP);
+    if (p1TankUpg == 128 && p3TankUpg == 127 && p4TankUpg == 64
+        && T.getUpgradeLevel(0, T.UPG_SCARAB) == 128
+        && T.getUpgradeLevel(2, T.UPG_SCARAB) == 127) {
+        pupxOk = 1;
+    }
+
+    startScene1();
+    ready = 1;
+}
+
+function stepScene1() {
+    s1Age += 1;
+
+    // Hold 20 frames (~0.83s) showing symmetric intact 21 vs 21 setup, then engage!
+    if (s1Age == 20) {
+        setOneWayAlliance(P3, P2, Enemy);
+        setOneWayAlliance(P1, P2, Enemy);
+    }
+
+    if (s1LeftCenter == 0 || !T.isAliveUnit(s1LeftCenter)) {
+        s1LeftDead = 1;
+        if (s1LeftDisarmed == 0) {
+            s1LeftDisarmed = 1;
+            setOneWayAlliance(P3, P2, Ally);
+        }
+    }
+    var lRem = countP5InBox(340, 820, 560, 1040);
+    if (S1_RING_N >= lRem && (S1_RING_N - lRem) > s1LeftRingKills) {
+        s1LeftRingKills = S1_RING_N - lRem;
+    }
+
+    if (s1RightCenter != 0 && T.isAliveUnit(s1RightCenter)) {
+        s1RightCenterAlive = 1;
+        var hp256 = T.getHp256(s1RightCenter);
+        s1RightHpWhole = hp256 >> 8;
+        s1RightHpHalf  = (hp256 >> 7) & 1;
+        if (T.MARINE_MAX_HP256 >= hp256) {
+            s1RightHalfDmg = (T.MARINE_MAX_HP256 - hp256) >> 7;
+        }
+    } else {
+        s1RightCenterAlive = 0;
+        s1RightHpWhole = 0;
+        s1RightHpHalf  = 0;
+    }
+
+    var rRem = countP5InBox(720, 820, 960, 1040);
+    if (s1Phase == 1) {
+        if (S1_RING_N >= rRem && (S1_RING_N - rRem) > s1RightRingKills1) {
+            s1RightRingKills1 = S1_RING_N - rRem;
+        }
+        if (s1RightHalfDmg >= 1) {
+            s1Phase = 2;
+            s1Shot1Tick = s1Age;
+        }
+    } else if (s1Phase == 2) {
+        if (S1_RING_N >= rRem && (S1_RING_N - rRem) > s1RightRingKills1) {
+            s1RightRingKills1 = S1_RING_N - rRem;
+        }
+        // Hold 26 frames (~1.08s) showing clean donut crater, then spawn Wave 2 ring!
+        if (s1Age >= s1Shot1Tick + 26) {
+            spawnS1Ring(S1_RX, S1_CY, S1_WAVE2_N);
+            s1Phase = 3;
+        }
+    } else if (s1Phase == 3) {
+        if (S1_WAVE2_N >= rRem && (S1_WAVE2_N - rRem) > s1RightRingKills2) {
+            s1RightRingKills2 = S1_WAVE2_N - rRem;
+        }
+        if (s1RightHalfDmg >= 2) {
+            s1Phase = 4;
+        }
+    } else if (s1Phase == 4) {
+        if (S1_WAVE2_N >= rRem && (S1_WAVE2_N - rRem) > s1RightRingKills2) {
+            s1RightRingKills2 = S1_WAVE2_N - rRem;
+        }
+    }
+}
+
+function stepScene2() {
+    s2Age += 1;
+
+    // Hold 16 frames (~0.66s) showing 8 Giant Ultralisks around tiny 40 HP Marine, then launch Scarabs!
+    if (s2Age == 16) {
+        setOneWayAlliance(P3, P2, Enemy);
+        setOneWayAlliance(P1, P2, Enemy);
+    }
+
+    if (s2LeftCenter == 0 || !T.isAliveUnit(s2LeftCenter)) {
+        s2LeftDead = 1;
+    }
+    var lRem = countP5InBox(1100, 820, 1330, 1040);
+    if (S2_RING_N >= lRem && (S2_RING_N - lRem) > s2LeftRingKills) {
+        s2LeftRingKills = S2_RING_N - lRem;
+    }
+
+    if (s2RightCenter != 0 && T.isAliveUnit(s2RightCenter)) {
+        s2RightCenterAlive = 1;
+        var hp256 = T.getHp256(s2RightCenter);
+        s2RightHpWhole = hp256 >> 8;
+        s2RightHpHalf  = (hp256 >> 7) & 1;
+        if (T.MARINE_MAX_HP256 >= hp256) {
+            s2RightHalfDmg = (T.MARINE_MAX_HP256 - hp256) >> 7;
+        }
+    } else {
+        s2RightCenterAlive = 0;
+        s2RightHpWhole = 0;
+        s2RightHpHalf  = 0;
+    }
+
+    var rRem = countP5InBox(1480, 820, 1720, 1040);
+    if (S2_RING_N >= rRem && (S2_RING_N - rRem) > s2RightRingKills) {
+        s2RightRingKills = S2_RING_N - rRem;
+    }
+
+    if (s2Phase == 1 && s2RightHalfDmg >= 1) {
+        s2Phase = 2;
+    } else if (s2Phase == 2 && s2RightHalfDmg >= 2) {
+        s2Phase = 3;
+    }
+}
+
+function stepScene3() {
+    s3Age += 1;
+
+    // Hold 20 frames (~0.83s) showing Real Red Goliath vs Hallucination Blue Goliath, then fire!
+    if (s3Age == 20) {
+        setOneWayAlliance(P4, P2, Enemy);
+    }
+
+    if (s3LeftCenter == 0 || !T.isAliveUnit(s3LeftCenter)) {
+        s3LeftRealDead = 1;
+    }
+
+    if (s3RightCenter != 0 && T.isAliveUnit(s3RightCenter)) {
+        s3RightHallAlive = 1;
+        var hp256 = T.getHp256(s3RightCenter);
+        s3RightHpWhole = hp256 >> 8;
+        s3RightHpHalf  = (hp256 >> 7) & 1;
+        if (T.GOLIATH_MAX_HP256 >= hp256) {
+            s3RightHallHalfDmg = (T.GOLIATH_MAX_HP256 - hp256) >> 7;
+        }
+    } else {
+        s3RightHallAlive = 0;
+        s3RightHpWhole = 0;
+        s3RightHpHalf  = 0;
+    }
+
+    var rRem = countP5InBox(720, 1330, 960, 1550);
+    if (S3_RING_N >= rRem && (S3_RING_N - rRem) > s3RightRingKills) {
+        s3RightRingKills = S3_RING_N - rRem;
+    }
+
+    if (s3Phase == 1 && s3RightHallHalfDmg >= 1) {
+        s3Phase = 2;
+    } else if (s3Phase == 2 && s3RightHallHalfDmg >= 2) {
+        s3Phase = 3;
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    if (ready == 0) return;
+
+    var kh = pollKey(KEY_H, keyHPrev);
+    if (kh == 2) {
+        keyHPrev = 1;
+        startScene1();
+        return;
+    } else if (kh == 0) {
+        keyHPrev = 0;
+    }
+
+    var kj = pollKey(KEY_J, keyJPrev);
+    if (kj == 2) {
+        keyJPrev = 1;
+        startScene2();
+        return;
+    } else if (kj == 0) {
+        keyJPrev = 0;
+    }
+
+    var kk = pollKey(KEY_K, keyKPrev);
+    if (kk == 2) {
+        keyKPrev = 1;
+        startScene3();
+        return;
+    } else if (kk == 0) {
+        keyKPrev = 0;
+    }
+
+    var kl = pollKey(KEY_L, keyLPrev);
+    if (kl == 2) {
+        keyLPrev = 1;
+        if (scene == 1)      startScene1();
+        else if (scene == 2) startScene2();
+        else                 startScene3();
+        return;
+    } else if (kl == 0) {
+        keyLPrev = 0;
+    }
+
+    if (scene == 1)      stepScene1();
+    else if (scene == 2) stepScene2();
+    else                 stepScene3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, scene,              201);
+    SetDeaths(P8, SetTo, ready,              202);
+    SetDeaths(P8, SetTo, eudWriteCount,      203);
+    SetDeaths(P8, SetTo, unixOk,             204);
+    SetDeaths(P8, SetTo, pupxOk,             205);
+    SetDeaths(P8, SetTo, errors,             206);
+    SetDeaths(P8, SetTo, p1TankUpg,          207);
+    SetDeaths(P8, SetTo, p3TankUpg,          208);
+    SetDeaths(P8, SetTo, p4TankUpg,          209);
+    SetDeaths(P8, SetTo, s1Phase,            210);
+    SetDeaths(P8, SetTo, s1LeftDead,         211);
+    SetDeaths(P8, SetTo, s1LeftRingKills,    212);
+    SetDeaths(P8, SetTo, s1RightRingKills1,  213);
+    SetDeaths(P8, SetTo, s1RightCenterAlive, 214);
+    SetDeaths(P8, SetTo, s1RightHalfDmg,     215);
+    SetDeaths(P8, SetTo, s1RightRingKills2,  216);
+    SetDeaths(P8, SetTo, s2Phase,            217);
+    SetDeaths(P8, SetTo, s2LeftDead,         218);
+    SetDeaths(P8, SetTo, s2LeftRingKills,    219);
+    SetDeaths(P8, SetTo, s2RightRingKills,   220);
+    SetDeaths(P8, SetTo, s2RightCenterAlive, 221);
+    SetDeaths(P8, SetTo, s2RightHalfDmg,     222);
+    SetDeaths(P8, SetTo, s3Phase,            223);
+    SetDeaths(P8, SetTo, s3LeftRealDead,     224);
+    SetDeaths(P8, SetTo, s3RightHallAlive,   225);
+    SetDeaths(P8, SetTo, s3RightRingKills,   226);
+    SetDeaths(P8, SetTo, s3RightHallHalfDmg, 227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == 1) {
+        if (s1Phase == 1) {
+            hud.printAt(9, "\x03Siege Donut (65535 dmg): \x04Left \x07127-up \x04vs Right \x07128-up \x04(Overflow)");
+        } else if (s1Phase == 2) {
+            hud.printfAt(9, "\x03128-up Shell #1: \x07{}/16 Ring Vaporized \x04| Direct-Hit Marine: \x07{}.{}/40 HP!",
+                s1RightRingKills1, s1RightHpWhole, s1RightHpHalf * 5);
+        } else if (s1Phase == 3) {
+            hud.printfAt(9, "\x03Wave 2 Ring Spawned: \x04Marine Unscathed \x07{}.{}/40 HP \x04| Reloading...",
+                s1RightHpWhole, s1RightHpHalf * 5);
+        } else {
+            hud.printfAt(9, "\x03128-up Shell #2: \x07{}/16 Wave 2 Vaporized \x04| Marine Still \x07{}.{}/40 HP!",
+                s1RightRingKills2, s1RightHpWhole, s1RightHpHalf * 5);
+        }
+        hud.printAt(10, "\x07[H] Tank 127 vs 128   \x04[J] Reaver 8 Ultras   \x04[K] 64-up Hallucination   \x04[L] Reset");
+    } else if (scene == 2) {
+        if (s2Phase == 1) {
+            hud.printAt(9, "\x03Reaver Scarab (65535 dmg): \x04Left \x07127-up \x04vs Right \x07128-up \x04(Marine + 8 Ultras)");
+        } else {
+            hud.printfAt(9, "\x03128-up Scarab: \x07{}/8 Ultralisks Vaporized \x04| Direct-Hit Marine: \x07{}.{}/40 HP!",
+                s2RightRingKills, s2RightHpWhole, s2RightHpHalf * 5);
+        }
+        hud.printAt(10, "\x04[H] Tank 127 vs 128   \x07[J] Reaver 8 Ultras   \x04[K] 64-up Hallucination   \x04[L] Reset");
+    } else {
+        if (s3Phase == 1) {
+            hud.printAt(9, "\x0364-up (x2 Overflow): \x04Left \x07Real Goliath \x04vs Right \x07Hallucination (2x Dmg)");
+        } else {
+            hud.printfAt(9, "\x0364-up Inversion: \x04Real One-Shot! \x07Hallucination Survived {}.{}/125 \x04({}/16 Ring Dead)",
+                s3RightHpWhole, s3RightHpHalf * 5, s3RightRingKills);
+        }
+        hud.printAt(10, "\x04[H] Tank 127 vs 128   \x04[J] Reaver 8 Ultras   \x07[K] 64-up Hallucination   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

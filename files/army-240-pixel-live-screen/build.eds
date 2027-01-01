@@ -1,0 +1,8 @@
+[main]
+input: army-240-pixel-live-screen-base.scx
+output: army-240-pixel-live-screen.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

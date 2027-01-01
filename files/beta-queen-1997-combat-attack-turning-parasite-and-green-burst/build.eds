@@ -1,0 +1,8 @@
+[main]
+input: beta-queen-1997-combat-attack-turning-parasite-and-green-burst-base.scx
+output: beta-queen-1997-combat-attack-turning-parasite-and-green-burst.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

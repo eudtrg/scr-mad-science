@@ -1,0 +1,231 @@
+import tech as T;
+import effects as FX;
+import battle as B;
+
+const RAINBOW = 132;
+const PARADE = 252;
+const BEAT = 18;
+const LAST = PARADE + 12 * BEAT;
+const BLAST = LAST + 72;
+const END = BLAST + 36;
+const OPEN = [7,13,19,9,16,22,5,12];
+const UNIFORM = [19,2,4,6,8,10,11,13,14,25,17,22];
+// All twenty slots have distinct recipes. The two front ranks rotate trims
+// every pulse and exchange their base layers after three or five pulses.
+// Their attack animations can run for 18 and 30 ticks between rebuilds.
+const MELEE = [1,4,3, 24,8,23];
+const RANGED = [2,20,17, 11,25,15];
+// Adjacent Scouts can share the three metallic coats' [10,1] casts.
+const WING = [6,10,14,13,19,18,21,22];
+
+const hud = StringBuffer(512);
+var warmup = 0;
+var frame = 0;
+var act = 0;
+var live = 0;
+var types = 0;
+var colors = 0;
+var most = 0;
+var least = 20;
+var paradeIndex = 0;
+var locked = 0;
+var completed = 0;
+var lastFrame = 0;
+var blastFrame = 0;
+var fired = 0;
+var after = 20;
+var errors = 0;
+var done = 0;
+
+function initStage() {
+    T.rememberTables();
+    FX.init();
+    B.init();
+}
+
+function opening(beat) {
+    var c = OPEN[beat];
+    FX.sync(c);
+    for (var i = beat; i < T.SLOTS; i += 8) T.wear(i, c, 0);
+}
+
+function shuffle(beat) {
+    var offset = (beat * 3) % 8;
+    FX.sync(WING[offset]);
+    for (var i = 0; i < 6; i++) {
+        var trio = (i + beat) % 3;
+        var z = trio + 3 * ((i / 3 + beat / 3) % 2);
+        var d = trio + 3 * ((i / 3 + beat / 5) % 2);
+        T.wear(i, MELEE[z], 0);
+        T.wear(i + 6, RANGED[d], 0);
+    }
+    for (var j = 0; j < 8; j++) T.wear(j + 12, WING[(j + offset) % 8], 0);
+}
+
+function uniform(beat) {
+    paradeIndex = beat + 1;
+    var c = UNIFORM[beat];
+    FX.sync(c);
+    for (var i = 0; i < T.SLOTS; i++) T.wear(i, c, 1);
+}
+
+// Count even one bad tick before restoring purple. P6/212 stays latched.
+function checkPurple(f) {
+    var sprite = dwread(f + 0x0C);
+    if (bread(sprite + 0x0A) != 7) {
+        errors += 1;
+        bwrite(sprite + 0x0A, 7);
+    }
+}
+
+function checkEnemies() {
+    var checked = 0;
+    for (var j = 0; j < B.FOES; j++) {
+        if (B.enemyAlive(j) == 0) continue;
+        var f = B.foe[j];
+        checkPurple(f);
+        checked += 1;
+        // Goliath and Tank turrets have separate sprites.
+        if (B.ENEMY[j] == 3 || B.ENEMY[j] == 5) {
+            var turret = dwread(f + 0x70);
+            if (turret != 0 && bread(turret + 0x4C) == 7 && dwread(turret + 0x0C) != 0)
+                checkPurple(turret);
+        }
+    }
+    if (frame < BLAST && checked != B.enemies) errors += 1;
+}
+
+function survey() {
+    live = 0;
+    types = 0;
+    colors = 0;
+    locked = 0;
+    var typeMask = 0;
+    var colorMask = 0;
+    for (var i = 0; i < T.SLOTS; i++) {
+        if (T.valid(i) == 0) continue;
+        live += 1;
+        var kindBit = 1 << T.KIND[i];
+        if ((typeMask & kindBit) == 0) { typeMask |= kindBit; types += 1; }
+        if (T.step[i] != 0 || T.coat[i] == 0) continue;
+        var c = T.coat[i];
+        var colorBit = 1 << c;
+        if ((colorMask & colorBit) == 0) { colorMask |= colorBit; colors += 1; }
+        if (paradeIndex > 0) {
+            if (c == UNIFORM[paradeIndex - 1] &&
+                bread(dwread(T.unit[i] + 0x0C) + 0x0A) == T.COAT[c * T.ROW + 1]) locked += 1;
+        }
+    }
+    if (act == 2 && colors > most) most = colors;
+    if (fired == 0 && live < least) least = live;
+}
+
+// Only credit a beat after its full interval, with 20 confirmed coats and trims.
+function closeBeat() {
+    if (locked == T.SLOTS && T.pending == 0 && colors == 1 &&
+        FX.mode == FX.MODES[UNIFORM[paradeIndex - 1]]) {
+        completed += 1;
+        if (completed == 12) lastFrame = frame;
+    } else errors += 1;
+}
+
+function report() {
+    SetDeaths(P6, SetTo, act, 200);
+    SetDeaths(P6, SetTo, frame, 201);
+    SetDeaths(P6, SetTo, live, 202);
+    SetDeaths(P6, SetTo, types, 203);
+    SetDeaths(P6, SetTo, colors, 204);
+    SetDeaths(P6, SetTo, T.changes, 205);
+    SetDeaths(P6, SetTo, FX.changes, 206);
+    SetDeaths(P6, SetTo, B.kills, 207);
+    SetDeaths(P6, SetTo, completed, 208);
+    SetDeaths(P6, SetTo, fired, 209);
+    SetDeaths(P6, SetTo, after, 210);
+    SetDeaths(P6, SetTo, B.depots, 211);
+    SetDeaths(P6, SetTo, errors + T.errors + B.errors + FX.failures, 212);
+    SetDeaths(P6, SetTo, lastFrame, 213);
+    SetDeaths(P6, SetTo, blastFrame, 214);
+    var delay = 0;
+    if (fired == 1) delay = blastFrame - lastFrame;
+    SetDeaths(P6, SetTo, delay, 215);
+    SetDeaths(P6, SetTo, T.pending, 216);
+    SetDeaths(P6, SetTo, T.retries, 217);
+    SetDeaths(P6, SetTo, B.enemies, 218);
+    SetDeaths(P6, SetTo, B.reinforcements, 219);
+    SetDeaths(P6, SetTo, paradeIndex, 220);
+    SetDeaths(P6, SetTo, locked, 221);
+    SetDeaths(P6, SetTo, most, 222);
+    SetDeaths(P6, SetTo, least, 223);
+    SetDeaths(P6, SetTo, B.interceptors, 224);
+    SetDeaths(P6, SetTo, B.scarabs, 225);
+    SetDeaths(P6, SetTo, B.outOfBounds, 226);
+    SetDeaths(P6, SetTo, done, 227);
+}
+
+function stepStage() {
+    if (done == 1) return;
+    B.look();
+    if (warmup < 2) { warmup += 1; return; }
+    if (act == 0) { B.openBattle(); act = 1; }
+    T.collect();
+    if (frame < BLAST) B.tickBattle(frame);
+    if (frame < RAINBOW) {
+        if (frame % BEAT == 0) opening(frame / BEAT);
+    } else if (frame < PARADE) {
+        act = 2;
+        if ((frame - RAINBOW) % 6 == 0) shuffle((frame - RAINBOW) / 6);
+    } else if (frame < LAST) {
+        act = 3;
+        if ((frame - PARADE) % BEAT == 0) {
+            if (paradeIndex > 0) closeBeat();
+            uniform((frame - PARADE) / BEAT);
+        }
+    } else {
+        act = 4;
+        if (frame == LAST) closeBeat();
+        if (frame == BLAST) {
+            if (lastFrame + 72 != frame || live != 20 || locked != 20) errors += 1;
+            B.detonate();
+            blastFrame = frame;
+            fired = 1;
+        }
+        if (fired == 1) after = B.remaining();
+        if (frame == END) {
+            if (after != 0 || least != 20 || most < 12 || B.depots != 0) errors += 1;
+            FX.restore();
+            done = 1;
+        }
+    }
+    T.dispatch();
+    if (frame < BLAST) FX.tintFlights();
+    checkEnemies();
+    B.census();
+    survey();
+    report();
+    if (done == 0) frame += 1;
+}
+
+// Static captions keep the entire action area free. All text is on the last line.
+function drawHud() {
+    if (act == 0) return;
+    setcurpl(P1);
+    if (act == 1) hud.printAt(10, "\x03PRISM SIEGE     \x04P7 vs P8     \x07First light");
+    else if (act == 2) hud.printAt(10, "\x03PRISM SIEGE     \x04P7 vs P8     \x07Rainbow rush");
+    else if (act == 3) {
+        if (paradeIndex == 1) hud.printAt(10, "\x03ONE ARMY     \x0401 / 12     PEARL WHITE");
+        else if (paradeIndex == 2) hud.printAt(10, "\x03ONE ARMY     \x0402 / 12     CORAL RED");
+        else if (paradeIndex == 3) hud.printAt(10, "\x03ONE ARMY     \x0403 / 12     \x03AMBER GOLD");
+        else if (paradeIndex == 4) hud.printAt(10, "\x03ONE ARMY     \x0404 / 12     \x07LIME GLOW");
+        else if (paradeIndex == 5) hud.printAt(10, "\x03ONE ARMY     \x0405 / 12     \x07EMERALD");
+        else if (paradeIndex == 6) hud.printAt(10, "\x03ONE ARMY     \x0406 / 12     \x07TEAL MINT");
+        else if (paradeIndex == 7) hud.printAt(10, "\x03ONE ARMY     \x0407 / 12     AZURE ICE");
+        else if (paradeIndex == 8) hud.printAt(10, "\x03ONE ARMY     \x0408 / 12     SAPPHIRE");
+        else if (paradeIndex == 9) hud.printAt(10, "\x03ONE ARMY     \x0409 / 12     DEEP NAVY");
+        else if (paradeIndex == 10) hud.printAt(10, "\x03ONE ARMY     \x0410 / 12     ROYAL VIOLET");
+        else if (paradeIndex == 11) hud.printAt(10, "\x03ONE ARMY     \x0411 / 12     ROSE QUARTZ");
+        else hud.printAt(10, "\x03ONE ARMY     \x0412 / 12     SMOKED STEEL");
+    } else if (fired == 1) hud.printAt(10, "\x03PRISM SIEGE     \x04One last flash");
+    else if (frame <= LAST + 24) hud.printAt(10, "\x03FINAL COLOR     \x04Detonation in \x073");
+    else if (frame <= LAST + 48) hud.printAt(10, "\x03FINAL COLOR     \x04Detonation in \x072");
+    else hud.printAt(10, "\x03FINAL COLOR     \x04Detonation in \x071");
+}

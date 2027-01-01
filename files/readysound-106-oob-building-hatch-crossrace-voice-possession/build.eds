@@ -1,0 +1,8 @@
+[main]
+input: readysound-106-oob-building-hatch-crossrace-voice-possession-base.scx
+output: readysound-106-oob-building-hatch-crossrace-voice-possession.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

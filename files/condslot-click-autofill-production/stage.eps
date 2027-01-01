@@ -1,0 +1,223 @@
+// Two-panel stage: one Gateway and one Pylon on each side.
+//   First the regular card: click the left Gateway and nothing happens.
+//   Then the auto-fill card: click the right Gateway, press no button, and five Zealots are queued.
+//   Every finished Zealot is replaced at once. Select something else and only the rest comes out.
+//   [K] Auto-fill card on or off   [L] Restart
+// The keys are read on this computer only, so this stage is for one player.
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_PANEL = $L("Location 3");
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const BUILD_TIME = 0x660428;   // build time per unit type, 2 bytes
+const SELECTED   = 0x6284E8;   // first selected unit of player 1
+const ERROR_LINE = 0x641598;   // "not enough minerals" and similar messages
+
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_NEXUS    = 154;
+const UID_PYLON    = 156;
+const NOTHING      = 228;      // empty queue slot
+const INVINCIBLE   = 0x04000000;
+
+const CAM_X = 1040;
+const CAM_Y = 992;
+const PANEL_SHIFT = 352;       // right panel = left panel moved 11 tiles to the east
+const GATE_X  = 832;
+const GATE_Y  = 880;
+const PYLON_X = 960;
+const PYLON_Y = 896;
+const TRAIN_TIME = 18;         // shortened so that the whole story fits into one clip
+const START_ORE  = 1500;       // fifteen Zealots
+
+// New Zealots line up in the yard, front row first.
+const SPOTS  = 18;
+const SPOT_X = [ 744,  792,  840,  888,  936,  984,  744,  792,  840,  888,  936,  984,  744,  792,  840,  888,  936,  984];
+const SPOT_Y = [1036, 1036, 1036, 1036, 1036, 1036,  998,  998,  998,  998,  998,  998,  960,  960,  960,  960,  960,  960];
+
+const SPAWN_AT = 4;
+
+const hud    = StringBuffer(1024);
+const gate   = EUDArray(2);
+const queued = EUDArray(2);
+const made   = EUDArray(2);
+
+var tick, sTick, runs, errors, camLeft, prevK, prevL;
+var picked, pickedAt, fillTime, refills, lastQueue, lowest, paused, complaints;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function beginRun() {
+    T.disable();
+    setloc(LOC_PANEL, 640, 768, 1472, 1088);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P1);
+    for (var s = 0; s < 2; s++) { gate[s] = 0; queued[s] = 0; made[s] = 0; }
+    runs += 1;
+    sTick = 0; camLeft = 6;
+    picked = 0; pickedAt = 0; fillTime = 0; refills = 0; lastQueue = 0; lowest = 5; paused = 0;
+    dwwrite(T.ORE, START_ORE);
+    aimCamera();
+}
+
+function initStage() {
+    wwrite(BUILD_TIME + T.FILL_UNIT * 2, TRAIN_TIME);
+    setcurpl(P1); SetAllianceStatus(P2, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);
+    for (var k = 0; k < 2; k++) {
+        var x = 880 + 320 * k;
+        boxLoc(LOC_WORK, x,  720, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 1120, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    // Hidden buildings: supply for the Zealots, and one building for the other player.
+    var p = spawnU(UID_NEXUS, P1, 256, 1616);
+    var q = spawnU(UID_NEXUS, P1, 512, 1616);
+    var r = spawnU(UID_DEPOT, P2, 768, 1600);
+    if (p != 0) dwwrite(p + 0xDC, dwread(p + 0xDC) | INVINCIBLE);
+    if (q != 0) dwwrite(q + 0xDC, dwread(q + 0xDC) | INVINCIBLE);
+    if (r != 0) dwwrite(r + 0xDC, dwread(r + 0xDC) | INVINCIBLE);
+    beginRun();
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var k = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) beginRun();
+    else if (k != 0 && prevK == 0 && sTick > SPAWN_AT) {
+        if (T.active == 0) T.enable();
+        else T.disable();
+    }
+    prevK = k;
+    prevL = l;
+}
+
+function countZealots() {
+    var left = 0;
+    var right = 0;
+    foreach (u, e : EUDLoopUnit2()) {
+        if (wread(u + 0x64) != T.FILL_UNIT) continue;
+        if ((dwread(u + 0xDC) & 1) == 0) continue;           // still in production
+        if (wread(u + 0x28) < CAM_X) left += 1;
+        else right += 1;
+    }
+    made[0] = left;
+    made[1] = right;
+}
+
+function watchGate(s) {
+    var g = gate[s];
+    if (isAlive(g) == 0) { gate[s] = 0; queued[s] = 0; return; }
+    var n = 0;
+    for (var i = 0; i < 5; i++) {
+        if (wread(g + 0x98 + i * 2) != NOTHING) n += 1;
+    }
+    queued[s] = n;
+    // The next Zealot walks to the next free spot. Both sides are treated the same.
+    var spot = made[s] % SPOTS;
+    dwwrite(g + 0xF8, SPOT_X[spot] + s * PANEL_SHIFT + SPOT_Y[spot] * 65536);
+    dwwrite(g + 0xFC, 0);
+}
+
+function watchSelection() {
+    var u = dwread(SELECTED);
+    var now = 0;
+    if (u != 0 && u == gate[0]) now = 1;
+    if (u != 0 && u == gate[1]) now = 2;
+    if (now != picked) { picked = now; pickedAt = sTick; }
+    var q = queued[1];
+    if (picked == 2) {
+        if (fillTime == 0 && q == 5) fillTime = sTick - pickedAt + 1;
+        if (fillTime != 0 && paused == 0 && q < lowest) lowest = q;
+        if (fillTime != 0 && lastQueue < 5 && q == 5) refills += 1;
+    }
+    lastQueue = q;
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick < SPAWN_AT) return;
+    if (sTick == SPAWN_AT) {
+        for (var s = 0; s < 2; s++) {
+            spawnU(UID_PYLON, P1, PYLON_X + s * PANEL_SHIFT, PYLON_Y);
+            gate[s] = spawnU(T.BUILDING, P1, GATE_X + s * PANEL_SHIFT, GATE_Y);
+        }
+        return;
+    }
+    paused = T.pauseWhenPoor(0);
+    countZealots();
+    watchGate(0);
+    watchGate(1);
+    watchSelection();
+    if (bread(ERROR_LINE) != 0) complaints += 1;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,       200);
+    SetDeaths(P8, SetTo, runs,       201);
+    SetDeaths(P8, SetTo, sTick,      202);
+    SetDeaths(P8, SetTo, T.active,   203);
+    SetDeaths(P8, SetTo, queued[0],  204);
+    SetDeaths(P8, SetTo, queued[1],  205);
+    SetDeaths(P8, SetTo, made[0],    206);
+    SetDeaths(P8, SetTo, made[1],    207);
+    SetDeaths(P8, SetTo, dwread(T.ORE), 208);
+    SetDeaths(P8, SetTo, refills,    209);
+    SetDeaths(P8, SetTo, fillTime,   210);
+    SetDeaths(P8, SetTo, lowest,     211);
+    SetDeaths(P8, SetTo, picked,     212);
+    SetDeaths(P8, SetTo, paused,     215);
+    SetDeaths(P8, SetTo, complaints, 216);
+    SetDeaths(P8, SetTo, errors,     217);
+    SetDeaths(P8, SetTo, dwread(T.SUPPLY_USED), 218);
+    SetDeaths(P8, SetTo, dwread(T.SUPPLY_MAX),  219);
+    // Minerals left plus everything that was paid for. Stays at the starting amount.
+    SetDeaths(P8, SetTo, dwread(T.ORE) + (queued[0] + queued[1] + made[0] + made[1]) * 100, 220);
+}
+
+// Both lines stay below 85 characters, so that they never wrap onto the stage.
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x03Left Gateway: \x04queue {}/5, made {}      \x03Right Gateway: \x07queue {}/5, made {}", queued[0], made[0], queued[1], made[1]);
+    if (T.active == 0)    hud.printAt(10, "\x04[K] Auto-fill card: OFF   [L] Restart");
+    else if (paused != 0) hud.printAt(10, "\x07[K] Auto-fill card: ON   \x04[L] Restart   Paused: cannot pay for more");
+    else                  hud.printAt(10, "\x07[K] Auto-fill card: ON   \x04[L] Restart   Click a Gateway, press nothing");
+    setcurpl(cp);
+}

@@ -1,0 +1,110 @@
+// Pure read-only observer for Badlands deep ocean (0x64F0..0x6580) & sheer cliff (0x4B10)
+// zero-byte vanilla CHK buildable fortress.
+//
+// Zero bytes of terrain, pathing, unit, or DAT memory are modified anywhere.
+// The entire effect comes strictly from vanilla Badlands tileset data placed in CHK MTXM/TILE:
+//   - Left ocean (0x0060..0x0063): 0/16 walkable AND unbuildable -> blocks both Zerglings and landing.
+//   - Right deep ocean (0x64F0..0x6580) & SE sheer cliff (0x4B10): 0/16 walkable (Zerglings cannot
+//     enter by even 1 pixel) yet missing the unbuildable tile bit -> airborne Terran structures
+//     land directly in mid-ocean and on the vertical cliff face, and a shoreline Probe overhangs
+//     Protoss Photon Cannons 75% over deep water from a single-tile land pier.
+
+const P1_UNIT_HEAD = 0x6283F8;
+const P2_UNIT_HEAD = 0x6283FC;
+const SEL_SLOT_0   = 0x6284B8;
+
+const UID_ZERGLING = 37;
+const UID_PROBE    = 64;
+const UID_REVEALER = 101;
+const UID_CC       = 106;
+const UID_DEPOT    = 109;
+const UID_BARRACKS = 111;
+const UID_FACTORY  = 113;
+const UID_PYLON    = 156;
+const UID_CANNON   = 162;
+const UID_FORGE    = 166;
+
+const ORDER_LAND   = 71;
+
+const FLAG_COMPLETED = 0x00000001;
+const FLAG_GROUNDED  = 0x00000002;
+const FLAG_IN_AIR    = 0x00000004;
+
+// Arena terrain boundaries (tiles tx 22..41, ty 27..36):
+//   Left normal ocean : tx <= 26  (wx < 864)
+//   Central peninsula : tx 27..29 (wx 864..959) + two 1-tile piers at (30, 29) & (30, 31)
+//   Right deep ocean  : tx >= 30  (wx >= 960, excluding the two 1-tile piers)
+//   SE sheer cliff    : tx >= 36, ty >= 31 (wx >= 1152, wy >= 992)
+const LEFT_OCEAN_X_END   = 864;
+const RIGHT_OCEAN_X_BEG  = 960;
+const PIER_X_END         = 992;
+
+function getEudWriteCount() {
+    return 0;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isCompleted(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_COMPLETED) != 0) return 1;
+    return 0;
+}
+
+function isGrounded(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_GROUNDED) != 0) return 1;
+    return 0;
+}
+
+function isAirborne(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_AIR) != 0) return 1;
+    return 0;
+}
+
+function getUnitId(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getOrder(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getX(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getKills(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x8F);
+}
+
+function getSelectedPrimary() {
+    return dwread(SEL_SLOT_0);
+}
+
+// Returns 1 if world pixel (wx, wy) lies strictly on an impassable water or sheer-cliff tile.
+// Central island land: tx 27..29, ty 27..35 (wx 864..959, wy 864..1151) + piers (30,29) & (30,31).
+function isImpassableOceanOrCliff(wx, wy) {
+    if (wx >= LEFT_OCEAN_X_END && wx < RIGHT_OCEAN_X_BEG && wy >= 864 && wy < 1152) return 0;
+    if (wx >= RIGHT_OCEAN_X_BEG && wx < PIER_X_END) {
+        if (wy >= 928 && wy < 960) return 0;
+        if (wy >= 992 && wy < 1024) return 0;
+    }
+    return 1;
+}

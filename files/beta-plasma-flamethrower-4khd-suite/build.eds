@@ -1,0 +1,8 @@
+[main]
+input: beta-plasma-flamethrower-4khd-suite-base.scx
+output: beta-plasma-flamethrower-4khd-suite.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: bunker-slot-amnesia-unlimited-garrison-base.scx
+output: bunker-slot-amnesia-unlimited-garrison.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

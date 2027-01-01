@@ -1,0 +1,8 @@
+[main]
+input: order125-ghostless-trirace-nuke-advisor-base.scx
+output: order125-ghostless-trirace-nuke-advisor.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

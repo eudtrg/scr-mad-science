@@ -1,0 +1,8 @@
+[main]
+input: medic-triage-nova-base.scx
+output: medic-triage-nova.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

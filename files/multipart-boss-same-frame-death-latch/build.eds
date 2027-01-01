@@ -1,0 +1,8 @@
+[main]
+input: multipart-boss-same-frame-death-latch-base.scx
+output: multipart-boss-same-frame-death-latch.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

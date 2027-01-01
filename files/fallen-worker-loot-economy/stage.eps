@@ -1,0 +1,323 @@
+// Two-panel stage: a blue base, a red base and one mineral patch between them, twice the same.
+//   Left : normal rules. A shot worker takes its cargo with it, both sides stay at 0.
+//   Right: the cargo drops. Red takes it home, then loses its own load to blue in the same way.
+//   [L] Restart
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+
+const NEXT_UNIT  = 0x628438;
+const FIRST_UNIT = 0x628430;
+const VK_ARRAY   = 0x596A18;
+const KEY_L      = 0x4C;
+const MINERALS   = 0x57F0F0;
+const UNIT_COUNT = 0x582324;
+
+const UID_GHOST    = 1;
+const UID_SCV      = 7;
+const UID_PROBE    = 64;
+const UID_DRAGOON  = 66;
+const UID_REVEALER = 101;
+const UID_COMMAND  = 106;
+const UID_NEXUS    = 154;
+const UID_PATCH    = 176;
+const UID_LOOT     = 220;
+
+const ORD_ATTACK = 10;
+const ORD_MINE   = 85;
+const ORD_MINING = 87;
+const ORD_NOTHING = 23;
+
+const CAM_X = 1040;
+const CAM_Y = 976;
+const PANEL_SHIFT = 352;        // left panel = right panel moved 11 tiles to the west
+
+const NEXUS_X   = 1152;
+const COMMAND_X = 1280;
+const BASE_Y    = 848;
+const PATCH_X   = 1216;
+const DRAGOON_X = 1112;
+const GHOST_X   = 1320;
+const GUNS_Y    = 960;
+
+const MINE_TIME  = 14;          // mining is shortened on both sides
+const START_AT   = 16;
+const SHOT_Y     = 962;         // the ghost fires when the probe is this far on its way home
+const LIE_TIME   = 18;          // the loot lies on the ground for a moment
+const REPLAY     = 110;
+
+const hud = StringBuffer(1024);
+
+var tick, sTick, runs, errors, camLeft, prevL;
+var phase, phaseAt, lost, leftLoad;
+var patchL, patchR, ghostL, ghostR, goonL, goonR;
+var probeL, probeR, scvL, scvR;
+var deadAt, lootAt, redAt, lootAt2, blueAt;
+
+function boxLoc(x, y, r) {
+    setloc(LOC_WORK, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+// Both sides use the same calm pace, so that the load in the hands can be seen on the short way.
+function spawnWorker(uid, owner, x, y) {
+    var u = spawnU(uid, owner, x, y);
+    if (u == 0) return 0;
+    dwwrite(u + 0x34, 512);
+    wwrite(u + 0x48, 300);
+    return u;
+}
+
+function orderOf(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function loadOf(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return bread(u + 0xCF);
+}
+
+function giveOrder(u, order, target) {
+    if (T.isAlive(u) == 0) return;
+    if (T.isAlive(target) == 0) return;
+    dwwrite(u + 0x58, dwread(target + 0x28));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, order);
+}
+
+// One shot is enough.
+function snipe(gun, victim) {
+    if (T.isAlive(victim) == 0) return;
+    dwwrite(victim + 0x60, 0);
+    dwwrite(victim + 0x08, 256);
+    giveOrder(gun, ORD_ATTACK, victim);
+}
+
+// The guns only fire when the stage tells them to.
+function rest(gun) {
+    if (orderOf(gun) == 0 || orderOf(gun) == ORD_NOTHING) return;
+    dwwrite(gun + 0x5C, 0);
+    bwrite(gun + 0x4E, 0);
+    bwrite(gun + 0x4D, ORD_NOTHING);
+}
+
+function isHurt(gun, life) {
+    if (T.isAlive(gun) == 0) return 1;
+    if (dwread(gun + 0x08) != life * 256) return 1;
+    return 0;
+}
+
+function trimMining(u) {
+    if (orderOf(u) != ORD_MINING) return;
+    if (bread(u + 0x54) > MINE_TIME) bwrite(u + 0x54, MINE_TIME);
+}
+
+// The left worker keeps mining until the right one is as far, so both panels stay in step.
+function mineAlong(left, right) {
+    if (orderOf(left) != ORD_MINING) return;
+    if (orderOf(right) == ORD_MINING) bwrite(left + 0x54, bread(right + 0x54));
+    else if (loadOf(right) == 0 || phase != 6) bwrite(left + 0x54, MINE_TIME);
+}
+
+function bank(p) {
+    return dwread(MINERALS + p * 4);
+}
+
+function nextPhase(p) {
+    phase   = p;
+    phaseAt = sTick;
+}
+
+function beginRun() {
+    T.forgetAll();
+    RemoveUnit(UID_PROBE, P1);
+    RemoveUnit(UID_PROBE, P3);
+    RemoveUnit(UID_SCV, P2);
+    RemoveUnit(UID_SCV, P4);
+    runs += 1;
+    sTick = 0; camLeft = 4;
+    phase = 0; phaseAt = 0; lost = 0; leftLoad = 0;
+    deadAt = 0; lootAt = 0; redAt = 0; lootAt2 = 0; blueAt = 0;
+    for (var p = 0; p < 4; p++) dwwrite(MINERALS + p * 4, 0);
+    wwrite(patchL + 0xD0, 1500);
+    wwrite(patchR + 0xD0, 1500);
+    probeR = spawnWorker(UID_PROBE, P1, 1238, 966);
+    probeL = spawnWorker(UID_PROBE, P3, 1238 - PANEL_SHIFT, 966);
+    scvR   = spawnWorker(UID_SCV,   P2, 1230, 903);
+    scvL   = spawnWorker(UID_SCV,   P4, 1230 - PANEL_SHIFT, 903);
+    T.watchWorker(probeR);
+    T.watchWorker(scvR);
+    aimCamera();
+}
+
+function initStage() {
+    for (var k = 0; k < 2; k++) {
+        var x = 880 + 320 * k;
+        boxLoc(x,  720, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(x, 1120, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    var u = dwread(FIRST_UNIT);
+    while (u != 0) {
+        if (wread(u + 0x64) == UID_PATCH) {
+            if (wread(u + 0x28) == PATCH_X) patchR = u;
+            else                            patchL = u;
+        }
+        u = dwread(u + 0x04);
+    }
+    if (patchL == 0 || patchR == 0) errors += 1;
+    spawnU(UID_NEXUS,   P1, NEXUS_X,   BASE_Y);
+    spawnU(UID_COMMAND, P2, COMMAND_X, BASE_Y);
+    spawnU(UID_NEXUS,   P3, NEXUS_X   - PANEL_SHIFT, BASE_Y);
+    spawnU(UID_COMMAND, P4, COMMAND_X - PANEL_SHIFT, BASE_Y);
+    goonR  = spawnU(UID_DRAGOON, P1, DRAGOON_X, GUNS_Y);
+    ghostR = spawnU(UID_GHOST,   P2, GHOST_X,   GUNS_Y);
+    goonL  = spawnU(UID_DRAGOON, P3, DRAGOON_X - PANEL_SHIFT, GUNS_Y);
+    ghostL = spawnU(UID_GHOST,   P4, GHOST_X   - PANEL_SHIFT, GUNS_Y);
+    beginRun();
+}
+
+function runStory() {
+    if (phase == 0) {
+        if (sTick < START_AT) return;
+        giveOrder(probeR, ORD_MINE, patchR);
+        giveOrder(probeL, ORD_MINE, patchL);
+        nextPhase(1);
+    } else if (phase == 1) {
+        if (loadOf(probeR) == 0 || loadOf(probeL) == 0) return;
+        nextPhase(2);
+    } else if (phase == 2) {
+        leftLoad = loadOf(probeL);
+        if (wread(probeR + 0x2A) > SHOT_Y) return;
+        snipe(ghostR, probeR);
+        snipe(ghostL, probeL);
+        nextPhase(3);
+    } else if (phase == 3) {
+        if (T.isAlive(probeR) == 1 || T.isAlive(probeL) == 1) return;
+        if (leftLoad != 0) lost += 1;
+        deadAt = sTick;
+        nextPhase(4);
+    } else if (phase == 4) {
+        if (sTick < phaseAt + LIE_TIME) return;
+        giveOrder(scvR, ORD_MINE, patchR);
+        giveOrder(scvL, ORD_MINE, patchL);
+        nextPhase(5);
+    } else if (phase == 5) {
+        if (lootAt == 0 && T.looted == 1) lootAt = sTick;
+        if (bank(1) == 0) return;
+        redAt = sTick;
+        nextPhase(6);
+    } else if (phase == 6) {
+        if (loadOf(scvR) == 0 || loadOf(scvL) == 0) return;
+        leftLoad = loadOf(scvL);
+        // The blue bases send a new worker each.
+        probeR = spawnWorker(UID_PROBE, P1, 1216, 903);
+        probeL = spawnWorker(UID_PROBE, P3, 1216 - PANEL_SHIFT, 903);
+        T.watchWorker(probeR);
+        nextPhase(7);
+    } else if (phase == 7) {
+        snipe(goonR, scvR);
+        snipe(goonL, scvL);
+        nextPhase(8);
+    } else if (phase == 8) {
+        if (T.isAlive(scvR) == 1 || T.isAlive(scvL) == 1) return;
+        if (leftLoad != 0) lost += 1;
+        nextPhase(9);
+    } else if (phase == 9) {
+        if (sTick < phaseAt + LIE_TIME) return;
+        giveOrder(probeR, ORD_MINE, patchR);
+        giveOrder(probeL, ORD_MINE, patchL);
+        nextPhase(10);
+    } else if (phase == 10) {
+        if (lootAt2 == 0 && T.looted == 2) lootAt2 = sTick;
+        if (bank(0) == 0) return;
+        blueAt = sTick;
+        nextPhase(11);
+    } else {
+        // The right worker stays at the patch as well until the replay.
+        if (orderOf(probeR) == ORD_MINING) bwrite(probeR + 0x54, MINE_TIME);
+        if (sTick >= phaseAt + REPLAY) beginRun();
+    }
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) beginRun();
+    prevL = l;
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    trimMining(probeR);
+    trimMining(probeL);
+    trimMining(scvR);
+    mineAlong(scvL, scvR);
+    if (phase >= 10) mineAlong(probeL, probeR);
+    runStory();
+    if (phase != 3) { rest(ghostR); rest(ghostL); }
+    if (phase != 8) { rest(goonR);  rest(goonL);  }
+}
+
+function lootLeft() {
+    return dwread(UNIT_COUNT + UID_LOOT * 48) + dwread(UNIT_COUNT + UID_LOOT * 48 + 4);
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, runs,               201);
+    SetDeaths(P8, SetTo, sTick,              202);
+    SetDeaths(P8, SetTo, phase,              203);
+    SetDeaths(P8, SetTo, T.dropped,          204);
+    SetDeaths(P8, SetTo, T.looted,           205);
+    SetDeaths(P8, SetTo, bank(0),            206);
+    SetDeaths(P8, SetTo, bank(1),            207);
+    SetDeaths(P8, SetTo, lost,               208);
+    SetDeaths(P8, SetTo, bank(2),            209);
+    SetDeaths(P8, SetTo, bank(3),            210);
+    SetDeaths(P8, SetTo, errors,             211);
+    SetDeaths(P8, SetTo, T.lastX,            212);
+    SetDeaths(P8, SetTo, T.lastY,            213);
+    SetDeaths(P8, SetTo, T.lastOwner,        214);
+    SetDeaths(P8, SetTo, lootLeft(),         217);
+    SetDeaths(P8, SetTo, orderOf(scvR),      218);
+    SetDeaths(P8, SetTo, orderOf(probeR),    219);
+    SetDeaths(P8, SetTo, deadAt,             220);
+    SetDeaths(P8, SetTo, lootAt,             221);
+    SetDeaths(P8, SetTo, redAt,              222);
+    SetDeaths(P8, SetTo, lootAt2,            223);
+    SetDeaths(P8, SetTo, blueAt,             224);
+    SetDeaths(P8, SetTo, loadOf(scvR),       225);
+    SetDeaths(P8, SetTo, loadOf(probeR),     226);
+    SetDeaths(P8, SetTo, isHurt(ghostL, 45) + isHurt(ghostR, 45) + isHurt(goonL, 100) + isHurt(goonR, 100), 227);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03Normal rules: cargo is lost                              \x03Loot economy  \x04[L] Restart");
+    hud.printfAt(10, "\x04Lost {}  Blue +{}  Red +{}                                \x07Looted {}  Blue +{}  Red +{}", lost, bank(2), bank(3), T.looted, bank(0), bank(1));
+    setcurpl(cp);
+}

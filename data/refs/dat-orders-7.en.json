@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-7","table":"orders","index":7,"name":"Stop (Reaver)","does":"Stops in place and gives Fatal (Scarab)(165) to every hangar unit (Scarab) that is out","ends":"Goes on to Idle (Reaver)(58) on the first run","runs":"every 9 frames"}

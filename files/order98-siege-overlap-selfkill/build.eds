@@ -1,0 +1,8 @@
+[main]
+input: order98-siege-overlap-selfkill-base.scx
+output: order98-siege-overlap-selfkill.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

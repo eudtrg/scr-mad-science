@@ -1,0 +1,8 @@
+[main]
+input: beta-dust-bilateral-mirror-bloom-base.scx
+output: beta-dust-bilateral-mirror-bloom.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

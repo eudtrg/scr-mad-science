@@ -1,0 +1,828 @@
+// 3-Arena Desert Showcase for Vanilla Spider Mine Post-Popup Unchecked Homing (EUD 0B).
+//
+// Zero gameplay/unit/DAT memory writes anywhere in this file.
+// All techs (Spider Mines, Personnel Cloaking, Burrowing, Stasis Field, Mind Control) and
+// Anabolic Synthesis (Ultralisk speed) are enabled in base.scx CHK sections.
+// All spells and player commands run strictly under vanilla StarCraft: Remastered rules.
+//
+// Three independent pre-armed Desert arenas on a 64x64 map (zero arming wait on Beat 2 & Beat 3):
+//   [J] Beat 1 — Ally Betrayal (Center, CAM 1024, 980):
+//       8 Blue Spider Mines pop on Red Speed Ultralisk -> Blue Dark Archon Mind Controls it Blue
+//       -> Blue Ultralisk flees East into Blue Base (10 Marines + 2 Siege Tanks) -> 8 Blue Mines
+//       chase their new teammate into the Blue Base and obliterate friendly forces!
+//   [K] Beat 2 — Stasis Ice Smash (South, CAM 1024, 1500):
+//       4 pre-armed Blue Spider Mines pop on Red Siege Tank -> Blue Arbiter freezes ONLY the Tank
+//       in Stasis Field -> 4 Blue Mines slam into the invincible ice crystal: Tank takes 0 dmg
+//       (150/150 HP) while nearby Red Marines are wiped out by splash!
+//   [L] Beat 3 — Zero-Detector Burrow & Cloak Homing (North, CAM 1024, 460):
+//       Zero detectors on the entire map -> 4 pre-armed Red Spider Mines pop on 2 Blue Zerglings
+//       and 2 Blue Ghosts -> Zerglings Burrow & Ghosts Cloak and flee -> Red Mines relentlessly
+//       track and detonate on both burrowed mounds and moving cloaked Ghosts!
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_AREA = $L("Location 2");
+const LOC_SRC  = $L("Location 3");
+const LOC_DST  = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_H     = 0x48;
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+// Three vertically separated camera centers (screen_x = wx - 704, screen_y = wy - (CAM_Y - 192))
+const CAM_X  = 1024;
+const CAM1_Y = 980;   // Arena 1: Beat 1 (wy = 788 + sy)
+const CAM2_Y = 1500;  // Arena 2: Beat 2 (wy = 1308 + sy)
+const CAM3_Y = 460;   // Arena 3: Beat 3 (wy = 268 + sy)
+
+const OX  = 704;
+const OY1 = 788;
+const OY2 = 1308;
+const OY3 = 268;
+
+// Arena 1 (Beat 1) screen coordinates (all strictly inside sy [56..224])
+// 8 Blue Spider Mines in tight 88px semicircular arc centered behind (218, 140) (all <=88px <=96px!)
+const B1_MINE_SX = [164, 149, 138, 131, 131, 138, 149, 164];
+const B1_MINE_SY = [ 71,  86, 104, 128, 152, 176, 194, 209];
+const B1_DA_SX    = 240;
+const B1_DA_SY    = 208;
+const B1_ULT_SX   = 218;
+const B1_ULT_SY   = 140;
+const B1_BASE_SX  = 314;
+const B1_BASE_SY  = 140;
+const B1_FLEE_SX  = 314;
+
+// Blue Base: 10 Blue Marines + 2 Blue Siege Tanks (Tank Mode) tightly packed right at (314, 140)
+// (the exact live detonation zone x=300..323 after Blue-chasing-Blue sprint!)
+const B1_MAR_SX = [296, 296, 296, 306, 306, 322, 322, 332, 332, 332];
+const B1_MAR_SY = [118, 140, 162, 126, 154, 126, 154, 118, 140, 162];
+const B1_TNK_SX = [314, 314];
+const B1_TNK_SY = [108, 172];
+
+// Arena 2 (Beat 2) screen coordinates (all strictly inside sy [84..204])
+// 4 Blue Spider Mines West of Red Siege Tank (320, 140) (all <=87px <=96px from Tank, >=98px from Marines!)
+const B2_MINE_SX = [242, 234, 234, 242];
+const B2_MINE_SY = [112, 131, 149, 168];
+const B2_TANK_SX = 320;
+const B2_TANK_SY = 140;
+const B2_ARB_SX  = 484;
+const B2_ARB_SY  = 76;
+// 6 Red Marines tightly clustered South-East of Tank (outside Stasis at (316, 92) y<=140, inside mine splash!)
+const B2_MAR_SX  = [340, 354, 340, 354, 340, 354];
+const B2_MAR_SY  = [152, 152, 166, 166, 180, 180];
+
+// Arena 3 (Beat 3) screen coordinates (vertical gap >=100px > 96px so lanes NEVER cross-trigger!)
+// Top Lane    : 2 Red Mines + 2 Blue Zerglings (pure enemy Burrow homing, 0 detectors!)
+// Bottom Lane : 2 Blue Mines + 2 Red Ghosts + 2 Blue Dark Archons (MC -> Cloak & flee homing, 0 detectors!)
+const B3_MINE_SX = [206, 206, 188, 188];
+const B3_MINE_SY = [ 54,  78, 176, 212];
+const B3_LING_SX = [328, 328];
+const B3_LING_SY = [ 54,  78];
+const B3_GHST_SX = [272, 272];
+const B3_GHST_SY = [176, 212];
+const B3_DA_SX   = [312, 348];
+const B3_DA_SY   = [136, 136];
+
+// Unit handle arrays
+const b1Mines       = EUDArray(8);
+const b1MinePopFlag = EUDArray(8);
+const b1MineDetFlag = EUDArray(8);
+const b1Marines     = EUDArray(10);
+const b1Tanks       = EUDArray(2);
+
+const b2Mines       = EUDArray(4);
+const b2MinePopFlag = EUDArray(4);
+const b2MineDetFlag = EUDArray(4);
+const b2Marines     = EUDArray(6);
+
+const b3Mines       = EUDArray(4);
+const b3MinePopFlag = EUDArray(4);
+const b3Lings       = EUDArray(2);
+const b3LingBurPrev = EUDArray(2);
+const b3LingDeadCnt = EUDArray(2);
+const b3Ghosts      = EUDArray(2);
+const b3GhstClkPrev = EUDArray(2);
+const b3GhstDeadCnt = EUDArray(2);
+const b3DAs         = EUDArray(2);
+
+var b1Ultra   = 0;
+var b1DA      = 0;
+var b2Tank    = 0;
+var b2Arbiter = 0;
+
+const hud = StringBuffer(1024);
+
+var tick     = 0;
+var scene    = 1; // 1=Beat1, 2=Beat2, 3=Beat3
+var phase    = 0;
+var sceneAge = 0;
+var errors   = 0;
+
+var b1Active         = 0;
+var b1HostileTick    = 0;
+var b1SprintSent     = 0;
+var b1RetreatSent    = 0;
+var b1MinesArmed     = 0;
+var b1McX            = 0;
+var b1MinesPopped    = 0;
+var b1MinesDetonated = 0;
+var b1UltraOwner     = 0; // 0=dead, 1=P1 Blue, 2=P2 Red
+var b1UltraX         = 0;
+var b1AllyAlive      = 0;
+var b1AllyDeaths     = 0;
+var b1TanksDead      = 0;
+var b1MarinesDead    = 0;
+
+var b2Active            = 0;
+var b2MinesArmed        = 0;
+var b2MinesPopped       = 0;
+var b2MinesDetonated    = 0;
+var b2TankStasis        = 0;
+var b2TankPeakStasis    = 0;
+var b2TankHp            = 0;
+var b2EnemyMarinesAlive = 0;
+var b2EnemyKills        = 0;
+
+var b3Active       = 0;
+var b3MinesArmed   = 0;
+var b3BotPopped    = 0;
+var b3GhostsBlue   = 0;
+var b3GhostFlee    = 0;
+var b3MinesPopped  = 0;
+var b3BurrowedPeak = 0;
+var b3CloakedPeak  = 0;
+var b3BurrowKills  = 0;
+var b3CloakKills   = 0;
+var b3Kills        = 0;
+
+var detectorsCount = 0;
+
+var keyHPrev = 0;
+var keyJPrev = 0;
+var keyKPrev = 0;
+var keyLPrev = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera(cy) {
+    boxLoc(LOC_WORK, CAM_X, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function setMutualAlliance(status) {
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, status);
+    setcurpl(P2); SetAllianceStatus(P1, status);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, radius) {
+    boxLoc(LOC_WORK, x, y, radius);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    var curUid = wread(u + 0x64);
+    if ((uid == T.UID_TANK && curUid == T.UID_TANK_SUB) ||
+        (uid == T.UID_SIEGE && curUid == T.UID_SIEGE_SUB)) {
+        u = dwread(u + 0x70);
+    }
+    if (wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearArenaBox(cy) {
+    setloc(LOC_AREA, 640, cy - 224, 1408, cy + 224);
+    RemoveUnitAt(All, T.UID_MINE,        LOC_AREA, P1);
+    RemoveUnitAt(All, T.UID_MINE,        LOC_AREA, P2);
+    RemoveUnitAt(All, T.UID_MARINE,      LOC_AREA, P1);
+    RemoveUnitAt(All, T.UID_MARINE,      LOC_AREA, P2);
+    RemoveUnitAt(All, T.UID_TANK,        LOC_AREA, P1);
+    RemoveUnitAt(All, T.UID_SIEGE,       LOC_AREA, P2);
+    RemoveUnitAt(All, T.UID_ULTRALISK,   LOC_AREA, P1);
+    RemoveUnitAt(All, T.UID_ULTRALISK,   LOC_AREA, P2);
+    RemoveUnitAt(All, T.UID_DARK_ARCHON, LOC_AREA, P1);
+    RemoveUnitAt(All, T.UID_ARBITER,     LOC_AREA, P1);
+    RemoveUnitAt(All, T.UID_ZERGLING,    LOC_AREA, P1);
+    RemoveUnitAt(All, T.UID_GHOST,       LOC_AREA, P1);
+    RemoveUnitAt(All, T.UID_GHOST,       LOC_AREA, P2);
+}
+
+function spawnBeat1Mines() {
+    for (var i = 0; i < 8; i++) {
+        b1Mines[i] = spawnUnit(T.UID_MINE, P1, OX + B1_MINE_SX[i], OY1 + B1_MINE_SY[i], 4);
+        b1MinePopFlag[i] = 0;
+        b1MineDetFlag[i] = 0;
+    }
+}
+
+function spawnBeat2Mines() {
+    for (var i = 0; i < 4; i++) {
+        b2Mines[i] = spawnUnit(T.UID_MINE, P1, OX + B2_MINE_SX[i], OY2 + B2_MINE_SY[i], 4);
+        b2MinePopFlag[i] = 0;
+        b2MineDetFlag[i] = 0;
+    }
+}
+
+function spawnBeat3Mines() {
+    // Top 2 Red Mines (P2) for Zergling Burrow; Bottom 2 Blue Mines (P1) for Ghost MC+Cloak
+    for (var i = 0; i < 4; i++) {
+        var own = i < 2 ? P2 : P1;
+        b3Mines[i] = spawnUnit(T.UID_MINE, own, OX + B3_MINE_SX[i], OY3 + B3_MINE_SY[i], 4);
+        b3MinePopFlag[i] = 0;
+    }
+}
+
+function spawnBeat3DAs() {
+    for (var d = 0; d < 2; d++) {
+        b3DAs[d] = spawnUnit(T.UID_DARK_ARCHON, P1, OX + B3_DA_SX[d] + 16, OY3 + B3_DA_SY[d] - 16, 4);
+        boxLoc(LOC_SRC, OX + B3_DA_SX[d] + 16, OY3 + B3_DA_SY[d] - 16, 16);
+        boxLoc(LOC_DST, OX + B3_DA_SX[d],      OY3 + B3_DA_SY[d],       4);
+        Order(T.UID_DARK_ARCHON, P1, LOC_SRC, Move, LOC_DST);
+    }
+    setloc(LOC_AREA, 640, CAM3_Y - 224, 1408, CAM3_Y + 224);
+    ModifyUnitEnergy(All, T.UID_DARK_ARCHON, P1, LOC_AREA, 100);
+}
+
+function setupBeat1(respawnMines) {
+    scene = 1;
+    phase = 0;
+    sceneAge = 0;
+    b1Active = 1;
+    b1HostileTick = 0;
+    b1SprintSent = 0;
+    b1RetreatSent = 0;
+    b1MinesArmed = 0;
+    b1McX = 0;
+    b1MinesPopped = 0;
+    b1MinesDetonated = 0;
+    b1UltraOwner = 2;
+    b1UltraX = B1_ULT_SX;
+    b1AllyAlive = 12;
+    b1AllyDeaths = 0;
+    b1TanksDead = 0;
+    b1MarinesDead = 0;
+
+    setMutualAlliance(Ally);
+
+    if (respawnMines != 0) {
+        clearArenaBox(CAM1_Y);
+        spawnBeat1Mines();
+    } else {
+        setloc(LOC_AREA, 640, CAM1_Y - 224, 1408, CAM1_Y + 224);
+        RemoveUnitAt(All, T.UID_MARINE,      LOC_AREA, P1);
+        RemoveUnitAt(All, T.UID_TANK,        LOC_AREA, P1);
+        RemoveUnitAt(All, T.UID_ULTRALISK,   LOC_AREA, P1);
+        RemoveUnitAt(All, T.UID_ULTRALISK,   LOC_AREA, P2);
+        RemoveUnitAt(All, T.UID_DARK_ARCHON, LOC_AREA, P1);
+    }
+
+    // Spawn Dark Archon slightly South (24px) and Ultralisk slightly West (24px), nudge both to pre-face!
+    b1DA    = spawnUnit(T.UID_DARK_ARCHON, P1, OX + B1_DA_SX,      OY1 + B1_DA_SY + 24, 4);
+    b1Ultra = spawnUnit(T.UID_ULTRALISK,   P2, OX + B1_ULT_SX - 24, OY1 + B1_ULT_SY,    4);
+
+    for (var m = 0; m < 10; m++) {
+        b1Marines[m] = spawnUnit(T.UID_MARINE, P1, OX + B1_MAR_SX[m], OY1 + B1_MAR_SY[m], 4);
+    }
+    for (var t = 0; t < 2; t++) {
+        b1Tanks[t] = spawnUnit(T.UID_TANK, P1, OX + B1_TNK_SX[t], OY1 + B1_TNK_SY[t], 4);
+    }
+
+    setloc(LOC_AREA, 640, CAM1_Y - 224, 1408, CAM1_Y + 224);
+    ModifyUnitEnergy(All, T.UID_DARK_ARCHON, P1, LOC_AREA, 100);
+
+    // Pre-face Dark Archon North & Red Ultralisk East via vanilla Order(Move)
+    boxLoc(LOC_SRC, OX + B1_DA_SX, OY1 + B1_DA_SY + 24, 16);
+    boxLoc(LOC_DST, OX + B1_DA_SX, OY1 + B1_DA_SY,       4);
+    Order(T.UID_DARK_ARCHON, P1, LOC_SRC, Move, LOC_DST);
+
+    boxLoc(LOC_SRC, OX + B1_ULT_SX - 24, OY1 + B1_ULT_SY, 16);
+    boxLoc(LOC_DST, OX + B1_ULT_SX,      OY1 + B1_ULT_SY,  4);
+    Order(T.UID_ULTRALISK, P2, LOC_SRC, Move, LOC_DST);
+
+    aimCamera(CAM1_Y);
+}
+
+function setupBeat2(respawnMines) {
+    scene = 2;
+    phase = 0;
+    sceneAge = 0;
+    b2Active = 1;
+    b2MinesArmed = 0;
+    b2MinesPopped = 0;
+    b2MinesDetonated = 0;
+    b2TankStasis = 0;
+    b2TankPeakStasis = 0;
+    b2TankHp = 150;
+    b2EnemyMarinesAlive = 6;
+    b2EnemyKills = 0;
+
+    setMutualAlliance(Enemy);
+
+    if (respawnMines != 0) {
+        clearArenaBox(CAM2_Y);
+        spawnBeat2Mines();
+        b2Arbiter = spawnUnit(T.UID_ARBITER, P1, OX + B2_ARB_SX, OY2 + B2_ARB_SY, 4);
+    } else {
+        var intact = 0;
+        for (var c = 0; c < 4; c++) {
+            if (T.isAliveOfType(b2Mines[c], T.UID_MINE)) intact += 1;
+        }
+        if (intact < 4) {
+            clearArenaBox(CAM2_Y);
+            spawnBeat2Mines();
+            b2Arbiter = spawnUnit(T.UID_ARBITER, P1, OX + B2_ARB_SX, OY2 + B2_ARB_SY, 4);
+        } else {
+            setloc(LOC_AREA, 640, CAM2_Y - 224, 1408, CAM2_Y + 224);
+            RemoveUnitAt(All, T.UID_SIEGE,  LOC_AREA, P2);
+            RemoveUnitAt(All, T.UID_MARINE, LOC_AREA, P2);
+            if (!T.isAliveOfType(b2Arbiter, T.UID_ARBITER)) {
+                b2Arbiter = spawnUnit(T.UID_ARBITER, P1, OX + B2_ARB_SX, OY2 + B2_ARB_SY, 4);
+            }
+            for (var k = 0; k < 4; k++) {
+                b2MinePopFlag[k] = 0;
+                b2MineDetFlag[k] = 0;
+            }
+        }
+    }
+
+    b2Tank = spawnUnit(T.UID_SIEGE, P2, OX + B2_TANK_SX, OY2 + B2_TANK_SY, 4);
+    for (var m = 0; m < 6; m++) {
+        b2Marines[m] = spawnUnit(T.UID_MARINE, P2, OX + B2_MAR_SX[m], OY2 + B2_MAR_SY[m], 4);
+    }
+
+    setloc(LOC_AREA, 640, CAM2_Y - 224, 1408, CAM2_Y + 224);
+    ModifyUnitEnergy(All, T.UID_ARBITER, P1, LOC_AREA, 100);
+
+    aimCamera(CAM2_Y);
+}
+
+function setupBeat3(respawnMines) {
+    scene = 3;
+    phase = 0;
+    sceneAge = 0;
+    b3Active = 1;
+    b3MinesArmed = 0;
+    b3BotPopped = 0;
+    b3GhostsBlue = 0;
+    b3GhostFlee = 0;
+    b3MinesPopped = 0;
+    b3BurrowedPeak = 0;
+    b3CloakedPeak = 0;
+    b3BurrowKills = 0;
+    b3CloakKills = 0;
+    b3Kills = 0;
+
+    setMutualAlliance(Enemy);
+
+    if (respawnMines != 0) {
+        clearArenaBox(CAM3_Y);
+        spawnBeat3Mines();
+        spawnBeat3DAs();
+    } else {
+        var intact = 0;
+        for (var c = 0; c < 4; c++) {
+            if (T.isAliveOfType(b3Mines[c], T.UID_MINE)) intact += 1;
+        }
+        if (intact < 4) {
+            clearArenaBox(CAM3_Y);
+            spawnBeat3Mines();
+            spawnBeat3DAs();
+        } else {
+            setloc(LOC_AREA, 640, CAM3_Y - 224, 1408, CAM3_Y + 224);
+            RemoveUnitAt(All, T.UID_ZERGLING, LOC_AREA, P1);
+            RemoveUnitAt(All, T.UID_GHOST,    LOC_AREA, P1);
+            RemoveUnitAt(All, T.UID_GHOST,    LOC_AREA, P2);
+            if (!T.isAliveOfType(b3DAs[0], T.UID_DARK_ARCHON) || !T.isAliveOfType(b3DAs[1], T.UID_DARK_ARCHON)) {
+                RemoveUnitAt(All, T.UID_DARK_ARCHON, LOC_AREA, P1);
+                spawnBeat3DAs();
+            }
+            for (var k = 0; k < 4; k++) b3MinePopFlag[k] = 0;
+        }
+    }
+
+    for (var i = 0; i < 2; i++) {
+        b3Lings[i]       = spawnUnit(T.UID_ZERGLING, P1, OX + B3_LING_SX[i], OY3 + B3_LING_SY[i], 4);
+        b3LingBurPrev[i] = 0;
+        b3LingDeadCnt[i] = 0;
+
+        b3Ghosts[i]      = spawnUnit(T.UID_GHOST, P2, OX + B3_GHST_SX[i], OY3 + B3_GHST_SY[i], 4);
+        b3GhstClkPrev[i] = 0;
+        b3GhstDeadCnt[i] = 0;
+    }
+
+    setloc(LOC_AREA, 640, CAM3_Y - 224, 1408, CAM3_Y + 224);
+    ModifyUnitEnergy(All, T.UID_DARK_ARCHON, P1, LOC_AREA, 100);
+    ModifyUnitEnergy(All, T.UID_GHOST,       P2, LOC_AREA, 100);
+
+    aimCamera(CAM3_Y);
+}
+
+function pollKey(vk, prev) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (prev == 0) return 2; // rising edge
+        return 1; // held
+    }
+    return 0;
+}
+
+function sampleTelemetry() {
+    detectorsCount = T.countAllDetectors();
+
+    // --- Beat 1 telemetry (frozen once leaving scene 1 so CUnit slot reuse never corrupts it) ---
+    if (scene == 1 && b1Active != 0) {
+        var arm1 = 0;
+        var pop1 = 0;
+        var det1 = 0;
+        for (var i = 0; i < 8; i++) {
+            var m = b1Mines[i];
+            if (T.isAliveOfType(m, T.UID_MINE)) {
+                var st = T.getOrderState(m);
+                if (st >= 3) arm1 += 1;
+                if (st >= 4) b1MinePopFlag[i] = 1;
+                if (st >= 6) b1MineDetFlag[i] = 1;
+            } else if (b1MinePopFlag[i] != 0) {
+                b1MineDetFlag[i] = 1;
+            }
+            if (b1MinePopFlag[i] != 0) pop1 += 1;
+            if (b1MineDetFlag[i] != 0) det1 += 1;
+        }
+        b1MinesArmed     = arm1;
+        b1MinesPopped    = pop1;
+        b1MinesDetonated = det1;
+
+        if (T.isAliveOfType(b1Ultra, T.UID_ULTRALISK)) {
+            var ow = T.getOwner(b1Ultra);
+            if (ow == P1) b1UltraOwner = 1;
+            else          b1UltraOwner = 2;
+            var ux = T.getX(b1Ultra);
+            if (ux >= OX) b1UltraX = ux - OX;
+        } else {
+            b1UltraOwner = 0;
+        }
+
+        var marAlive = 0;
+        for (var j = 0; j < 10; j++) {
+            if (T.isAliveOfType(b1Marines[j], T.UID_MARINE)) marAlive += 1;
+        }
+        var tnkAlive = 0;
+        for (var k = 0; k < 2; k++) {
+            if (T.isAliveOfType(b1Tanks[k], T.UID_TANK)) tnkAlive += 1;
+        }
+        b1MarinesDead = 10 - marAlive;
+        b1TanksDead   = 2 - tnkAlive;
+        b1AllyAlive   = marAlive + tnkAlive;
+        b1AllyDeaths  = 12 - b1AllyAlive;
+    }
+
+    // --- Beat 2 telemetry (armed count tracked globally; combat results frozen once leaving scene 2) ---
+    var arm2 = 0;
+    for (var i2 = 0; i2 < 4; i2++) {
+        var m2 = b2Mines[i2];
+        if (T.isAliveOfType(m2, T.UID_MINE) && T.getOrderState(m2) >= 3) arm2 += 1;
+    }
+    b2MinesArmed = arm2;
+
+    if (scene == 2 && b2Active != 0) {
+        var pop2 = 0;
+        var det2 = 0;
+        for (var p2i = 0; p2i < 4; p2i++) {
+            var m2b = b2Mines[p2i];
+            if (T.isAliveOfType(m2b, T.UID_MINE)) {
+                var st2 = T.getOrderState(m2b);
+                if (st2 >= 4) b2MinePopFlag[p2i] = 1;
+                if (st2 >= 6) b2MineDetFlag[p2i] = 1;
+            } else if (b2MinePopFlag[p2i] != 0) {
+                b2MineDetFlag[p2i] = 1;
+            }
+            if (b2MinePopFlag[p2i] != 0) pop2 += 1;
+            if (b2MineDetFlag[p2i] != 0) det2 += 1;
+        }
+        b2MinesPopped    = pop2;
+        b2MinesDetonated = det2;
+
+        if (T.isAliveOfType(b2Tank, T.UID_SIEGE)) {
+            b2TankHp     = T.getHpWhole(b2Tank);
+            b2TankStasis = T.isStasisFrozen(b2Tank);
+            if (b2TankStasis != 0) b2TankPeakStasis = 1;
+        } else {
+            b2TankHp     = 0;
+            b2TankStasis = 0;
+        }
+        var em = 0;
+        for (var j2 = 0; j2 < 6; j2++) {
+            if (T.isAliveOfType(b2Marines[j2], T.UID_MARINE)) em += 1;
+        }
+        b2EnemyMarinesAlive = em;
+        b2EnemyKills        = 6 - em;
+    }
+
+    // --- Beat 3 telemetry (armed count tracked globally; combat results tracked in scene 3) ---
+    var arm3 = 0;
+    for (var i3 = 0; i3 < 4; i3++) {
+        var m3 = b3Mines[i3];
+        if (T.isAliveOfType(m3, T.UID_MINE) && T.getOrderState(m3) >= 3) arm3 += 1;
+    }
+    b3MinesArmed = arm3;
+
+    if (scene == 3 && b3Active != 0) {
+        var pop3 = 0;
+        var bpop = 0;
+        for (var p3i = 0; p3i < 4; p3i++) {
+            var m3b = b3Mines[p3i];
+            if (T.isAliveOfType(m3b, T.UID_MINE)) {
+                if (T.getOrderState(m3b) >= 4) b3MinePopFlag[p3i] = 1;
+            }
+            if (b3MinePopFlag[p3i] != 0) {
+                pop3 += 1;
+                if (p3i >= 2) bpop += 1;
+            }
+        }
+        b3MinesPopped = pop3;
+        b3BotPopped   = bpop;
+        var curBur = 0;
+        var curClk = 0;
+        var gBlue  = 0;
+        for (var u = 0; u < 2; u++) {
+            var lg = b3Lings[u];
+            if (T.isAliveOfType(lg, T.UID_ZERGLING)) {
+                var bur = T.isBurrowed(lg);
+                if (bur != 0) curBur += 1;
+                b3LingBurPrev[u] = bur;
+            } else if (b3LingDeadCnt[u] == 0) {
+                b3LingDeadCnt[u] = 1;
+                if (b3LingBurPrev[u] != 0) b3BurrowKills += 1;
+            }
+
+            var gh = b3Ghosts[u];
+            if (T.isAliveOfType(gh, T.UID_GHOST)) {
+                if (T.getOwner(gh) == P1) gBlue += 1;
+                var clk = T.isCloaked(gh);
+                if (clk != 0) curClk += 1;
+                b3GhstClkPrev[u] = clk;
+            } else if (b3GhstDeadCnt[u] == 0) {
+                b3GhstDeadCnt[u] = 1;
+                if (b3GhstClkPrev[u] != 0) b3CloakKills += 1;
+            }
+        }
+        if (gBlue > b3GhostsBlue) b3GhostsBlue = gBlue;
+        if (curBur > b3BurrowedPeak) b3BurrowedPeak = curBur;
+        if (curClk > b3CloakedPeak)  b3CloakedPeak  = curClk;
+        b3Kills = b3BurrowKills + b3CloakKills;
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    setMutualAlliance(Ally);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible keep-alive & supply depots
+    spawnUnit(T.UID_DEPOT, P1, 128, 160, 16);
+    spawnUnit(T.UID_DEPOT, P1, 224, 160, 16);
+    spawnUnit(T.UID_DEPOT, P1, 320, 160, 16);
+    spawnUnit(T.UID_DEPOT, P1, 416, 160, 16);
+    setloc(LOC_WORK, 64, 96, 480, 224);
+    SetInvincibility(Enable, T.UID_DEPOT, P1, LOC_WORK);
+
+    spawnUnit(T.UID_DEPOT, P2, 128, 288, 16);
+    boxLoc(LOC_WORK, 128, 288, 64);
+    SetInvincibility(Enable, T.UID_DEPOT, P2, LOC_WORK);
+
+    // Non-detector Map Revealers (UID 101) for P1 over all 3 arenas
+    boxLoc(LOC_WORK,  768, 704, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1024, 704, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1280, 704, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+
+    boxLoc(LOC_WORK,  768, 1224, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1024, 1224, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1280, 1224, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+
+    boxLoc(LOC_WORK,  768, 184, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1024, 184, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1280, 184, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+
+    // Pre-spawn ALL 3 arenas' Spider Mines + Beat 2 Arbiter + Beat 3 Dark Archons on tick 0
+    spawnBeat1Mines();
+    spawnBeat2Mines();
+    spawnBeat3Mines();
+    spawnBeat3DAs();
+
+    b2Arbiter = spawnUnit(T.UID_ARBITER, P1, OX + B2_ARB_SX + 16, OY2 + B2_ARB_SY, 4);
+    boxLoc(LOC_SRC, OX + B2_ARB_SX + 16, OY2 + B2_ARB_SY, 16);
+    boxLoc(LOC_DST, OX + B2_ARB_SX,      OY2 + B2_ARB_SY,  4);
+    Order(T.UID_ARBITER, P1, LOC_SRC, Move, LOC_DST);
+    setloc(LOC_AREA, 640, CAM2_Y - 224, 1408, CAM2_Y + 224);
+    ModifyUnitEnergy(All, T.UID_ARBITER, P1, LOC_AREA, 100);
+
+    // Start directly on Beat 1 (Arena 1)
+    setupBeat1(0);
+    sampleTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+    sceneAge += 1;
+
+    var rJ = pollKey(KEY_J, keyJPrev);
+    keyJPrev = rJ != 0 ? 1 : 0;
+    var rK = pollKey(KEY_K, keyKPrev);
+    keyKPrev = rK != 0 ? 1 : 0;
+    var rL = pollKey(KEY_L, keyLPrev);
+    keyLPrev = rL != 0 ? 1 : 0;
+    var rH = pollKey(KEY_H, keyHPrev);
+    keyHPrev = rH != 0 ? 1 : 0;
+
+    if (rJ == 2) {
+        setupBeat1(1);
+        sampleTelemetry();
+        return;
+    }
+    if (rK == 2) {
+        setupBeat2(0);
+        sampleTelemetry();
+        return;
+    }
+    if (rL == 2) {
+        setupBeat3(0);
+        sampleTelemetry();
+        return;
+    }
+    if (rH == 2) {
+        if (scene == 1)      setupBeat1(1);
+        else if (scene == 2) setupBeat2(1);
+        else                 setupBeat3(1);
+        sampleTelemetry();
+        return;
+    }
+
+    sampleTelemetry();
+
+    // --- Beat 1 pure vanilla choreography ---
+    if (scene == 1) {
+        // Flip Enemy the instant all 8 mines are armed while Ultralisk is stationary at (218, 140)
+        if (b1HostileTick == 0 && b1MinesArmed == 8 && b1UltraOwner == 2) {
+            b1HostileTick = sceneAge;
+            setMutualAlliance(Enemy);
+            phase = 1;
+        }
+        // Keep Red Ultralisk pinned at (218, 140) AND Blue Base pinned at (386, 140) while mines pop up!
+        if (phase >= 1 && phase <= 2 && b1UltraOwner == 2) {
+            setloc(LOC_SRC, 640, CAM1_Y - 224, 1408, CAM1_Y + 224);
+            boxLoc(LOC_DST, OX + B1_ULT_SX, OY1 + B1_ULT_SY, 8);
+            Order(T.UID_ULTRALISK, P2, LOC_SRC, Move, LOC_DST);
+
+            boxLoc(LOC_DST, OX + B1_BASE_SX, OY1 + B1_BASE_SY, 8);
+            Order(T.UID_MARINE, P1, LOC_SRC, Move, LOC_DST);
+            Order(T.UID_TANK,   P1, LOC_SRC, Move, LOC_DST);
+        }
+        // Advance to phase 2 once all 8/8 Blue Spider Mines have popped up!
+        if (phase == 1 && b1MinesPopped == 8) {
+            phase = 2;
+        }
+        // Zero-latency vanilla Order(Move) the exact frame Mind Control snaps Ultralisk Blue (P1)!
+        if (b1RetreatSent == 0 && b1UltraOwner == 1) {
+            b1RetreatSent = 1;
+            b1McX = b1UltraX;
+            phase = 3;
+            setloc(LOC_SRC, 640, CAM1_Y - 224, 1408, CAM1_Y + 224);
+            boxLoc(LOC_DST, OX + B1_FLEE_SX, OY1 + B1_BASE_SY, 8);
+            Order(T.UID_ULTRALISK, P1, LOC_SRC, Move, LOC_DST);
+        }
+        if (phase == 3 && b1MinesDetonated >= 6) {
+            phase = 4;
+        }
+    } else if (scene == 2) {
+        // Keep the 6 Red Marines cleanly beside the frozen Siege Tank so they never drift toward the Arbiter
+        if (sceneAge <= 30 && (sceneAge % 6) == 1) {
+            setloc(LOC_SRC, 640, CAM2_Y - 224, 1408, CAM2_Y + 224);
+            boxLoc(LOC_DST, OX + 346, OY2 + 166, 8);
+            Order(T.UID_MARINE, P2, LOC_SRC, Move, LOC_DST);
+        }
+        if (phase == 0 && b2MinesArmed == 4) phase = 1;
+        if (phase <= 1 && b2MinesPopped >= 4) phase = 2;
+        if (phase == 2 && b2TankPeakStasis == 1) phase = 3;
+        if (phase == 3 && b2MinesDetonated >= 4) phase = 4;
+    } else if (scene == 3) {
+        // Keep Red (P2) Ghosts in gentle Move order strictly inside <=88px of Bottom Mines so they never shoot!
+        // And keep Top Blue Zerglings pinned at (328, 66) so they never auto-aggro early onto Top Mines!
+        if (b3GhostsBlue < 2) {
+            setloc(LOC_SRC, 640, OY3 + 20, 1408, OY3 + 110);
+            boxLoc(LOC_DST, OX + 328, OY3 + 66, 8);
+            Order(T.UID_ZERGLING, P1, LOC_SRC, Move, LOC_DST);
+            if ((sceneAge % 4) == 1) {
+                boxLoc(LOC_SRC, OX + B3_GHST_SX[0], OY3 + B3_GHST_SY[0], 18);
+                boxLoc(LOC_DST, OX + B3_GHST_SX[0] + 2, OY3 + B3_GHST_SY[0], 4);
+                Order(T.UID_GHOST, P2, LOC_SRC, Move, LOC_DST);
+                boxLoc(LOC_SRC, OX + B3_GHST_SX[1], OY3 + B3_GHST_SY[1], 18);
+                boxLoc(LOC_DST, OX + B3_GHST_SX[1] + 2, OY3 + B3_GHST_SY[1], 4);
+                Order(T.UID_GHOST, P2, LOC_SRC, Move, LOC_DST);
+            } else if ((sceneAge % 4) == 3) {
+                boxLoc(LOC_SRC, OX + B3_GHST_SX[0], OY3 + B3_GHST_SY[0], 18);
+                boxLoc(LOC_DST, OX + B3_GHST_SX[0] - 2, OY3 + B3_GHST_SY[0], 4);
+                Order(T.UID_GHOST, P2, LOC_SRC, Move, LOC_DST);
+                boxLoc(LOC_SRC, OX + B3_GHST_SX[1], OY3 + B3_GHST_SY[1], 18);
+                boxLoc(LOC_DST, OX + B3_GHST_SX[1] - 2, OY3 + B3_GHST_SY[1], 4);
+                Order(T.UID_GHOST, P2, LOC_SRC, Move, LOC_DST);
+            }
+        }
+        // The instant either Ghost flips Blue (P1), start sprinting East immediately for clean cloak chase!
+        if (b3GhostsBlue > b3GhostFlee) {
+            b3GhostFlee = b3GhostsBlue;
+            setloc(LOC_SRC, 640, OY3 + 140, 1408, OY3 + 240);
+            boxLoc(LOC_DST, OX + 464, OY3 + 194, 8);
+            Order(T.UID_GHOST, P1, LOC_SRC, Move, LOC_DST);
+        }
+        if (phase == 0 && b3MinesArmed == 4) phase = 1;
+        if (phase <= 1 && b3BotPopped >= 2) phase = 2;
+        if (phase == 2 && b3GhostsBlue >= 2) phase = 3;
+        if (phase == 3 && b3Kills >= 4) phase = 4;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                200);
+    SetDeaths(P8, SetTo, scene,               201);
+    SetDeaths(P8, SetTo, phase,               202);
+    SetDeaths(P8, SetTo, b1McX > 0 ? b1McX : b1MinesArmed, 203);
+    SetDeaths(P8, SetTo, b1MinesPopped,       204);
+    SetDeaths(P8, SetTo, b1MinesDetonated,    205);
+    SetDeaths(P8, SetTo, b1UltraOwner,        206);
+    SetDeaths(P8, SetTo, b1UltraX,            207);
+    SetDeaths(P8, SetTo, b1AllyAlive,         208);
+    SetDeaths(P8, SetTo, b1AllyDeaths,        209);
+    SetDeaths(P8, SetTo, b1TanksDead,         210);
+    SetDeaths(P8, SetTo, b1MarinesDead,       211);
+    SetDeaths(P8, SetTo, b2MinesArmed,        212);
+    SetDeaths(P8, SetTo, b2MinesPopped,       213);
+    SetDeaths(P8, SetTo, b2MinesDetonated,    214);
+    SetDeaths(P8, SetTo, b2TankStasis,        215);
+    SetDeaths(P8, SetTo, b2TankPeakStasis,    216);
+    SetDeaths(P8, SetTo, b2TankHp,            217);
+    SetDeaths(P8, SetTo, b2EnemyMarinesAlive, 218);
+    SetDeaths(P8, SetTo, b2EnemyKills,        219);
+    SetDeaths(P8, SetTo, b3GhostsBlue * 10 + b3BotPopped, 220);
+    SetDeaths(P8, SetTo, b3MinesPopped,       221);
+    SetDeaths(P8, SetTo, b3BurrowedPeak,      222);
+    SetDeaths(P8, SetTo, b3CloakedPeak,       223);
+    SetDeaths(P8, SetTo, b3BurrowKills,       224);
+    SetDeaths(P8, SetTo, b3CloakKills,        225);
+    SetDeaths(P8, SetTo, b3Kills,             226);
+    SetDeaths(P8, SetTo, errors + detectorsCount * 100, 227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (scene == 1) {
+        if (b1AllyDeaths > 0) {
+            hud.printfAt(9, "\x03Ally Betrayal: \x07{}/8 \x04Ally Mines Detonated  |  \x03Ally Base Slain: \x07{}/12",
+                b1MinesDetonated, b1AllyDeaths);
+        } else if (b1UltraOwner == 1) {
+            hud.printfAt(9, "\x03Mind Controlled ALLY! \x07{}/8 \x04Ally Mines Still Chasing Ally Ultralisk!",
+                b1MinesPopped);
+        } else {
+            hud.printAt(9, "\x03Act 1 (Ally Betrayal): \x04Mind Control Enemy Ultralisk on Popup -> Lead into Ally Base");
+        }
+        hud.printAt(10, "\x07[J] Betrayal   \x04[K] Stasis Ice   \x04[L] Burrow & Cloak   \x04[H] Reset");
+    } else if (scene == 2) {
+        if (b2MinesDetonated > 0) {
+            hud.printfAt(9, "\x03Stasis Ice Smash: \x07{}/4 \x04Mines Detonated  |  Frozen Tank \x07{} HP\x04  |  Marines Slain \x07{}/6",
+                b2MinesDetonated, b2TankHp, b2EnemyKills);
+        } else {
+            hud.printAt(9, "\x03Act 2 (Stasis Ice): \x04Freeze Enemy Siege Tank on Popup -> Mines Smash Invincible Ice");
+        }
+        hud.printAt(10, "\x04[J] Betrayal   \x07[K] Stasis Ice   \x04[L] Burrow & Cloak   \x04[H] Reset");
+    } else {
+        hud.printfAt(9, "\x03Zero Detectors (\x070\x03): \x04Burrowed Zerglings Slain \x07{}/2\x04  |  Cloaked Ghosts Slain \x07{}/2",
+            b3BurrowKills, b3CloakKills);
+        hud.printAt(10, "\x04[J] Betrayal   \x04[K] Stasis Ice   \x07[L] Burrow & Cloak   \x04[H] Reset");
+    }
+
+    setcurpl(cp);
+}

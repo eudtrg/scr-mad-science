@@ -1,0 +1,8 @@
+[main]
+input: directional-shield-petal-crown-base.scx
+output: directional-shield-petal-crown.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

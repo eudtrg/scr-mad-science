@@ -1,0 +1,8 @@
+[main]
+input: rally-unit-psi-power-switchboard-base.scx
+output: rally-unit-psi-power-switchboard.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,167 @@
+// 여러 줄 보병이 한 줄씩 같은 틱에 쏘고, 맨 뒷줄이 앞줄들의 몸을 통과해 새 앞줄이 된다.
+// 순서: add(유닛, 부대, 줄, 통과 여부) -> 매 틱 step() -> 박자마다 march(줄, 새 y), ready(줄), volley(줄)
+// 유닛 데이터 표는 바꾸지 않는다. 화면 출력, 유닛 생성, 키 입력은 하지 않는다.
+
+const MAX_UNIT = 144;
+const MAX_LANE = 2;
+
+const ORDER_DIE    = 0;
+const ORDER_MOVE   = 6;
+const ORDER_FIRE   = 10;              // 표적을 겨누고 쏘는 오더
+const ORDER_ATTACK = 14;              // 어택땅
+const FLAG_PASS    = 0x00800000;      // 켜진 유닛은 서 있는 유닛에 막히지 않는다
+const COOL_WALK    = 40;              // 걷는 동안 적어 두는 무기 대기. 도착한 틱에 새는 한 발을 막는다
+const WINDOW       = 3;               // 방아쇠를 풀어 두는 최대 틱 수
+
+const ST_GONE = 0;
+const ST_AIM  = 1;                    // 겨누고 있지만 방아쇠는 잠김
+const ST_WALK = 2;                    // 새 자리로 걷는 중
+const ST_FIRE = 3;                    // 방아쇠가 풀림
+
+const uP    = EUDArray(MAX_UNIT);
+const uE    = EUDArray(MAX_UNIT);
+const uLane = EUDArray(MAX_UNIT);
+const uRank = EUDArray(MAX_UNIT);
+const uPass = EUDArray(MAX_UNIT);
+const state = EUDArray(MAX_UNIT);
+const goal  = EUDArray(MAX_UNIT);     // 서 있을 자리 (x + y * 65536)
+const cool  = EUDArray(MAX_UNIT);     // 앞 틱의 무기 대기
+const openFor  = EUDArray(MAX_UNIT);     // 방아쇠를 푼 뒤 지난 틱
+const shots = EUDArray(MAX_UNIT);
+
+// 부대마다의 기록
+const alive     = EUDArray(MAX_LANE);
+const fired     = EUDArray(MAX_LANE); // 이번 일제사격에서 쏜 수
+const firstTick = EUDArray(MAX_LANE);
+const lastTick  = EUDArray(MAX_LANE);
+const spread    = EUDArray(MAX_LANE); // 한 줄이 쏘기 시작한 틱의 최대 차이
+const leaks     = EUDArray(MAX_LANE); // 잠긴 채 나간 발
+const arrived   = EUDArray(MAX_LANE); // 새 자리에 닿은 횟수
+
+var count = 0;
+var clock = 0;
+var steady = 99;                      // 곧 쏠 줄. 틱마다 다시 겨눠 고개까지 맞춰 둔다
+
+function giveOrder(i, order, pos) {
+    const e = uE[i];
+    dwwrite_epd(e + 0x58 / 4, pos);
+    dwwrite_epd(e + 0x5C / 4, 0);
+    maskwrite_epd(e + 0x54 / 4, 0, 0xFF);                   // 표적 탐색 대기 없음
+    maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);                 // 다음 틱에 바로 처리
+    maskwrite_epd(e + 0x4C / 4, order << 8, 0xFFFFFF00);
+}
+
+function add(u, lane, rank, through) {
+    if (u == 0 || count >= MAX_UNIT) return 0;
+    var i = count;
+    count += 1;
+    uP[i] = u;
+    uE[i] = EPD(u);
+    uLane[i] = lane;
+    uRank[i] = rank;
+    uPass[i] = through;
+    goal[i] = dwread(u + 0x28);
+    state[i] = ST_AIM;
+    cool[i] = 0;
+    shots[i] = 0;
+    alive[lane] += 1;
+    return i + 1;
+}
+
+// 한 줄을 저마다의 세로줄을 따라 y로 보낸다
+function march(rank, y) {
+    for (var i = 0; i < count; i++) {
+        if (uRank[i] != rank || state[i] == ST_GONE) continue;
+        goal[i] = (goal[i] & 0xFFFF) + y * 65536;
+        if (uPass[i] != 0) maskwrite_epd(uE[i] + 0xDC / 4, FLAG_PASS, FLAG_PASS);
+        giveOrder(i, ORDER_MOVE, goal[i]);
+        state[i] = ST_WALK;
+    }
+}
+
+// 쏘기 몇 틱 전에 부른다
+function ready(rank) { steady = rank; }
+
+// 자리에 선 유닛 하나에게 표적을 나눠 준다. 두 기가 같은 적을 쏘는 낭비를 줄인다
+function aimAt(i, target) {
+    if (state[i] != ST_AIM || target == 0) return;
+    giveOrder(i, ORDER_FIRE, dwread(target + 0x28));
+    dwwrite_epd(uE[i] + 0x5C / 4, target);
+}
+
+// 자리에 서서 표적을 겨눈 유닛만 방아쇠를 푼다. 처리 차례와 무기 대기를 함께 0으로 맞춰 다음 틱에 다 같이 쏜다
+function volley(rank) {
+    steady = 99;
+    for (var l = 0; l < MAX_LANE; l++) { fired[l] = 0; firstTick[l] = 0; }
+    for (var i = 0; i < count; i++) {
+        if (uRank[i] != rank || state[i] != ST_AIM) continue;
+        const e = uE[i];
+        if (maskread_epd(e + 0x4C / 4, 0xFF00) != ORDER_FIRE << 8) continue;
+        maskwrite_epd(e + 0x104 / 4, 0, 0x0600);
+        maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+        maskwrite_epd(e + 0x54 / 4, 0, 0xFF00);
+        cool[i] = 0;
+        openFor[i] = 0;
+        state[i] = ST_FIRE;
+    }
+}
+
+function lock(e) {
+    maskwrite_epd(e + 0x104 / 4, 0x0200, 0x0600);
+}
+
+// 매 틱 한 번. 잠금은 엔진이 지울 때가 있어 틱마다 다시 쓴다
+function step() {
+    clock += 1;
+    for (var i = 0; i < count; i++) {
+        if (state[i] == ST_GONE) continue;
+        const e = uE[i];
+        const lane = uLane[i];
+        const order = maskread_epd(e + 0x4C / 4, 0xFF00) >> 8;
+        if (order == ORDER_DIE || dwread_epd(e + 0x08 / 4) == 0) {
+            state[i] = ST_GONE;
+            alive[lane] -= 1;
+            continue;
+        }
+        const now = maskread_epd(e + 0x54 / 4, 0xFF00) >> 8;
+        var began = 0;
+        if (now > cool[i]) began = 1;
+        cool[i] = now;
+        if (began != 0) shots[i] += 1;
+        if (state[i] == ST_FIRE) {
+            openFor[i] += 1;
+            if (began != 0) {
+                if (firstTick[lane] == 0) firstTick[lane] = clock;
+                lastTick[lane] = clock;
+                const late = clock - firstTick[lane];
+                if (late > spread[lane]) spread[lane] = late;
+                fired[lane] += 1;
+            }
+            if (began != 0 || openFor[i] >= WINDOW) { lock(e); state[i] = ST_AIM; }
+            continue;
+        }
+        if (began != 0) leaks[lane] += 1;
+        lock(e);
+        if (state[i] == ST_WALK) {
+            if (dwread_epd(e + 0x28 / 4) == goal[i]) {
+                maskwrite_epd(e + 0xDC / 4, 0, FLAG_PASS);
+                giveOrder(i, ORDER_ATTACK, goal[i]);
+                state[i] = ST_AIM;
+                arrived[lane] += 1;
+            } else if (order != ORDER_MOVE) {
+                giveOrder(i, ORDER_MOVE, goal[i]);
+            }
+            maskwrite_epd(e + 0x54 / 4, COOL_WALK << 8, 0xFF00);
+            cool[i] = COOL_WALK;
+        } else if (order == ORDER_FIRE) {
+            if (uRank[i] == steady) maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+        } else {
+            if (order != ORDER_ATTACK && dwread_epd(e + 0x28 / 4) != goal[i]) giveOrder(i, ORDER_ATTACK, goal[i]);
+            // 표적을 못 잡은 동안에는 탐색 대기를 지워 바로 다시 찾게 한다
+            if ((clock + i) % 3 == 0) {
+                maskwrite_epd(e + 0x54 / 4, 0, 0xFF);
+                maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+            }
+        }
+    }
+}

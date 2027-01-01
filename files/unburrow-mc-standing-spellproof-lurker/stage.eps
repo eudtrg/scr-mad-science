@@ -1,0 +1,622 @@
+// Single-Arena Desert Showcase: Standing Spellproof Lurker
+//
+// Cut 1 (0..2.5s): Red burrowed Lurker unburrows -> detector-less Blue Dark Archon lands Mind Control
+//                  mid-unburrow -> Lurker stands upright on two legs with internal burrowed flag intact.
+// Cut 2 (2.5..5.5s): Red Marines charge -> normal standing Blue Lurkers stand helpless while the
+//                    standing Mind-Controlled Lurker fires Subterranean Spines from underfoot!
+// Cut 3 (5.5..9.0s): Maelstrom + Stasis Field hit dead-center -> normal standing Lurkers freeze in
+//                    blue crystal & purple lightning while MC Lurker stays completely immune and fires!
+// Cut 4 (9.0..12.5s): Siege Tank mid-splash + Plague + Ensnare + Recall -> normal standing Lurker takes
+//                     splash damage, blood, slime, and recalls away; MC Lurker ignores ALL of them!
+// Cut 5-6 (12.5..17s): Command Card Unburrow on standing MC Lurker -> digs out of thin air -> spine
+//                      attacks stop & immunity clears -> instant Stasis freeze finale!
+
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_AREA = $L("Location 2");
+const LOC_SRC  = $L("Location 3");
+const LOC_DST  = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_J     = 0x4A;
+const KEY_K     = 0x4B;
+const KEY_L     = 0x4C;
+
+// Camera & Screen-to-World offset (640x480 screen_x = wx - OX, screen_y = wy - OY)
+const CAM_X = 1024;
+const CAM_Y = 980;
+const OX    = 704;
+const OY    = 788;
+
+// Stage coordinates (all strictly inside safe sy [52..234], >= 72px caster separation)
+const MC_LURK_SX  = 352;
+const MC_LURK_SY  = 152;
+const NORM1_SX    = 288;
+const NORM1_SY    = 128;
+const NORM2_SX    = 288;
+const NORM2_SY    = 192;
+
+const DA1_SX      = 220;  // Cut 1 Mind Control caster (132px West of MC_LURK, pre-aligned East)
+const DA1_SY      = 152;
+const ARB1_SX     = 108;  // Cut 3 & Cut 6 Stasis caster (>180px from Lurkers -> zero cloak overlap)
+const ARB1_SY     = 70;
+const DA2_SX      = 436;  // Cut 3 Maelstrom caster (North-East, completely isolated)
+const DA2_SY      = 76;
+const DEF_SX      = 188;  // Cut 4 Plague caster
+const DEF_SY      = 78;
+const QN_SX       = 208;  // Cut 4 Ensnare caster
+const QN_SY       = 224;
+const ARB2_SX     = 108;  // Cut 4 Recall caster (>180px from Lurkers -> zero cloak overlap)
+const ARB2_SY     = 224;
+const TANK_SX     = 532;  // Cut 4 Siege Tank (Siege Mode) splash caster
+const TANK_SY     = 214;
+const DECOY_SX    = 320;  // Exact midpoint of NORM2 (288,192) & MC_LURK (352,152) -> edge=17px med splash!
+const DECOY_SY    = 172;
+
+// Tight piercing lines directly East of MC_LURK (352,152): x=480..544 (128..192px)
+const MAR_W1_SX = [480, 496, 512, 528, 544];
+const MAR_W1_SY = [152, 152, 152, 152, 152];
+const MAR_W2_SX = [480, 496, 512, 528, 544];
+const MAR_W2_SY = [152, 152, 152, 152, 152];
+const MAR_W3_SX = [488, 504, 520, 536];
+const MAR_W3_SY = [152, 152, 152, 152];
+const MAR_W4_SX = [488, 504];
+const MAR_W4_SY = [146, 158];
+
+const UP_BURROW = UnitProperty(burrowed=True, hitpoint=100, shield=100, energy=100);
+const UP_ENERGY = UnitProperty(hitpoint=100, shield=100, energy=100);
+const UP_INV    = UnitProperty(invincible=True, hitpoint=100, shield=100);
+const UP_MARINE = UnitProperty(hitpoint=50);
+
+// Unit handles
+var mcLurk   = 0;
+var norm1    = 0;
+var norm2    = 0;
+var da1      = 0;
+var arb1     = 0;
+var da2      = 0;
+var defiler  = 0;
+var queen    = 0;
+var arb2     = 0;
+var tank     = 0;
+var decoy    = 0;
+
+const marines = EUDArray(16);
+var marineCount = 0;
+
+// State & metrics
+var bootTick       = 0;
+var aiStarted      = 0;
+var scene          = 1;  // 1=Standing MC Lurker, 2=Vanilla Control
+var tick           = 0;
+var cutPhase       = 1;
+var resetCount     = 0;
+
+var unburrowTick   = 0;
+var mcTick         = 0;
+var cut3Tick       = 0;
+var cut4Tick       = 0;
+var splashSnapTick = 0;
+var unburrow2Seen  = 0;
+var unburrow2Done  = 0;
+var w4Spawned      = 0;
+
+var mcOwnerOk      = 0;
+var mcOrderPostMC  = 0;
+var mcDeltaFrames  = 0;
+var lurkerKills    = 0;
+
+var norm1StasisPeak  = 0;
+var norm1MaelPeak    = 0;
+var norm2MaelPeak    = 0;
+var norm2PlaguePeak  = 0;
+var norm2EnsnarePeak = 0;
+var norm2Recalled    = 0;
+var norm2HpPreSplash = 0;
+var norm2SplashDmg   = 0;
+
+var mcStasisPeak     = 0;
+var mcMaelPeak       = 0;
+var mcPlaguePeak     = 0;
+var mcEnsnarePeak    = 0;
+var mcRecalled       = 0;
+var mcHpPreSplash    = 0;
+var mcSplashDmg      = 0;
+var mcBurrowedAfter  = 1;
+var mcStasisAfter    = 0;
+
+var errors = 0;
+var prevJ = 0;
+var prevK = 0;
+var prevL = 0;
+
+const hud = StringBuffer(1024);
+
+function setLocBox(loc, x1, y1, x2, y2) {
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnBurrow(uid, wx, wy, owner) {
+    setLocBox(LOC_WORK, wx - 16, wy - 16, wx + 16, wy + 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, uid, LOC_WORK, owner, UP_BURROW);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnEnergy(uid, wx, wy, owner) {
+    setLocBox(LOC_WORK, wx - 16, wy - 16, wx + 16, wy + 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, uid, LOC_WORK, owner, UP_ENERGY);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnInv(uid, wx, wy, owner) {
+    setLocBox(LOC_WORK, wx - 16, wy - 16, wx + 16, wy + 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, uid, LOC_WORK, owner, UP_INV);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnNormal(uid, wx, wy, owner) {
+    setLocBox(LOC_WORK, wx - 16, wy - 16, wx + 16, wy + 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnMarineProp(wx, wy, owner) {
+    setLocBox(LOC_WORK, wx - 16, wy - 16, wx + 16, wy + 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, 0, LOC_WORK, owner, UP_MARINE);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function clearArena() {
+    setLocBox(LOC_AREA, OX - 64, OY - 32, OX + 704, OY + 416);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P2);
+    RemoveUnitAt(All, "(any unit)", LOC_AREA, P3);
+}
+
+function tallyMarineKills() {
+    var i = 0;
+    while (i < marineCount) {
+        const m = marines[i];
+        if (m != 0 && T.isAlive(m) == 0) {
+            marines[i] = 0;
+            lurkerKills += 1;
+        }
+        i += 1;
+    }
+}
+
+function addMarine(sx, sy) {
+    if (marineCount < 16) {
+        const m = spawnMarineProp(OX + sx, OY + sy, P3);
+        marines[marineCount] = m;
+        marineCount += 1;
+    }
+}
+
+function orderMarinesAttack() {
+    setLocBox(LOC_SRC, OX + 450, OY + 96, OX + 600, OY + 220);
+    setLocBox(LOC_DST, OX + MC_LURK_SX - 16, OY + MC_LURK_SY - 16, OX + MC_LURK_SX + 16, OY + MC_LURK_SY + 16);
+    setcurpl(P3);
+    Order(0, P3, LOC_SRC, Attack, LOC_DST);
+    setcurpl(P1);
+}
+
+function spawnWave(waveId) {
+    tallyMarineKills();
+    if (waveId == 1) {
+        for (var i = 0; i < 5; i++) addMarine(MAR_W1_SX[i], MAR_W1_SY[i]);
+    } else if (waveId == 2) {
+        for (var i = 0; i < 5; i++) addMarine(MAR_W2_SX[i], MAR_W2_SY[i]);
+    } else if (waveId == 3) {
+        for (var i = 0; i < 4; i++) addMarine(MAR_W3_SX[i], MAR_W3_SY[i]);
+    } else if (waveId == 4) {
+        for (var i = 0; i < 2; i++) addMarine(MAR_W4_SX[i], MAR_W4_SY[i]);
+    }
+    orderMarinesAttack();
+}
+
+function setupScene(sc) {
+    scene = sc;
+    if (sc == 1) T.enableTech();
+    else         T.disableTech();
+
+    clearArena();
+
+    mcLurk  = 0;
+    norm1   = 0;
+    norm2   = 0;
+    da1     = 0;
+    arb1    = 0;
+    da2     = 0;
+    defiler = 0;
+    queen   = 0;
+    arb2    = 0;
+    tank    = 0;
+    decoy   = 0;
+    var i = 0;
+    while (i < 16) {
+        marines[i] = 0;
+        i += 1;
+    }
+    marineCount = 0;
+
+    tick             = 0;
+    cutPhase         = 1;
+    unburrowTick     = 0;
+    mcTick           = 0;
+    cut3Tick         = 0;
+    cut4Tick         = 0;
+    splashSnapTick   = 0;
+    unburrow2Seen    = 0;
+    unburrow2Done    = 0;
+    w4Spawned        = 0;
+
+    mcOwnerOk        = 0;
+    mcOrderPostMC    = 0;
+    mcDeltaFrames    = 0;
+    lurkerKills      = 0;
+
+    norm1StasisPeak  = 0;
+    norm1MaelPeak    = 0;
+    norm2MaelPeak    = 0;
+    norm2PlaguePeak  = 0;
+    norm2EnsnarePeak = 0;
+    norm2Recalled    = 0;
+    norm2HpPreSplash = 0;
+    norm2SplashDmg   = 0;
+
+    mcStasisPeak     = 0;
+    mcMaelPeak       = 0;
+    mcPlaguePeak     = 0;
+    mcEnsnarePeak    = 0;
+    mcRecalled       = 0;
+    mcHpPreSplash    = 0;
+    mcSplashDmg      = 0;
+    mcBurrowedAfter  = 1;
+    mcStasisAfter    = 0;
+    errors           = 0;
+
+    // Cut 1 actors: Red burrowed Lurker, 2 Normal standing Blue Lurkers, Blue Dark Archon (0 detectors!)
+    mcLurk = spawnBurrow(103, OX + MC_LURK_SX, OY + MC_LURK_SY, P2);
+    norm1  = spawnNormal(103, OX + NORM1_SX,   OY + NORM1_SY,   P1);
+    norm2  = spawnNormal(103, OX + NORM2_SX,   OY + NORM2_SY,   P1);
+    da1    = spawnEnergy(63,  OX + DA1_SX - 32, OY + DA1_SY,    P1);
+
+    // Pre-align DA1 facing dead-on East toward MC_LURK so Mind Control casts on its very first order tick
+    setLocBox(LOC_SRC, OX + DA1_SX - 56, OY + DA1_SY - 24, OX + DA1_SX - 8, OY + DA1_SY + 24);
+    setLocBox(LOC_DST, OX + DA1_SX - 4,  OY + DA1_SY - 4,  OX + DA1_SX + 4, OY + DA1_SY + 4);
+    setcurpl(P1);
+    Order(63, P1, LOC_SRC, Move, LOC_DST);
+
+    SetDeaths(P8, SetTo, 0, 200);
+    SetDeaths(P8, SetTo, sc, 201);
+    SetDeaths(P8, SetTo, T.getPatchedByte(), 224);
+    SetDeaths(P8, SetTo, resetCount, 225);
+    SetDeaths(P8, SetTo, 1, 226);
+    SetDeaths(P8, SetTo, errors, 227);
+
+    setcurpl(P1);
+    setLocBox(LOC_WORK, CAM_X - 8, CAM_Y - 8, CAM_X + 8, CAM_Y + 8);
+    CenterView(LOC_WORK);
+}
+
+function initStage() {
+    T.initTech();
+
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P3, Enemy);
+    setcurpl(P2);
+    // Asymmetric alliance: P2 views P1 as Ally so burrowed P2 Lurker never shoots Norm1/Norm2/DA1 before Unburrow,
+    // while P1 still views P2 as Enemy so Dark Archon Mind Control targets it cleanly!
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P3, Ally);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P1);
+
+    // Offscreen invincible buildings (prevent victory/defeat) + far-outside revealers (no detector!)
+    spawnInv(109, 160, 160, P1);
+    spawnInv(109, 288, 160, P2);
+    spawnInv(109, 416, 160, P3);
+    spawnInv(101, OX + 200, OY - 64, P1);
+    spawnInv(101, OX + 440, OY - 64, P1);
+    spawnInv(101, OX + 200, OY + 448, P1);
+    spawnInv(101, OX + 440, OY + 448, P1);
+    spawnInv(101, OX + 320, OY - 64, P2);
+    spawnInv(101, OX + 320, OY + 448, P2);
+    spawnInv(101, OX + 320, OY - 64, P3);
+
+    bootTick = 0;
+    aiStarted = 0;
+    setcurpl(P1);
+    setLocBox(LOC_WORK, CAM_X - 8, CAM_Y - 8, CAM_X + 8, CAM_Y + 8);
+    CenterView(LOC_WORK);
+}
+
+function observe() {
+    tallyMarineKills();
+
+    var curBur = 0;
+    var curClk = 0;
+    if (T.isAlive(mcLurk) != 0) {
+        curBur = T.isBurrowed(mcLurk);
+        curClk = T.isCloaked(mcLurk);
+
+        const st  = T.getStasis(mcLurk);
+        const ml  = T.getMaelstrom(mcLurk);
+        const pl  = T.getPlague(mcLurk);
+        const en  = T.getEnsnare(mcLurk);
+        const mx  = T.getPosX(mcLurk);
+
+        if (unburrow2Done == 0) {
+            if (st > mcStasisPeak)  mcStasisPeak  = st;
+            if (ml > mcMaelPeak)    mcMaelPeak    = ml;
+            if (pl > mcPlaguePeak)  mcPlaguePeak  = pl;
+            if (en > mcEnsnarePeak) mcEnsnarePeak = en;
+            if (mx < OX + 220)      mcRecalled    = 1;
+        } else {
+            mcBurrowedAfter = curBur;
+            if (st > mcStasisAfter) mcStasisAfter = st;
+        }
+
+        if (unburrow2Seen == 1 && curBur == 0) {
+            unburrow2Done = 1;
+            mcBurrowedAfter = 0;
+        }
+    } else if (unburrow2Done == 1) {
+        errors += 1;
+    }
+
+    if (T.isAlive(norm1) != 0) {
+        const s1 = T.getStasis(norm1);
+        const m1 = T.getMaelstrom(norm1);
+        if (s1 > norm1StasisPeak) norm1StasisPeak = s1;
+        if (m1 > norm1MaelPeak)   norm1MaelPeak   = m1;
+    }
+
+    if (T.isAlive(norm2) != 0) {
+        const m2 = T.getMaelstrom(norm2);
+        const p2 = T.getPlague(norm2);
+        const e2 = T.getEnsnare(norm2);
+        const x2 = T.getPosX(norm2);
+        if (m2 > norm2MaelPeak)    norm2MaelPeak    = m2;
+        if (p2 > norm2PlaguePeak)  norm2PlaguePeak  = p2;
+        if (e2 > norm2EnsnarePeak) norm2EnsnarePeak = e2;
+        if (x2 < OX + 220)         norm2Recalled    = 1;
+    }
+
+    // Export clean telemetry to P8 Deaths 201..227
+    SetDeaths(P8, SetTo, scene,             201);
+    SetDeaths(P8, SetTo, mcOwnerOk,         202);
+    SetDeaths(P8, SetTo, curBur,            203);
+    SetDeaths(P8, SetTo, curClk,            204);
+    SetDeaths(P8, SetTo, mcOrderPostMC,     205);
+    SetDeaths(P8, SetTo, mcDeltaFrames,     206);
+    SetDeaths(P8, SetTo, lurkerKills,       207);
+    SetDeaths(P8, SetTo, norm1StasisPeak,   208);
+    SetDeaths(P8, SetTo, norm1MaelPeak,     209);
+    SetDeaths(P8, SetTo, norm2MaelPeak,     210);
+    SetDeaths(P8, SetTo, norm2PlaguePeak,   211);
+    SetDeaths(P8, SetTo, norm2EnsnarePeak,  212);
+    SetDeaths(P8, SetTo, norm2Recalled,     213);
+    SetDeaths(P8, SetTo, norm2SplashDmg,    214);
+    SetDeaths(P8, SetTo, mcStasisPeak,      215);
+    SetDeaths(P8, SetTo, mcMaelPeak,        216);
+    SetDeaths(P8, SetTo, mcPlaguePeak,      217);
+    SetDeaths(P8, SetTo, mcEnsnarePeak,     218);
+    SetDeaths(P8, SetTo, mcRecalled,        219);
+    SetDeaths(P8, SetTo, mcSplashDmg,       220);
+    SetDeaths(P8, SetTo, unburrow2Seen,     221);
+    SetDeaths(P8, SetTo, mcBurrowedAfter,   222);
+    SetDeaths(P8, SetTo, mcStasisAfter,     223);
+    SetDeaths(P8, SetTo, T.getPatchedByte(), 224);
+    SetDeaths(P8, SetTo, resetCount,        225);
+    SetDeaths(P8, SetTo, cutPhase,          226);
+    SetDeaths(P8, SetTo, errors,            227);
+}
+
+function stepStage() {
+    bootTick += 1;
+    if (aiStarted == 0) {
+        if (bootTick == 2) {
+            setcurpl(P2);
+            RunAIScript("Zerg Campaign Easy");
+            setcurpl(P1);
+        }
+        if (bootTick == 4) {
+            aiStarted = 1;
+            setupScene(1);
+        }
+        return;
+    }
+
+    tick += 1;
+
+    // Hotkey edge detection: [J] Standing Lurker, [K] Vanilla Control, [L] Reset
+    const jNow = bread(VK_ARRAY + KEY_J);
+    const kNow = bread(VK_ARRAY + KEY_K);
+    const lNow = bread(VK_ARRAY + KEY_L);
+    if (jNow != 0 && prevJ == 0) {
+        resetCount += 1;
+        setupScene(1);
+        prevJ = jNow;
+        return;
+    }
+    if (kNow != 0 && prevK == 0) {
+        resetCount += 1;
+        setupScene(2);
+        prevK = kNow;
+        return;
+    }
+    if (lNow != 0 && prevL == 0) {
+        resetCount += 1;
+        setupScene(scene);
+        prevL = lNow;
+        return;
+    }
+    prevJ = jNow;
+    prevK = kNow;
+    prevL = lNow;
+
+    // Cut 1: trigger Red burrowed Lurker to Unburrow at tick == 28 (after DA1 finishes East align!)
+    if (tick == 28 && T.isAlive(mcLurk) != 0) {
+        setLocBox(LOC_SRC, OX + MC_LURK_SX - 48, OY + MC_LURK_SY - 48, OX + MC_LURK_SX + 48, OY + MC_LURK_SY + 48);
+        setLocBox(LOC_DST, OX + MC_LURK_SX + 96, OY + MC_LURK_SY - 16, OX + MC_LURK_SX + 128, OY + MC_LURK_SY + 16);
+        setcurpl(P2);
+        Order(103, P2, LOC_SRC, Move, LOC_DST);
+        setcurpl(P1);
+    }
+
+    // Monitor Cut 1 unburrow & Mind Control hit
+    if (T.isAlive(mcLurk) != 0) {
+        const ord = T.getOrder(mcLurk);
+        const own = T.getOwner(mcLurk);
+        const clk = T.isCloaked(mcLurk);
+
+        if (ord == 118 && unburrowTick == 0) {
+            unburrowTick = tick;
+        }
+        if (ord == 118 && clk == 0 && mcTick == 0) {
+            SetDeaths(P8, SetTo, 1, 200);
+        }
+
+        if (own == 0 && mcTick == 0) {
+            mcTick = tick;
+            mcOwnerOk = 1;
+            mcOrderPostMC = ord;
+            mcDeltaFrames = mcTick - unburrowTick;
+            cutPhase = 2;
+        }
+
+        // Detect Cut 5 second Unburrow order (after Cut 4)
+        if (cutPhase >= 4 && ord == 118 && unburrow2Seen == 0) {
+            unburrow2Seen = 1;
+            cutPhase = 5;
+        }
+    }
+
+    // Cut 2: spawn 10 Red Marines in two 5-Marine piercing lines (mcTick + 4 and mcTick + 44)
+    if (mcTick != 0 && tick == mcTick + 4) {
+        spawnWave(1);
+    }
+    if (mcTick != 0 && tick == mcTick + 44) {
+        spawnWave(2);
+    }
+
+    // Cut 3 setup (mcTick + 90): spawn Arbiter1 (Stasis) + DarkArchon2 (Maelstrom) + 4 Red Marines
+    if (mcTick != 0 && tick == mcTick + 90) {
+        cutPhase = 3;
+        cut3Tick = tick;
+        setLocBox(LOC_AREA, OX, OY, OX + 640, OY + 384);
+        ModifyUnitHitPoints(All, 103, P1, LOC_AREA, 100);
+        arb1 = spawnEnergy(71, OX + ARB1_SX, OY + ARB1_SY, P1);
+        da2  = spawnEnergy(63, OX + DA2_SX,  OY + DA2_SY,  P1);
+        spawnWave(3);
+    }
+
+    // Cut 4 setup (mcTick + 174): spawn Defiler (Plague), Queen (Ensnare), Arbiter2 (Recall),
+    // Siege Tank (Siege Mode = 30), and friendly P1 Marine decoy at (320, 172)
+    if (mcTick != 0 && tick == mcTick + 174) {
+        cutPhase = 4;
+        cut4Tick = tick;
+        // Finalize Cut 2-3 kills cleanly BEFORE removing any remaining stray P3 marines
+        tallyMarineKills();
+        var k = 0;
+        while (k < 16) {
+            marines[k] = 0;
+            k += 1;
+        }
+        marineCount = 0;
+        setLocBox(LOC_AREA, OX, OY, OX + 640, OY + 384);
+        RemoveUnitAt(All, 0, LOC_AREA, P3);
+        ModifyUnitHitPoints(All, 103, P1, LOC_AREA, 100);
+
+        defiler = spawnEnergy(46, OX + DEF_SX,   OY + DEF_SY,   P1);
+        queen   = spawnEnergy(45, OX + QN_SX,    OY + QN_SY,    P1);
+        arb2    = spawnEnergy(71, OX + ARB2_SX,  OY + ARB2_SY,  P1);
+        tank    = spawnNormal(30, OX + TANK_SX,  OY + TANK_SY,  P1);
+        decoy   = spawnMarineProp(OX + DECOY_SX, OY + DECOY_SY, P1);
+
+        if (T.isAlive(norm2) != 0)  norm2HpPreSplash = T.getHp(norm2);
+        if (T.isAlive(mcLurk) != 0) mcHpPreSplash    = T.getHp(mcLurk);
+        splashSnapTick = tick;
+    }
+
+    // Measure Siege Tank splash impact right when decoy dies
+    if (splashSnapTick != 0 && decoy != 0 && T.isAlive(decoy) == 0 && norm2SplashDmg == 0) {
+        if (T.isAlive(norm2) != 0) {
+            const cur2 = T.getHp(norm2);
+            if (norm2HpPreSplash > cur2) norm2SplashDmg = norm2HpPreSplash - cur2;
+        }
+        if (T.isAlive(mcLurk) != 0) {
+            const curM = T.getHp(mcLurk);
+            if (mcHpPreSplash > curM) mcSplashDmg = mcHpPreSplash - curM;
+            else                      mcSplashDmg = 0;
+        }
+        decoy = 0;
+    }
+
+    // Cut 5-6: once 2nd Unburrow finishes (burrowed == 0), keep MC Lurker healthy at 100% HP and spawn 2 Red Marines (no more spines!) -> ready for finale Stasis
+    if (unburrow2Done == 1 && w4Spawned == 0) {
+        w4Spawned = 1;
+        cutPhase = 6;
+        setLocBox(LOC_WORK, OX + MC_LURK_SX - 32, OY + MC_LURK_SY - 32, OX + MC_LURK_SX + 32, OY + MC_LURK_SY + 32);
+        ModifyUnitHitPoints(All, 103, P1, LOC_WORK, 100);
+        spawnWave(4);
+    }
+
+    observe();
+}
+
+function drawHud() {
+    var burNow = 0;
+    if (T.isAlive(mcLurk) != 0) burNow = T.isBurrowed(mcLurk);
+    var frozenFin = 0;
+    if (mcStasisAfter > 0) frozenFin = 1;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 1) {
+        if (cutPhase <= 2) {
+            hud.printfAt(9, "\x03Standing MC Lurker\x04 | Burrowed: \x07{}\x04 | Spine Kills: \x07{}", burNow, lurkerKills);
+        } else if (cutPhase <= 4) {
+            hud.printfAt(9, "\x035-Spell & Splash Test\x04 | Normal Hit vs \x07MC Standing: 0 Effect\x04 | Kills: \x07{}", lurkerKills);
+        } else {
+            hud.printfAt(9, "\x032nd Unburrow Finale\x04 | Burrowed: \x07{}\x04 | Finale Frozen: \x07{}", mcBurrowedAfter, frozenFin);
+        }
+        hud.printAt(10, "\x07[J] Standing Lurker   \x04[K] Vanilla Control   \x04[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Vanilla Control\x04 | Unburrow Protected | Burrowed: \x07{}", burNow);
+        hud.printAt(10, "\x04[J] Standing Lurker   \x07[K] Vanilla Control   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,8 @@
+[main]
+input: order66-vampiric-enemy-mana-shield-siphon-base.scx
+output: order66-vampiric-enemy-mana-shield-siphon.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

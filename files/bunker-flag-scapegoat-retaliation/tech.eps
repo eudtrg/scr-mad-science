@@ -1,0 +1,55 @@
+// Scapegoat artillery via bunker-occupant flag on a turreted chassis (one-time setup, zero per-frame loop).
+//
+// Setting the InBuilding status bit (0x20) and Connected Unit pointer on a turreted chassis
+// (such as a Siege Mode tank body) redirects hit-reaction retaliation to the connected third-party
+// unit, while leaving the turret subunit's status flags untouched:
+//   - The turret fires normally without touching bunker muzzle-overlay lookup on the connected unit,
+//     avoiding any null attack-overlay crash regardless of which unit type is framed.
+//   - Projectile creation still records the parent chassis as the bullet's source unit.
+//   - On impact, the hit-reaction handler checks the attacker's InBuilding bit, swaps attacker to
+//     attacker's Connected Unit, and broadcasts that scapegoat as the auto-target to the victim and
+//     every allied defender within +/-96 px.
+// Clear both fields before the scapegoat dies or on scene reset so no dangling pointer can remain.
+
+const FLAG_IN_BUILDING       = 0x00000020;
+const CLEAR_IN_BUILDING_MASK = 0xFFFFFFDF;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// One-time setup on a turreted chassis: frame `scapegoat` as the apparent bunker attacker.
+// Never modifies the turret subunit's status flags.
+function armScapegoat(tankBody, scapegoat) {
+    if (!isAliveUnit(tankBody) || !isAliveUnit(scapegoat)) return 0;
+    var turret = dwread(tankBody + 0x70);
+    if (turret == 0) return 0;
+    dwwrite(tankBody + 0x80, scapegoat);
+    dwwrite(tankBody + 0xDC, dwread(tankBody + 0xDC) | FLAG_IN_BUILDING);
+    return 1;
+}
+
+// Safe cleanup before scapegoat death or arena reset to prevent dangling Connected Unit pointers.
+function disarmScapegoat(tankBody) {
+    if (tankBody == 0) return 0;
+    if (dwread(tankBody + 0x0C) != 0) {
+        dwwrite(tankBody + 0xDC, dwread(tankBody + 0xDC) & CLEAR_IN_BUILDING_MASK);
+        dwwrite(tankBody + 0x80, 0);
+    }
+    return 1;
+}
+
+// Returns 1 when chassis carries InBuilding + scapegoat link and turret subunit stays clean.
+function isScapegoatArmed(tankBody, scapegoat) {
+    if (!isAliveUnit(tankBody) || !isAliveUnit(scapegoat)) return 0;
+    var turret = dwread(tankBody + 0x70);
+    if (turret == 0) return 0;
+    if ((dwread(tankBody + 0xDC) & FLAG_IN_BUILDING) == 0) return 0;
+    if (dwread(tankBody + 0x80) != scapegoat) return 0;
+    if ((dwread(turret + 0xDC) & FLAG_IN_BUILDING) != 0) return 0;
+    return 1;
+}

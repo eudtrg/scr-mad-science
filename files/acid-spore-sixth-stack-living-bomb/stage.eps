@@ -1,0 +1,339 @@
+// Two panels at once, same units and same shots on both sides.
+//   Left : the Battlecruiser is under an order outside the seven patched ones, so its fuse casts nothing
+//   Right: the Battlecruiser idles as usual, so its fuse casts the suicide blast
+//   [J] six spores   [K] five spores   [L] reset
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_ROOM = $L("Location 3");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const PLAYER_T  = 0x57EEE8;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const UID_BOSS     = 12;      // Battlecruiser
+const UID_GUARD    = 43;      // Mutalisk
+const UID_SHOOTER  = 62;      // Devourer
+const UID_VESSEL   = 9;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+const ORD_GUARD       = 2;
+const ORD_ATTACK_UNIT = 10;
+const ORD_NOTHING     = 23;   // not one of the seven patched orders
+const ORD_MATRIX      = 141;
+const INVINCIBLE      = 0x04000000;
+
+const CAM_X = 1040;
+const CAM_Y = 992;
+const ROW_Y = 940;
+
+const SIDES    = 2;
+const BOSS_X   = [890, 1226];
+const GUARDS   = 6;
+const GUARD_DX = [-36, 36, 97, 97, 36, -36];      // about 100 px from the Battlecruiser
+const GUARD_DY = [-94, -94, -34, 34, 94, 94];
+const SHOOTERS = 3;
+const SHOOT_DX = [-142, -142, -142];              // outside the 112 px blast
+const SHOOT_DY = [-62, 0, 62];
+
+const REST      = 48;         // ticks an old run gets to finish its shots after a reset
+const FIRE_AT   = 16;         // ticks between "ready" and the first volley
+const AFTERMATH = 108;        // ticks to watch after the blast, or after the fuse should have ended
+const FUSE      = 62;         // ticks from the sixth spore to the blast
+const LIMIT     = 420;
+
+const hud     = StringBuffer(1024);
+const bossU   = EUDArray(SIDES);
+const bossHp  = EUDArray(SIDES);    // last seen while alive, then 0
+const spores  = EUDArray(SIDES);    // last seen while alive
+const matrix  = EUDArray(SIDES);    // last seen while alive
+const lastHp  = EUDArray(SIDES);    // health on the last living tick
+const order   = EUDArray(SIDES);    // order on the last living tick
+const fullAt  = EUDArray(SIDES);    // tick of the last wanted spore
+const deadAt  = EUDArray(SIDES);
+const guardsN = EUDArray(SIDES);
+const guardSp = EUDArray(SIDES);    // most spores ever seen on a Mutalisk
+const guardU  = EUDArray(12);
+const shootU  = EUDArray(6);
+const shotsN  = EUDArray(6);
+const lastCd  = EUDArray(6);
+
+var tick, scene, sTick, phase, ready, done, errors, camLeft, resets, restoredOk, startAt;
+var prevJ, prevK, prevL, wanted, shotsAll, shootersN, endTick, earlyDeath, blastAt;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function faceTo(u, dir) {
+    if (u == 0) return;
+    bwrite(u + 0x21, dir);
+    bwrite(u + 0x23, dir);
+}
+
+function giveOrder(u, ord, x, y, target) {
+    if (T.isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function dismissVessels() {
+    setloc(LOC_ROOM, 0, 400, 2048, 1200);
+    RemoveUnitAt(All, UID_VESSEL, LOC_ROOM, P2);
+}
+
+function clearArena() {
+    dismissVessels();
+    RemoveUnitAt(All, UID_BOSS, LOC_ROOM, P2);
+    RemoveUnitAt(All, UID_GUARD, LOC_ROOM, P2);
+    RemoveUnitAt(All, UID_SHOOTER, LOC_ROOM, P1);
+    for (var s = 0; s < SIDES; s++) {
+        bossU[s] = 0; bossHp[s] = 0; spores[s] = 0; matrix[s] = 0; lastHp[s] = 0; order[s] = 0;
+        fullAt[s] = 0; deadAt[s] = 0; guardsN[s] = 0; guardSp[s] = 0;
+    }
+    for (var i = 0; i < 12; i++) guardU[i] = 0;
+    for (var k = 0; k < 6; k++) { shootU[k] = 0; shotsN[k] = 0; lastCd[k] = 0; }
+}
+
+function beginScene(n) {
+    clearArena();
+    T.restoreAll();
+    if (T.isRestored()) restoredOk += 1;
+    T.enableLivingBomb();
+    scene = n;
+    wanted = 6;
+    if (n == 2) wanted = 5;
+    phase = 0; ready = 0; done = 0; sTick = 0;
+    shotsAll = 0; shootersN = 0; endTick = 0; earlyDeath = 0; blastAt = 0;
+    startAt = tick + REST;
+    camLeft = 4;
+    aimCamera();
+}
+
+function populate() {
+    for (var s = 0; s < SIDES; s++) {
+        var bx = BOSS_X[s];
+        var b = spawnU(UID_BOSS, P2, bx, ROW_Y);
+        bossU[s] = b;
+        faceTo(b, 192);
+        for (var i = 0; i < GUARDS; i++) {
+            var g = spawnU(UID_GUARD, P2, bx + GUARD_DX[i], ROW_Y + GUARD_DY[i]);
+            guardU[s * GUARDS + i] = g;
+            faceTo(g, 192);
+        }
+        for (var k = 0; k < SHOOTERS; k++) {
+            var d = spawnU(UID_SHOOTER, P1, bx + SHOOT_DX[k], ROW_Y + SHOOT_DY[k]);
+            shootU[s * SHOOTERS + k] = d;
+            faceTo(d, 64);
+        }
+        // The shield comes from a real Science Vessel above the screen, sent away afterwards.
+        var v = spawnU(UID_VESSEL, P2, bx, ROW_Y - 260);
+        if (v != 0) wwrite(v + 0xA2, 200 * 256);
+        giveOrder(v, ORD_MATRIX, bx, ROW_Y, b);
+    }
+}
+
+function watchUnits() {
+    shootersN = 0;
+    for (var s = 0; s < SIDES; s++) {
+        var b = bossU[s];
+        if (T.isAlive(b)) {
+            bossHp[s] = dwread(b + 0x08) / 256;
+            lastHp[s] = bossHp[s];
+            spores[s] = T.sporeCount(b);
+            matrix[s] = wread(b + 0x112) / 256;
+            order[s] = bread(b + 0x4D);
+            if (fullAt[s] == 0 && spores[s] >= wanted) fullAt[s] = sTick;
+        } else if (deadAt[s] == 0) {
+            bossHp[s] = 0;
+            deadAt[s] = sTick;
+            blastAt = sTick;
+            if (fullAt[s] == 0) earlyDeath += 1;
+        }
+        var n = 0;
+        for (var i = 0; i < GUARDS; i++) {
+            var g = guardU[s * GUARDS + i];
+            if (T.isAlive(g) == 0) continue;
+            n += 1;
+            var c = T.sporeCount(g);
+            if (c > guardSp[s]) guardSp[s] = c;
+        }
+        guardsN[s] = n;
+        if (n < GUARDS && deadAt[s] == 0) earlyDeath += 1;
+        for (var k = 0; k < SHOOTERS; k++) {
+            if (T.isAlive(shootU[s * SHOOTERS + k])) shootersN += 1;
+        }
+    }
+}
+
+// Each Devourer fires twice at its natural pace, then holds. In the five-spore run the last one fires once.
+function stepShooters() {
+    for (var i = 0; i < 6; i++) {
+        var d = shootU[i];
+        if (T.isAlive(d) == 0) continue;
+        var cd = bread(d + 0x56);
+        if (cd > lastCd[i] + 20) { shotsN[i] += 1; shotsAll += 1; }
+        lastCd[i] = cd;
+        var quota = 2;
+        if (wanted == 5 && (i == 2 || i == 5)) quota = 1;
+        if (shotsN[i] >= quota && cd < 50 && bread(d + 0x4D) == ORD_ATTACK_UNIT) {
+            giveOrder(d, ORD_GUARD, 0, 0, 0);
+        }
+    }
+}
+
+function stepRun() {
+    sTick += 1;
+    watchUnits();
+    if (sTick == FIRE_AT) {
+        for (var i = 0; i < 6; i++) {
+            var s = i / SHOOTERS;
+            giveOrder(shootU[i], ORD_ATTACK_UNIT, BOSS_X[s], ROW_Y, bossU[s]);
+        }
+    }
+    if (sTick > FIRE_AT) stepShooters();
+    if (done != 0) return;
+    if (fullAt[0] != 0 && fullAt[1] != 0) {
+        var last = fullAt[0];
+        if (fullAt[1] > last) last = fullAt[1];
+        if (sTick >= last + FUSE + AFTERMATH) { done = 1; endTick = sTick; return; }
+    }
+    if (sTick >= LIMIT) { errors += 1; done = 2; endTick = sTick; }
+}
+
+// =========================================================================
+function initStage() {
+    T.backupOriginals();
+    bwrite(PLAYER_T + 36, 2);
+
+    for (var i = 0; i < 5; i++) {
+        var x = 720 + 160 * i;
+        boxLoc(LOC_WORK, x,  700, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 1160, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    makeInvincible(spawnU(UID_DEPOT, P1, 256, 1664));
+    makeInvincible(spawnU(UID_DEPOT, P2, 512, 1664));
+
+    // Nobody fights on their own: only the shots ordered by the stage are fired.
+    setcurpl(0);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(1);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(0);
+    beginScene(1);
+    startAt = 0;
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var j = 0;
+    var k = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_J) != 0) j = 1;
+    if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (j != 0 && prevJ == 0) beginScene(1);
+    else if (k != 0 && prevK == 0) beginScene(2);
+    else if (l != 0 && prevL == 0) { resets += 1; beginScene(scene); }
+    prevJ = j; prevK = k; prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (phase == 0) {
+        if (tick >= startAt) { populate(); phase = 1; startAt = tick; }
+    } else if (phase == 1) {
+        watchUnits();
+        if (matrix[0] >= 200 && matrix[1] >= 200) {
+            dismissVessels();
+            giveOrder(bossU[0], ORD_NOTHING, 0, 0, 0);
+            phase = 2;
+            ready = scene;
+        } else if (tick > startAt + 160) {
+            errors += 1; phase = 3; done = 2;
+        }
+    } else if (phase == 2) {
+        stepRun();
+    }
+}
+
+function observe() {
+    var fuseTicks = 0;
+    if (deadAt[1] != 0) fuseTicks = deadAt[1] - fullAt[1];
+    SetDeaths(P8, SetTo, tick,                    200);
+    SetDeaths(P8, SetTo, scene,                   201);
+    SetDeaths(P8, SetTo, ready,                   202);
+    SetDeaths(P8, SetTo, sTick,                   203);
+    SetDeaths(P8, SetTo, done,                    204);
+    SetDeaths(P8, SetTo, spores[0],               205);
+    SetDeaths(P8, SetTo, spores[1],               206);
+    SetDeaths(P8, SetTo, T.isAlive(bossU[0]),     207);
+    SetDeaths(P8, SetTo, T.isAlive(bossU[1]),     208);
+    SetDeaths(P8, SetTo, guardsN[0],              209);
+    SetDeaths(P8, SetTo, guardsN[1],              210);
+    SetDeaths(P8, SetTo, lastHp[0],               211);
+    SetDeaths(P8, SetTo, lastHp[1],               212);
+    SetDeaths(P8, SetTo, matrix[0],               213);
+    SetDeaths(P8, SetTo, matrix[1],               214);
+    SetDeaths(P8, SetTo, guardSp[0],              215);
+    SetDeaths(P8, SetTo, guardSp[1],              216);
+    SetDeaths(P8, SetTo, fuseTicks,               217);
+    SetDeaths(P8, SetTo, order[0],                218);
+    SetDeaths(P8, SetTo, order[1],                219);
+    SetDeaths(P8, SetTo, T.fuseWeapon(bossU[0]),  220);
+    SetDeaths(P8, SetTo, T.fuseWeapon(bossU[1]),  221);
+    SetDeaths(P8, SetTo, shootersN,               222);
+    SetDeaths(P8, SetTo, shotsAll,                223);
+    SetDeaths(P8, SetTo, earlyDeath,              224);
+    SetDeaths(P8, SetTo, restoredOk,              225);
+    SetDeaths(P8, SetTo, resets,                  226);
+    SetDeaths(P8, SetTo, errors,                  227);
+}
+
+// Both lines stay under 85 characters, so they never wrap onto the playfield.
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x03Spores \x04L {} R {} | \x03Battlecruiser HP \x04L {} R {} | \x03Mutalisks \x04L {} R {}",
+        spores[0], spores[1], bossHp[0], bossHp[1], guardsN[0], guardsN[1]);
+    if (scene == 1) {
+        hud.printAt(10, "\x07[J] 6 spores  \x04[K] 5 spores  [L] Reset | Left: fuse empty  \x07Right: fuse loaded");
+    } else {
+        hud.printAt(10, "\x04[J] 6 spores  \x07[K] 5 spores  \x04[L] Reset | Left: fuse empty  \x07Right: fuse loaded");
+    }
+    setcurpl(cp);
+}

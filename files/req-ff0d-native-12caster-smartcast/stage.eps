@@ -1,0 +1,391 @@
+// Three snow arenas. In a solo game H compares stock (left) and smart
+// (right). In LAN the left formation belongs to P2 for cross-selection.
+// J and K have a second arena 672 px west so both players have fresh targets.
+import tech as T;
+import sync as C;
+
+const LOC_WORK = $L("Location 1");
+const NEXT_UNIT = 0x628438;
+const TOP = [324, 900, 1476];
+const LEFT = 720;
+const HUD = StringBuffer(1024);
+const stockU = EUDArray(12);
+const stockO = EUDArray(12);
+const squad = EUDArray(24);
+const foes = EUDArray(72);
+const front = EUDArray(4);
+const matrices = EUDArray(2);
+const plagued = EUDArray(12);
+const frozen = EUDArray(12);
+const effects = EUDArray(2);
+const stasis = EUDArray(2);
+const hx = [398, 494, 590, 398, 494, 590];
+const hy = [56, 56, 56, 124, 124, 124];
+const dx = [-13, 13, -13, 13, -32, 32];
+const dy = [-13, -13, 13, 13, 0, 0];
+const TYPES = [67, 12, 9, 46, 71, 66];
+var tick, scene, ready, camLeft, anchorU, errors, resets, stock0;
+var stockCasts, stockPeak, stockMove, wasted, checkedStock, checkedPatch, checkedButtons;
+var probes, leaks, two, sceneClock, reloadCheck;
+
+function box(x, y) { setloc(LOC_WORK, x - 4, y - 4, x + 4, y + 4); }
+
+function aimCamera() {
+    const cp = getcurpl();
+    box(1040, TOP[scene - 1] + 192);
+    setcurpl(P1);
+    CenterView(LOC_WORK);
+    if (two) {
+        if (scene != 1) box(368, TOP[scene - 1] + 192);
+        setcurpl(P2);
+        CenterView(LOC_WORK);
+    }
+    setcurpl(cp);
+}
+
+function spawn(uid, owner, x, y) {
+    box(x, y);
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid || bread(u + 0x4C) != owner) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function depot(p) {
+    const u = spawn(109, p, 240 + 192 * p, 144);
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x04000000);
+    return u;
+}
+
+function caster(p, uid, x, y, mana) {
+    const u = spawn(uid, p, x, y);
+    if (u == 0) return 0;
+    wwrite(u + 0xA2, mana * 256);
+    dwwrite(u + 0x34, 450);
+    if (scene != 1) wwrite(u + 0x94, T.MIXED_CARD);
+    return u;
+}
+
+function clearArena() {
+    // Release locks while units and reuse tags are still valid.
+    T.disable();
+    checkedStock = T.isStock();
+    if (checkedStock && T.buttonsAre(T.ASK_LEAD)) resets += 1;
+    else errors += 1;
+    checkedPatch = 0; checkedButtons = 0;
+    for (var p = 0; p <= two; p++) {
+        for (var j = 0; j < 6; j++) RemoveUnit(TYPES[j], p);
+        matrices[p] = 0; effects[p] = 0; stasis[p] = 0;
+    }
+    RemoveUnit(37, P3);
+    RemoveUnit(38, P3);
+    RemoveUnit(39, P3);
+    for (var i = 0; i < 12; i++) {
+        stockU[i] = 0; stockO[i] = 0;
+        plagued[i] = 0; frozen[i] = 0;
+    }
+    for (var k = 0; k < 72; k++) foes[k] = 0;
+    stockCasts = 0; stockPeak = 0; stockMove = 0; wasted = 0;
+    T.resetStats();
+}
+
+function activate() {
+    if (T.active != 0) return;
+    if (T.enable(anchorU, scene) == 0) { errors += 1; return; }
+    checkedStock = T.isStock();
+    checkedPatch = T.isPatched();
+    checkedButtons = T.buttonsAre(T.ASK_ANY);
+    if (checkedStock || checkedPatch == 0 || checkedButtons == 0) errors += 1;
+    reloadCheck = 2;
+}
+
+function stormArena() {
+    const y = TOP[0];
+    for (var i = 0; i < 12; i++) {
+        // The highest energy starts on the far right, opposite the first click.
+        squad[i] = caster(0, 67, LEFT + 351 + 24 * i, y + 220, 80 + 2 * i);
+        if (two) squad[12 + i] = caster(1, 67, LEFT + 21 + 24 * i, y + 220, 80 + 2 * i);
+        else stockU[i] = caster(0, 67, LEFT + 20 + 25 * (i % 6), y + 205 + 25 * (i / 6), 95);
+    }
+    for (var g = 0; g < 6; g++) {
+        for (var k = 0; k < 6; k++) {
+            var uid = 38;
+            if (k >= 4) uid = 37;
+            const x = LEFT + hx[g] + dx[k];
+            const v = y + hy[g] + dy[k];
+            foes[6 * g + k] = spawn(uid, P3, x, v);
+            foes[36 + 6 * g + k] = spawn(uid, P3, x - 338, v);
+        }
+    }
+}
+
+function mixedArena(p, x, y) {
+    const s = 12 * p;
+    const f = 36 * p;
+    for (var i = 0; i < 4; i++) {
+        const col = x + 96 + 146 * i;
+        squad[s + i] = caster(p, 67, col - 30, y + 170, 88 + i);
+        squad[s + 4 + i] = caster(p, 9, col + 14, y + 150, 118 + i);
+        squad[s + 8 + i] = caster(p, 12, col + 34, y + 194, 165 + i);
+        foes[f + i] = spawn(39, P3, x + 92 + 152 * i, y + 44);
+    }
+    // Two friendly Dragoons outside the drag box, one Matrix each.
+    front[p * 2] = spawn(66, p, x + 168, y + 94);
+    front[p * 2 + 1] = spawn(66, p, x + 472, y + 94);
+}
+
+function swarmArena(p, x, y) {
+    for (var g = 0; g < 6; g++) {
+        const col = x + 70 + g * 100;
+        const s = 12 * p + g;
+        squad[s] = caster(p, 46, col - 15, y + 178, 165 + g);
+        squad[s + 6] = caster(p, 71, col + 15, y + 216, 110 + g);
+        const f = p * 36 + g * 6;
+        foes[f] = spawn(39, P3, col, y + 68);
+        foes[f + 1] = spawn(38, P3, col - 36, y + 48);
+        foes[f + 2] = spawn(38, P3, col + 36, y + 48);
+        foes[f + 3] = spawn(38, P3, col - 36, y + 88);
+        foes[f + 4] = spawn(38, P3, col + 36, y + 88);
+    }
+}
+
+function startScene(n) {
+    ready = 0;
+    clearArena();
+    scene = n;
+    if (n == 1) probes = 0;   // leaks and errors stay latched across LAN rounds
+    sceneClock = 0;
+    camLeft = 4;
+    aimCamera();
+    if (scene == 1) stormArena();
+    else {
+        activate();
+        for (var p = 0; p <= two; p++) {
+            const x = LEFT - 672 * p;
+            const y = TOP[scene - 1];
+            if (n == 2) mixedArena(p, x, y);
+            else swarmArena(p, x, y);
+        }
+    }
+    reloadCheck = 2;
+}
+
+// A global table switch is safe only for the solo stock comparison.
+// A foreign selection never controls the switch, even on the first frame.
+function chooseRules() {
+    if (scene != 1) return;
+    for (var p = 0; p <= two; p++) {
+        const u = dwread(T.SELECTED + p * 48);
+        if (T.owned(u, p) == 0) continue;
+        for (var i = 0; i < 12; i++) {
+            if (u == squad[12 * p + i]) { activate(); return; }
+            if (two == 0 && u == stockU[i] && T.active) {
+                T.disable();
+                checkedStock = T.isStock();
+                checkedPatch = 0; checkedButtons = 0;
+                if (checkedStock == 0) errors += 1;
+                return;
+            }
+        }
+    }
+}
+
+function measureStorm() {
+    if (two == 0) {
+        var now = 0;
+        var moving = 0;
+        for (var i = 0; i < 12; i++) {
+            const u = stockU[i];
+            if (T.owned(u, 0) == 0) continue;
+            const order = bread(u + 0x4D);
+            if (order == 142) {
+                now += 1;
+                if (stockO[i] == 0) stockCasts += 1;
+                stockO[i] = 1;
+            } else stockO[i] = 0;
+            if (order == 6) moving += 1;
+        }
+        stockMove = moving;
+        if (now > stockPeak) stockPeak = now;
+    }
+    // Check P1's own selected units after BOTH steps. Count only genuine
+    // attempts on a different (locked) HT, never an empty or friendly click.
+    if (two && T.active && T.picked[0] == 12) {
+        const other = dwread(T.SELECTED + 48);
+        for (var j = 0; j < 12; j++) {
+            const a = dwread(T.SELECTED + j * 4);
+            if (T.owned(a, 0) == 0) continue;
+            if (a == T.opened[0]) continue;
+            if (a == other) probes += 1;
+            if (T.isLocked(a) == 0) leaks += 1;
+        }
+    }
+    for (var side = 0; side < 2; side++) {
+        var gone = 0;
+        for (var g = 0; g < 6; g++) {
+            var live = 0;
+            for (var k = 0; k < 6; k++) {
+                if (T.isAlive(foes[side * 36 + g * 6 + k])) { live = 1; break; }
+            }
+            if (live == 0) gone += 1;
+        }
+        effects[side] = gone;
+        if (side == 1) wasted = gone;
+    }
+}
+
+function measureSpells(p) {
+    if (scene == 2) {
+        var count = 0;
+        for (var i = 0; i < 2; i++) {
+            const u = front[p * 2 + i];
+            if (T.owned(u, p) && bread(u + 0x114) != 0) count += 1;
+        }
+        if (count > matrices[p]) matrices[p] = count;
+        return;
+    }
+    for (var g = 0; g < 6; g++) {
+        const slot = p * 6 + g;
+        const u = foes[slot * 6];
+        if (T.isAlive(u) == 0) continue;
+        if (plagued[slot] == 0 && bread(u + 0x11A) != 0) {
+            plagued[slot] = 1;
+            effects[p] += 1;
+        }
+        if (frozen[slot] == 0 && bread(u + 0x119) != 0) {
+            frozen[slot] = 1;
+            stasis[p] += 1;
+        }
+    }
+}
+
+function initStage() {
+    C.initPlayers();
+    two = C.human[1];
+    T.init();
+    stock0 = T.isStock();
+    if (C.human[0] == 0 || stock0 == 0) errors += 1;
+    // Make the computer passive. Only P1 and P2 send alliance packets.
+    bwrite(C.PLAYER_TYPE + 36 * 2, 2);
+    const cp = getcurpl();
+    for (var p = 0; p <= two; p++) {
+        setcurpl(p);
+        SetAllianceStatus(P3, Enemy);
+        SetAllianceStatus(1 - p, Enemy);
+        for (var r = 0; r < 3; r++) {
+            var x = LEFT;
+            if (p == 1 && r != 0) x -= 672;
+            for (var i = 0; i < 3; i++) {
+                box(x + 80 + i * 240, TOP[r] + 150);
+                CreateUnit(1, 101, LOC_WORK, p);
+            }
+        }
+    }
+    setcurpl(P3);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(cp);
+    anchorU = depot(0);
+    if (two) depot(1);
+    depot(2);
+    startScene(1);
+}
+
+function stepStage() {
+    tick += 1;
+    sceneClock += 1;
+    C.sendLocal();
+    const request = C.receive();
+    if (request >= 1 && request <= 3) startScene(request);
+    else if (request == 4) startScene(1);
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    chooseRules();
+    T.stepAll();
+    if (scene == 1) measureStorm();
+    else for (var p = 0; p <= two; p++) measureSpells(p);
+    // Check again after the engine commits the writes. Keep full table
+    // scans off the per-frame path, including during long multiplayer runs.
+    if (reloadCheck > 0) {
+        reloadCheck -= 1;
+        if (reloadCheck == 0) {
+            checkedStock = T.isStock();
+            checkedPatch = T.isPatched();
+            checkedButtons = T.buttonsAre(T.ASK_ANY);
+            if (T.active && T.mixedReady(scene) == 0) errors += 1;
+            if (T.active != checkedPatch || checkedButtons != checkedPatch) errors += 1;
+            if (T.active == 0 && (checkedStock == 0 || T.buttonsAre(T.ASK_LEAD) == 0)) errors += 1;
+        }
+    }
+    if (camLeft == 0) ready = scene;
+}
+
+function observePlayer(p, bank) {
+    SetDeaths(bank, SetTo, T.rapidCount[p], 189);
+    SetDeaths(bank, SetTo, T.castByTech[44 * p + 19], 190);
+    SetDeaths(bank, SetTo, T.castByTech[44 * p + 7], 191);
+    SetDeaths(bank, SetTo, T.castByTech[44 * p + 8], 192);
+    SetDeaths(bank, SetTo, T.castByTech[44 * p + 15], 193);
+    SetDeaths(bank, SetTo, T.castByTech[44 * p + 22], 194);
+    SetDeaths(bank, SetTo, matrices[p], 195);
+    SetDeaths(bank, SetTo, stasis[p], 196);
+    SetDeaths(bank, SetTo, T.instant[p], 197);
+    SetDeaths(bank, SetTo, T.foreignSelections[p], 198);
+    SetDeaths(bank, SetTo, C.cursorSeen[p], 199);
+    SetDeaths(bank, SetTo, T.picked[p], 206);
+    SetDeaths(bank, SetTo, T.casts[p], 211);
+    SetDeaths(bank, SetTo, T.closestPickedCount[p], 212);
+    SetDeaths(bank, SetTo, T.smartPeak[p], 213);
+    SetDeaths(bank, SetTo, T.moves[p], 214);
+    SetDeaths(bank, SetTo, T.kept[p], 215);
+    SetDeaths(bank, SetTo, T.unexpected[p], 216);
+    SetDeaths(bank, SetTo, T.openCount[p], 217);
+    SetDeaths(bank, SetTo, effects[p], 218);
+    SetDeaths(bank, SetTo, T.spent[p], 219);
+}
+
+function observe() {
+    observePlayer(0, P8);
+    if (two) observePlayer(1, P7);
+    SetDeaths(P8, SetTo, tick, 200);
+    SetDeaths(P8, SetTo, scene, 201);
+    SetDeaths(P8, SetTo, ready, 202);
+    SetDeaths(P8, SetTo, stock0, 203);
+    SetDeaths(P8, SetTo, checkedStock, 204);
+    SetDeaths(P8, SetTo, checkedPatch, 205);
+    SetDeaths(P8, SetTo, stockCasts, 207);
+    SetDeaths(P8, SetTo, stockPeak, 208);
+    SetDeaths(P8, SetTo, stockMove, 209);
+    SetDeaths(P8, SetTo, wasted, 210);
+    SetDeaths(P8, SetTo, resets, 220);
+    SetDeaths(P8, SetTo, sceneClock, 221);
+    SetDeaths(P8, SetTo, checkedButtons, 222);
+    SetDeaths(P8, SetTo, two, 223);
+    SetDeaths(P8, SetTo, probes, 224);
+    SetDeaths(P8, SetTo, leaks, 225);
+    SetDeaths(P8, SetTo, errors, 227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    const me = getuserplayerid();
+    if (me > 1) return;
+    setcurpl(me);
+    if (scene == 1) {
+        if (two) HUD.printfAt(9, "\x03Storm  \x04Left {}   Right {}   \x07One caster per click", T.casts[1], T.casts[0]);
+        else HUD.printfAt(9, "\x03Left {} casts   \x07Right {} casts   \x04Marching {}", stockCasts, T.casts[0], T.moves[0]);
+        HUD.printAt(10, "\x07[H] Nearest Storm   \x04[J] Mixed squad   [K] Plague and Stasis   [L] Reset");
+    } else if (scene == 2) {
+        HUD.printfAt(9, "\x03One squad   \x07{} casts   \x04{} shields", T.casts[me], matrices[me]);
+        HUD.printAt(10, "\x04[H] Storm   \x07[J] Matrix, Storm, Irradiate, Yamato   \x04[K] Swarm   [L] Reset");
+    } else {
+        HUD.printfAt(9, "\x03Plague {}/6   \x07Stasis {}/6   \x04Marching {}", effects[me], stasis[me], T.moves[me]);
+        HUD.printAt(10, "\x04[H] Nearest Storm   [J] Mixed squad   \x07[K] Plague and Stasis   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

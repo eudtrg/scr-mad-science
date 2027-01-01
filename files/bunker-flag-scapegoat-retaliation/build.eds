@@ -1,0 +1,8 @@
+[main]
+input: bunker-flag-scapegoat-retaliation-base.scx
+output: bunker-flag-scapegoat-retaliation.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

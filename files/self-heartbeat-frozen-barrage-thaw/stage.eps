@@ -1,0 +1,482 @@
+// Two snow lanes, the same Dragoons, the same orbs, the same red army.
+//   Left lane : the orbs listen to channel B, which stays silent until [L].
+//   Right lane: the orbs listen to channel A.
+//   [J] wake the right side   [K] second wave under an arch   [L] wake everybody, then start over
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const U_GROUND   = 0x6636B8;     // ground weapon, 1 byte per unit type
+const INVINCIBLE = 0x04000000;
+const AUTO_AIM   = 0x08000000;     // set when a unit picked its target by itself
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const UID_HYDRA    = 38;
+const UID_ULTRA    = 39;
+const UID_DRAGOON  = 66;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const NO_WEAPON    = 130;
+const ORD_MOVE     = 6;
+const ORD_ATTACK   = 10;
+const ORD_NOTHING  = 23;
+
+const CAM_X = 1040;
+const CAM_Y = 620;
+
+const COLS    = 8;               // Dragoons per lane
+const GAP_X   = 34;
+const GUN_Y   = 646;
+const GUN_X_R = 1089;
+const GUN_X_L = 753;
+
+const ARMY = 8;                  // one soldier per gun
+const LANE_Y  = 584;
+const START_R = 1134;
+const START_L = 798;
+const WALK    = 142;             // how far the army marches before it turns round
+const TURN    = 44;              // frames per leg
+const FORM_T = [UID_ULTRA, UID_ULTRA, UID_ULTRA, UID_HYDRA, UID_HYDRA, UID_HYDRA, UID_HYDRA, UID_HYDRA];
+const FORM_X = [-48,  0, 48, -24, 24, -36,  4, 44];
+const FORM_Y = [  2,  2,  2, -29, -29, 32, 32, 32];
+
+const ROWS_L = 5;                // 5 x 8 = 40 orbs
+const ROWS_R = 6;                // 6 x 8 = 48 orbs
+const ORBS_L = 40;
+const ORBS_R = 48;
+
+// Arch: columns are fired in mirrored pairs, outer pair last. Height of each pair above the lowest one.
+const ARCH_H = [72, 62, 41, 0];
+const ARCH_ROWS = 6;
+
+const PH_LOAD  = 1;
+const PH_HANG  = 2;
+const PH_FALL  = 3;
+const PH_CLEAR = 4;
+const PH_FLUSH = 5;
+
+const hud  = StringBuffer(1024);
+const gun  = EUDArray(16);       // 0..7 right lane, 8..15 left lane
+const foeR = EUDArray(ARMY);
+const foeL = EUDArray(ARMY);
+const slotR = EUDArray(ARMY);    // home x of each soldier
+const slotL = EUDArray(ARMY);
+
+// Height and channel are table values, so they must be right on the very frame an orb is born. Guns n
+// and n+4 of a lane stand in mirrored columns, always hang their orbs at the same height, and form a
+// pair. Every frame at most one pair is allowed to start an attack, and its birth frame is reserved.
+// A unit normally looks at its attack order only every 8 frames; clearing that timer makes the pair
+// react on the frame it is called.
+const COLUMN = [0, 1, 2, 3, 7, 6, 5, 4];
+const REST   = 20;               // an open gun looks for its target every 10 frames, then needs 5 to fold
+const SETTLE = 8;                // frames to turn towards the new target
+const FIRST_SHOT = 6;            // frames between the start of an attack and the orb, first shot
+const quota = EUDArray(16);      // orbs this gun still has to start
+const shots = EUDArray(16);      // orbs this gun has hung in this wave
+const inAtk = EUDArray(16);      // attack flag on the previous frame
+const due   = EUDArray(16);      // tick on which the orb of this gun is born, 0 = none
+const taken = EUDArray(16);      // reserved birth ticks, by tick & 15
+var called, lastPair;            // pair that may start now (1..8, 0 = none), and the one before
+
+var tick, phase, pTick, wave, errors, camLeft, prevJ, prevK, prevL, resets;
+var airNow, inLeft, inRight, peak, hangAt, flushStartAir;
+var marching, marchTick, leg, marchedX;
+var aliveL, aliveR, deadBefore, wakeAt, flyAt, emptyAt, killAt, zeroSeen, restoredOk, leftHeld;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function setPhase(p) {
+    phase = p;
+    pTick = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Red army
+// ---------------------------------------------------------------------------
+function spawnArmy(right) {
+    for (var i = 0; i < ARMY; i++) {
+        var x = START_L + FORM_X[i];
+        if (right != 0) x = START_R + FORM_X[i];
+        var u = spawnU(FORM_T[i], P2, x, LANE_Y + FORM_Y[i]);
+        if (right != 0) { foeR[i] = u; slotR[i] = x; }
+        else            { foeL[i] = u; slotL[i] = x; }
+    }
+}
+
+function walkOne(u, x, y) {
+    if (T.isAlive(u) == 0) return;
+    dwwrite(u + 0x58, x + y * 65536);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+function marchArmies() {
+    var shift = 0;
+    if (leg == 0) shift = WALK;
+    for (var i = 0; i < ARMY; i++) {
+        walkOne(foeR[i], slotR[i] + shift, LANE_Y + FORM_Y[i]);
+        walkOne(foeL[i], slotL[i] + shift, LANE_Y + FORM_Y[i]);
+    }
+}
+
+function countArmies() {
+    var r = 0;
+    var l = 0;
+    for (var i = 0; i < ARMY; i++) {
+        if (T.isAlive(foeR[i])) r += 1;
+        if (T.isAlive(foeL[i])) l += 1;
+    }
+    aliveR = r;
+    aliveL = l;
+}
+
+// ---------------------------------------------------------------------------
+// Guns
+// ---------------------------------------------------------------------------
+function restLane(lane) {
+    for (var i = 0; i < COLS; i++) {
+        var u = gun[lane + i];
+        dwwrite(u + 0x5C, 0);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x55, 200);
+        bwrite(u + 0x4D, ORD_NOTHING);
+    }
+}
+
+// A gun that found its target by itself keeps switching to the nearest one. Turn that off.
+function keepAim() {
+    for (var g = 0; g < 16; g++) {
+        var flags = dwread(gun[g] + 0xDC);
+        if ((flags & AUTO_AIM) != 0) dwwrite(gun[g] + 0xDC, flags - AUTO_AIM);
+    }
+}
+
+// Every gun keeps one soldier in its sights. After that, only its cooldown decides when it fires.
+function aimLane(lane) {
+    for (var i = 0; i < COLS; i++) {
+        var u = gun[lane + i];
+        var foe = foeR[i];
+        if (lane != 0) foe = foeL[i];
+        dwwrite(u + 0x58, dwread(foe + 0x28));
+        dwwrite(u + 0x5C, foe);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x55, 200);
+        bwrite(u + 0x4D, ORD_ATTACK);
+    }
+}
+
+function loadGuns(lane, count) {
+    for (var i = 0; i < COLS; i++) {
+        var g = lane + i;
+        quota[g] = count; shots[g] = 0; inAtk[g] = 0; due[g] = 0;
+    }
+}
+
+function liftOf(g, n) {
+    if (g >= 8) return 186 - 16 * n;
+    if (wave == 1) return 186 - 13 * n;
+    var c = COLUMN[g];
+    if (c > 3) c = 7 - c;
+    return 116 + ARCH_H[3 - c] - 9 * n;
+}
+
+// Pair 0..3 belongs to the right lane, 4..7 to the left lane.
+function pairGun(p) {
+    if (p < 4) return p;
+    return p + 4;
+}
+
+function isFree(g) {
+    if (quota[g] == 0) return 0;
+    if (due[g] != 0) return 0;
+    if (inAtk[g] != 0) return 0;
+    return 1;
+}
+
+function callNextPair() {
+    var p = lastPair;
+    for (var i = 0; i < 8; i++) {
+        p += 1;
+        if (p >= 8) p = 0;
+        var g = pairGun(p);
+        if (isFree(g) == 0) continue;
+        if (isFree(g + 4) == 0) continue;
+        var birth = tick + 1;
+        if (shots[g] == 0) birth = tick + 1 + FIRST_SHOT;
+        if (taken[birth & 15] == birth) continue;
+        taken[birth & 15] = birth;
+        lastPair = p;
+        called = p + 1;
+        return;
+    }
+}
+
+function runGuns() {
+    var setTo = 0;
+    var laneTo = 0;
+    var left = 0;
+    for (var g = 0; g < 16; g++) {
+        var atk = 0;
+        if ((bread(gun[g] + 0x20) & 8) != 0) atk = 1;
+        if (atk != 0 && inAtk[g] == 0) {
+            if (quota[g] == 0) errors += 1;
+            else quota[g] -= 1;
+            due[g] = tick;
+            if (shots[g] == 0) due[g] = tick + FIRST_SHOT;
+        }
+        inAtk[g] = atk;
+        if (due[g] == tick) {
+            var lift = liftOf(g, shots[g]);
+            var lane = g & 8;
+            if (setTo != 0) {
+                if (setTo != lift) errors += 1;
+                if (laneTo != lane) errors += 1;
+            }
+            setTo = lift;
+            laneTo = lane;
+            T.setLift(lift);
+            if (lane == 0) { T.arm(T.CH_A); inRight += 1; }
+            else           { T.arm(T.CH_B); inLeft += 1; }
+            shots[g] += 1;
+            due[g] = 0;
+        }
+        if (quota[g] != 0 || due[g] != 0) left += 1;
+    }
+
+    if (called != 0) {
+        var c = pairGun(called - 1);
+        if (inAtk[c] != 0 && inAtk[c + 4] != 0) called = 0;
+    }
+    if (called == 0) callNextPair();
+
+    for (var h = 0; h < 16; h++) bwrite(gun[h] + 0x55, 200);
+    if (called != 0) {
+        var a = pairGun(called - 1);
+        for (var k = 0; k < 2; k++) {
+            if (inAtk[a] == 0) { bwrite(gun[a] + 0x55, 0); bwrite(gun[a] + 0x85, 0); }
+            a += 4;
+        }
+    }
+    if (left == 0 && airNow == inLeft + inRight) return 1;
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Scenes
+// ---------------------------------------------------------------------------
+function startStage() {
+    RemoveUnit(UID_ULTRA, P2);
+    RemoveUnit(UID_HYDRA, P2);
+    T.restoreAll();
+    if (T.isRestored()) restoredOk += 1;
+    T.install(150);
+
+    wave = 1; inLeft = 0; inRight = 0; peak = 0; hangAt = 0;
+    zeroSeen = 0; flushStartAir = 0;
+    marching = 0; marchTick = 0; leg = 0; deadBefore = 0;
+    wakeAt = 0; flyAt = 0; emptyAt = 0; killAt = 0; leftHeld = 1;
+
+    spawnArmy(0);
+    spawnArmy(1);
+
+    loadGuns(8, ROWS_L);
+    loadGuns(0, ROWS_R);
+    camLeft = 4;
+    aimCamera();
+    setPhase(PH_LOAD);
+}
+
+function startWaveTwo() {
+    wave = 2;
+    inRight = 0; hangAt = 0; wakeAt = 0; flyAt = 0; emptyAt = 0; killAt = 0;
+    spawnArmy(1);
+    leg = 0; marching = 0; marchTick = 0;
+    loadGuns(0, ARCH_ROWS);
+    setPhase(PH_LOAD);
+}
+
+function initStage() {
+    T.backup();
+    bwrite(U_GROUND + UID_HYDRA, NO_WEAPON);
+    bwrite(U_GROUND + UID_ULTRA, NO_WEAPON);
+    for (var i = 0; i < 3; i++) {
+        var x = 720 + 320 * i;
+        boxLoc(LOC_WORK, x, 400, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 800, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    makeInvincible(spawnU(UID_DEPOT, P1, 256, 1300));
+    makeInvincible(spawnU(UID_DEPOT, P2, 384, 1300));
+    // The guns stay on the field for good, so their place in the attack cycle never changes.
+    for (var i = 0; i < COLS; i++) {
+        gun[i]     = spawnU(UID_DRAGOON, P1, GUN_X_R + GAP_X * COLUMN[i], GUN_Y);
+        gun[8 + i] = spawnU(UID_DRAGOON, P1, GUN_X_L + GAP_X * COLUMN[i], GUN_Y);
+        makeInvincible(gun[i]);
+        makeInvincible(gun[8 + i]);
+    }
+    startStage();
+}
+
+function pressWake() {
+    if (phase != PH_HANG) return;
+    wakeAt = tick;
+    T.wake(T.CH_A);
+    setPhase(PH_FALL);
+}
+
+function pressArch() {
+    if (phase != PH_CLEAR || wave != 1) return;
+    startWaveTwo();
+}
+
+function pressRestart() {
+    if (phase == PH_LOAD || phase == PH_FLUSH) return;
+    resets += 1;
+    zeroSeen = 0;
+    flushStartAir = airNow;
+    T.wake(T.CH_A + T.CH_B);
+    // Neither lane is held now. Only the combined in-flight count is measured.
+    inLeft = 0; inRight = 0;
+    setPhase(PH_FLUSH);
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var j = 0;
+    var k = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_J) != 0) j = 1;
+    if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (j != 0 && prevJ == 0) pressWake();
+    else if (k != 0 && prevK == 0) pressArch();
+    else if (l != 0 && prevL == 0) pressRestart();
+    prevJ = j; prevK = k; prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    pTick += 1;
+    T.step();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    airNow = T.shotsInAir();
+    if (airNow > peak) peak = airNow;
+    countArmies();
+
+    if (phase == PH_LOAD) {
+        keepAim();
+        // Every gun first folds up with no target, then turns to its new one while still on hold. After
+        // that all guns are in the same state, and each pair starts on its own frame of the cycle.
+        if (pTick <= REST) {
+            restLane(0);
+            if (wave == 1) restLane(8);
+            if (pTick == REST) { aimLane(0); if (wave == 1) aimLane(8); }
+        } else if (pTick <= REST + SETTLE) {
+            for (var h = 0; h < 16; h++) { bwrite(gun[h] + 0x55, 200); bwrite(gun[h] + 0x85, 0); }
+            called = 0;
+        } else if (runGuns()) {
+            hangAt = pTick;
+            setPhase(PH_HANG);
+            if (marching == 0) { marching = 1; marchTick = 0; }
+        }
+        if (pTick > 200) { errors += 1; setPhase(PH_HANG); }
+    } else {
+        for (var g = 0; g < 16; g++) bwrite(gun[g] + 0x55, 200);
+    }
+
+    if (phase == PH_FALL) {
+        inRight = airNow - inLeft;
+        if (inRight < ORBS_R && flyAt == 0) flyAt = pTick;
+        if (aliveR == 0 && killAt == 0) killAt = pTick;
+        if (inRight == 0) { emptyAt = pTick; setPhase(PH_CLEAR); }
+        if (pTick > 200) { errors += 1; setPhase(PH_CLEAR); }
+    } else if (phase == PH_FLUSH) {
+        if (airNow == 0) zeroSeen += 1;
+        // Leave the empty field on screen for a second before everything comes back.
+        if (zeroSeen > 24) startStage();
+        else if (pTick > 220) { errors += 1; startStage(); }
+    }
+    if (phase != PH_FLUSH && phase != PH_LOAD) {
+        if (airNow < ORBS_L || aliveL < ARMY) leftHeld = 0;
+    }
+
+    if (marching != 0) {
+        if (marchTick == 0) marchArmies();
+        marchTick += 1;
+        if (marchTick >= TURN) { marchTick = 0; leg = 1 - leg; }
+    }
+    readKeys();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,           200);
+    SetDeaths(P8, SetTo, phase,          201);
+    SetDeaths(P8, SetTo, wave,           202);
+    SetDeaths(P8, SetTo, airNow,         203);
+    SetDeaths(P8, SetTo, inLeft,         204);
+    SetDeaths(P8, SetTo, inRight,        205);
+    SetDeaths(P8, SetTo, peak,           206);
+    SetDeaths(P8, SetTo, aliveL,         207);
+    SetDeaths(P8, SetTo, aliveR,         208);
+    SetDeaths(P8, SetTo, hangAt,         209);
+    SetDeaths(P8, SetTo, flyAt,          210);
+    SetDeaths(P8, SetTo, killAt,         211);
+    SetDeaths(P8, SetTo, emptyAt,        212);
+    SetDeaths(P8, SetTo, leftHeld,       213);
+    SetDeaths(P8, SetTo, zeroSeen,       214);
+    SetDeaths(P8, SetTo, restoredOk,     215);
+    SetDeaths(P8, SetTo, T.signalOpen(), 216);
+    SetDeaths(P8, SetTo, resets,         217);
+    SetDeaths(P8, SetTo, pTick,          218);
+    SetDeaths(P8, SetTo, flushStartAir,  219);
+    SetDeaths(P8, SetTo, errors,         227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (phase == PH_FLUSH) {
+        hud.printfAt(9, "\x03Orbs in the air: \x07{}  \x04| \x07All Channels Released!", airNow);
+    } else {
+        hud.printfAt(9, "\x03Orbs in the air  \x04Left, no signal: \x07{}  \x04| Right: \x07{}", inLeft, inRight);
+    }
+    if (wave == 1 && phase == PH_HANG)       hud.printAt(10, "\x07[J] Wake the right side  \x04[K] Arch  [L] Wake all, restart");
+    else if (wave == 1 && phase == PH_CLEAR) hud.printAt(10, "\x04[J] Wake the right side  \x07[K] Arch  \x04[L] Wake all, restart");
+    else if (wave == 2 && (phase == PH_HANG || phase == PH_CLEAR)) {
+        hud.printAt(10, "\x04[J] Wake the right side  [K] Arch  \x07[L] Wake all, restart");
+    } else {
+        hud.printAt(10, "\x04[J] Wake the right side  [K] Arch  [L] Wake all, restart");
+    }
+    setcurpl(cp);
+}

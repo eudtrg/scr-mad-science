@@ -1,0 +1,8 @@
+[main]
+input: spider-mine-mindcontrol-betrayal-and-stasis-burrow-homing-base.scx
+output: spider-mine-mindcontrol-betrayal-and-stasis-burrow-homing.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

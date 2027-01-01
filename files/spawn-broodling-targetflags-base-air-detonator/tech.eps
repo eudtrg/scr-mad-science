@@ -1,0 +1,129 @@
+// Pure 2-byte DAT technique: overwrite Spawn Broodlings weapon TargetFlags
+// (weapons.dat TargetFlags entry #57 at 0x657A0A, 2 bytes: stock 0x00B2 -> 0x0003).
+//
+// Stock 0x00B2 encodes (Ground | Non-Building | Non-Robotic | Organic-or-Mechanical),
+// rejecting buildings (Command Center, Nexus, Bunker), air units (Battlecruiser, Carrier),
+// robotic units (Reaver), and pure psionic units (Archon).
+//
+// Setting those 2 bytes to 0x0003 (Air | Ground) unlocks Spawn Broodlings against every
+// air and ground unit and structure with zero per-frame EUD overhead:
+//   - The targeting order already accepts any valid weapon target.
+//   - The impact handler performs no building/air/robotic exclusion check, spawns two
+//     Broodlings on the nearest walkable ground tile underneath (even below airborne
+//     capital ships or demolished structures), and kills the target outright.
+
+const UID_MARINE      = 0;
+const UID_BC          = 12;
+const UID_BROODLING   = 40;
+const UID_QUEEN       = 45;
+const UID_ARCHON      = 68;
+const UID_CARRIER     = 72;
+const UID_INTERCEPTOR = 73;
+const UID_REAVER      = 83;
+const UID_REVEALER    = 101;
+const UID_CC          = 106;
+const UID_DEPOT       = 109;
+const UID_BUNKER      = 125;
+const UID_NEXUS       = 154;
+
+const WEAPON_TARGET_FLAGS_BROODLING = 0x657A0A; // 0x657998 + 57 * 2 (2B)
+const STOCK_TARGET_FLAGS            = 0x00B2;   // Ground | NonBldg | NonRobotic | OrgOrMech
+const ALL_TARGET_FLAGS              = 0x0003;   // Air | Ground
+
+const STATUS_IN_BUNKER  = 0x00000020;
+const STATUS_INVINCIBLE = 0x04000000;
+
+var savedTargetFlags = STOCK_TARGET_FLAGS;
+var hasSavedFlags    = 0;
+
+function saveStockFlags() {
+    if (hasSavedFlags != 0) return;
+    savedTargetFlags = wread(WEAPON_TARGET_FLAGS_BROODLING);
+    hasSavedFlags = 1;
+}
+
+function enableAllTargetBroodlings() {
+    saveStockFlags();
+    wwrite(WEAPON_TARGET_FLAGS_BROODLING, ALL_TARGET_FLAGS);
+}
+
+function restoreBroodlingTargetFlags() {
+    if (hasSavedFlags != 0) {
+        wwrite(WEAPON_TARGET_FLAGS_BROODLING, savedTargetFlags);
+    } else {
+        wwrite(WEAPON_TARGET_FLAGS_BROODLING, STOCK_TARGET_FLAGS);
+    }
+}
+
+function currentTargetFlags() {
+    return wread(WEAPON_TARGET_FLAGS_BROODLING);
+}
+
+function isAllTargetEnabled() {
+    if (wread(WEAPON_TARGET_FLAGS_BROODLING) == ALL_TARGET_FLAGS) return 1;
+    return 0;
+}
+
+// --- Read-only unit inspection helpers ---
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAliveOfType(u, uid) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getHpWhole(u) {
+    if (!isAlive(u)) return 0;
+    return (dwread(u + 0x08) + 255) / 256;
+}
+
+function getEnergyWhole(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0xA2) / 256;
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getCarrierInHangar(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0xC8);
+}
+
+function getCarrierOutHangar(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0xC9);
+}
+
+function isInBunker(u, bunker) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_IN_BUNKER) == 0) return 0;
+    if (bunker != 0 && dwread(u + 0x80) != bunker) return 0;
+    return 1;
+}
+
+function isOutsideUnit(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_IN_BUNKER) != 0) return 0;
+    return 1;
+}

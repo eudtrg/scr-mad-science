@@ -1,0 +1,8 @@
+[main]
+input: chk-water-0x64f0-ocean-and-cliff-buildable-fortress-base.scx
+output: chk-water-0x64f0-ocean-and-cliff-buildable-fortress.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: campaign-index-57f244-28-32-mass-advisor-portrait-morph-base.scx
+output: campaign-index-57f244-28-32-mass-advisor-portrait-morph.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

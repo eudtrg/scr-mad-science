@@ -1,0 +1,8 @@
+[main]
+input: chk-trig-alliance12-oob-enemy-betrayal-base.scx
+output: chk-trig-alliance12-oob-enemy-betrayal.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

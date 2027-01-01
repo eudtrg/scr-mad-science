@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-58","table":"orders","index":58,"name":"Idle (Reaver)","does":"Reaver가 제자리에서 표적을 찾음. 찾으면 공격 오더로 바꾸고 대상 쪽으로 돈 뒤 Scarab을 쏨. Disruption Web 아래에서는 쏘지 않음","ends":"표적을 잡으면 Attack Unit (Reaver)(61)로 바로 바뀜(Carrier 종류는 56). 격납고 유닛이 없으면 다음 오더로, AI 유닛은 표적이 없으면 Script (Computer)(156)으로 넘어감","runs":"9프레임마다"}

@@ -1,0 +1,283 @@
+// 무대: 왼쪽과 오른쪽에 같은 마린 54기, 같은 적, 같은 박자를 준다. 다른 것은 하나뿐이다.
+// 오른쪽은 걷는 줄이 앞줄의 몸을 통과하고(T.add 의 마지막 값 1), 왼쪽은 통과하지 못한다.
+import tech as T;
+
+const LOC_A = $L("Location 1");
+const LOC_B = $L("Location 2");
+const NEXT_UNIT = 0x628438;
+const UID_MARINE = 0;
+const UID_LING   = 37;
+const UID_ZEALOT = 65;
+const ORDER_MOVE   = 6;
+const ORDER_ATTACK = 14;
+const ORDER_HOLD   = 107;
+
+const COLS  = 18;
+const RANKS = 3;
+const LINGS   = 17;                   // 적 한 줄. 마린보다 하나 적어 빗나간 한 발을 다음 박자에 메운다
+const ZEALOTS = 9;
+const GAP_X = 17;                     // 어깨가 맞닿는 간격
+const STEP  = 34;                     // 줄 간격이자 한 박자에 나아가는 거리
+const BEAT  = 30;                     // 일제사격 사이의 틱 수
+const WALK  = 48;                     // 쏘기 전에 미리 걷기 시작하는 틱 수
+const AIM   = 6;                      // 쏘기 전에 표적을 나눠 겨누는 틱 수
+const RUSH  = 8;                      // 쏘기 전에 적 한 줄이 달려드는 틱 수
+const FIRST = 24;                     // 첫 일제사격
+const BEATS = 12;
+const CAM_X = 1040;
+const CAM_Y = 1476;
+const FRONT_Y = 1480;                 // 첫 앞줄
+const WAVE_Y  = 1356;                 // 적의 첫 줄
+const WAVE_GAP = 30;
+const FOE_HP = 768;                   // 적의 체력 3. 두 길이 같다
+const FOES = 432;
+
+const hud  = StringBuffer(512);
+const foe  = EUDArray(FOES);
+const foeX = EUDArray(FOES);
+const foeN = EUDArray(2);
+const foeWave = EUDArray(FOES);
+const foeState = EUDArray(FOES);      // 0 없음, 1 기다림, 2 줄 맞춰 돌격, 3 싸움
+const foeLeft = EUDArray(2);
+const waveAt = EUDArray(24);          // 길과 줄마다 첫 적의 번호
+const startX = EUDArray(2);
+
+var tick, errors, beat, camY, volleys, minRow, offLine;
+
+function boxLoc(l, x, y, r) { setloc(l, x - r, y - r, x + r, y + r); }
+
+function aimCamera() {
+    boxLoc(LOC_B, CAM_X, camY, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_B);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_A, x, y, 2);
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_A, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+// 줄마다 색이 다르도록 소유자를 나눈다. 왼쪽 P4 P7 P8, 오른쪽 P1 P5 P6
+function blueOf(lane, rank) {
+    if (lane == 0) { if (rank == 0) return 3; return 5 + rank; }
+    if (rank == 0) return 0;
+    return 3 + rank;
+}
+function redOf(lane) { if (lane == 0) return 2; return 1; }
+
+// 빨강은 자기 쪽 파랑하고만 싸운다. 길을 넘어 쏘지 않는다
+function relateAll() {
+    const cp = getcurpl();
+    for (var p = 0; p < 8; p++) {
+        for (var q = 0; q < 8; q++) {
+            if (p == q) continue;
+            var red = 0; var other = 0;
+            if (p == 1 || p == 2) { red = p; other = q; }
+            if (q == 1 || q == 2) { red = q; other = p; }
+            var war = 0;
+            if (red == 1 && (other == 0 || other == 4 || other == 5)) war = 1;
+            if (red == 2 && (other == 3 || other == 6 || other == 7)) war = 1;
+            setcurpl(p);
+            if (war != 0) SetAllianceStatus(q, Enemy);
+            else          SetAllianceStatus(q, Ally);
+        }
+    }
+    setcurpl(cp);
+}
+
+function putFoe(lane, wave, uid, x, y) {
+    var k = foeN[0] + foeN[1];
+    foeN[lane] += 1;
+    foe[k] = spawnU(uid, redOf(lane), x, y);
+    foeX[k] = x;
+    foeWave[k] = wave;
+    if (foe[k] != 0) foeState[k] = 1;
+}
+
+function initStage() {
+    relateAll();
+    camY = CAM_Y;
+    minRow = 99;
+    startX[0] = 725;
+    startX[1] = 1065;
+    for (var v = 0; v < 8; v++) {
+        boxLoc(LOC_A, 720 + 624 * (v % 2), 1600 - 240 * (v / 2), 8);
+        CreateUnit(1, 101, LOC_A, P1);
+    }
+    for (var lane = 0; lane < 2; lane++) {
+        for (var r = 0; r < RANKS; r++) for (var c = 0; c < COLS; c++)
+            T.add(spawnU(UID_MARINE, blueOf(lane, r), startX[lane] + c * GAP_X, FRONT_Y + r * STEP), lane, r, lane);
+        for (var w = 0; w < BEATS; w++) {
+            const y = WAVE_Y - w * WAVE_GAP;
+            waveAt[lane * BEATS + w] = foeN[0] + foeN[1];
+            if (w % 3 == 2) {
+                for (var z = 0; z < ZEALOTS; z++) putFoe(lane, w, UID_ZEALOT, startX[lane] + 8 + z * 2 * GAP_X, y);
+            } else {
+                for (var g = 0; g < LINGS; g++) putFoe(lane, w, UID_LING, startX[lane] + 8 + g * GAP_X, y);
+            }
+        }
+    }
+    // 적은 한 발에 쓰러지고 마린의 체력은 35%다. 두 길이 같다
+    for (var m = 0; m < 8; m++) ModifyUnitHitPoints(All, UID_MARINE, m, $L("Anywhere"), 35);
+    aimCamera();
+}
+
+function putOrder(u, order, pos) {
+    const e = EPD(u);
+    dwwrite_epd(e + 0x58 / 4, pos);
+    dwwrite_epd(e + 0x5C / 4, 0);
+    maskwrite_epd(e + 0x84 / 4, 0, 0xFF00);
+    maskwrite_epd(e + 0x4C / 4, order << 8, 0xFFFFFF00);
+}
+
+// 차례가 오기 전에는 줄을 지켜 서 있고, 차례가 오면 제 세로줄을 따라 돌격한다
+function stepFoes() {
+    foeLeft[0] = 0; foeLeft[1] = 0;
+    const total = foeN[0] + foeN[1];
+    var go = 0;
+    if (tick >= FIRST - RUSH) go = (tick - FIRST + RUSH) / BEAT + 1;
+    for (var k = 0; k < total; k++) {
+        if (foeState[k] == 0) continue;
+        const e = EPD(foe[k]);
+        const order = maskread_epd(e + 0x4C / 4, 0xFF00) >> 8;
+        const hp = dwread_epd(e + 0x08 / 4);
+        if (order == 0 || hp == 0) { foeState[k] = 0; continue; }
+        if (hp > FOE_HP) dwwrite_epd(e + 0x08 / 4, FOE_HP);   // 저절로 차는 체력과 실드를 막는다
+        dwwrite_epd(e + 0x60 / 4, 0);
+        if (k < foeN[0]) foeLeft[0] += 1; else foeLeft[1] += 1;
+        if (foeState[k] == 1) {
+            if (foeWave[k] < go) { putOrder(foe[k], ORDER_MOVE, foeX[k] + 1900 * 65536); foeState[k] = 2; }
+            else if (order != ORDER_HOLD) maskwrite_epd(e + 0x4C / 4, ORDER_HOLD << 8, 0xFFFFFF00);
+        } else if (foeState[k] == 2 && tick >= FIRST + foeWave[k] * BEAT + 2) {
+            putOrder(foe[k], ORDER_ATTACK, foeX[k] + 1900 * 65536);
+            foeState[k] = 3;
+        }
+    }
+}
+
+// 박자 n의 줄: 0, 2, 1, 0, 2, 1 ...
+function rankOf(n) { const m = n % 3; if (m == 0) return 0; return 3 - m; }
+
+// 겨눌 적을 가로 순서로 적어 둔다
+const listX = EUDArray(40);
+const listU = EUDArray(40);
+var listN;
+function listAdd(u) {
+    if (u == 0 || listN >= 40) return;
+    const x = wread(u + 0x28);
+    var at = listN;
+    while (at > 0) {
+        if (listX[at - 1] <= x) break;
+        listX[at] = listX[at - 1];
+        listU[at] = listU[at - 1];
+        at -= 1;
+    }
+    listX[at] = x;
+    listU[at] = u;
+    listN += 1;
+}
+
+// 이번 적 줄과 앞 박자에 빗나가 살아남은 적을 쏠 줄에 가로 순서대로 나눠 준다. 두 길이 같다
+function shareTargets(n) {
+    const r = rankOf(n);
+    for (var lane = 0; lane < 2; lane++) {
+        listN = 0;
+        const begin = waveAt[lane * BEATS];
+        const fresh = waveAt[lane * BEATS + n];
+        var stop = fresh + LINGS;
+        if (n % 3 == 2) stop = fresh + ZEALOTS;
+        for (var k = begin; k < stop; k++) {
+            if (foeState[k] >= 2) listAdd(foe[k]);
+            else if (k >= fresh && foeState[k] == 1) listAdd(foe[k]);
+        }
+        if (listN == 0) continue;
+        const first = lane * RANKS * COLS + r * COLS;
+        var guns = 0;
+        for (var c = 0; c < COLS; c++) if (T.state[first + c] == T.ST_AIM) guns += 1;
+        var g = 0;
+        for (var d = 0; d < COLS; d++) {
+            if (T.state[first + d] != T.ST_AIM) continue;
+            const t = g * listN / guns;
+            g += 1;
+            const mx = T.goal[first + d] & 0xFFFF;
+            var off = mx - listX[t];
+            if (listX[t] > mx) off = listX[t] - mx;
+            if (off < 72) T.aimAt(first + d, listU[t]);
+        }
+    }
+}
+
+// 오른쪽에서 서 있는 마린 가운데 제자리를 벗어난 수
+function countOff() {
+    for (var i = RANKS * COLS; i < T.count; i++) {
+        if (T.state[i] == T.ST_AIM && dwread(T.uP[i] + 0x28) != T.goal[i]) offLine += 1;
+    }
+}
+
+const rowLog = EUDArray(13);
+function logRow(n, a, b) { if (n <= 12) rowLog[n] = a * 1000 + b; }
+
+function stepStage() {
+    tick += 1;
+    if (tick >= 60 && camY > CAM_Y - 300 && tick % 10 != 0) camY -= 1;
+    aimCamera();
+    T.step();
+    stepFoes();
+    if (tick + WALK >= FIRST + BEAT && (tick + WALK - FIRST) % BEAT == 0) {
+        const n = (tick + WALK - FIRST) / BEAT;
+        if (n < BEATS) T.march(rankOf(n), FRONT_Y - n * STEP);
+    }
+    if (tick + AIM >= FIRST && (tick + AIM - FIRST) % BEAT == 0 && beat < BEATS) {
+        shareTargets(beat);
+        T.ready(rankOf(beat));
+    }
+    if (tick >= FIRST && (tick - FIRST) % BEAT == 0 && beat < BEATS) {
+        T.volley(rankOf(beat));
+        beat += 1;
+    }
+    if (beat != 0 && (tick - FIRST) % BEAT == 4 && volleys < beat) {
+        volleys += 1;
+        if (T.fired[1] < minRow) minRow = T.fired[1];
+        countOff();
+        logRow(volleys, T.fired[0], T.fired[1]);
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,         200); SetDeaths(P8, SetTo, errors,       201);
+    SetDeaths(P8, SetTo, T.alive[0],   202); SetDeaths(P8, SetTo, T.alive[1],   203);
+    SetDeaths(P8, SetTo, foeLeft[0],   204); SetDeaths(P8, SetTo, foeLeft[1],   205);
+    SetDeaths(P8, SetTo, volleys,      206); SetDeaths(P8, SetTo, minRow,       207);
+    SetDeaths(P8, SetTo, T.spread[0],  208); SetDeaths(P8, SetTo, T.spread[1],  209);
+    SetDeaths(P8, SetTo, T.leaks[0],   210); SetDeaths(P8, SetTo, T.leaks[1],   211);
+    SetDeaths(P8, SetTo, T.arrived[0], 212); SetDeaths(P8, SetTo, T.arrived[1], 213);
+    SetDeaths(P8, SetTo, rowLog[1], 214);
+    SetDeaths(P8, SetTo, rowLog[2], 215);
+    SetDeaths(P8, SetTo, rowLog[3], 216);
+    SetDeaths(P8, SetTo, rowLog[4], 217);
+    SetDeaths(P8, SetTo, rowLog[5], 218);
+    SetDeaths(P8, SetTo, rowLog[6], 219);
+    SetDeaths(P8, SetTo, rowLog[7], 220);
+    SetDeaths(P8, SetTo, rowLog[8], 221);
+    SetDeaths(P8, SetTo, rowLog[9], 222);
+    SetDeaths(P8, SetTo, rowLog[10], 223);
+    SetDeaths(P8, SetTo, rowLog[11], 224);
+    SetDeaths(P8, SetTo, rowLog[12], 225);
+    SetDeaths(P8, SetTo, offLine, 226);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x04Left, ranks get blocked: {}/54          \x07Right, ranks walk through: {}/54", T.alive[0], T.alive[1]);
+    hud.printfAt(10, "\x04Same marines, same enemies, same beat \x04| \x03Red alive: {} and {}", foeLeft[0], foeLeft[1]);
+    setcurpl(cp);
+}

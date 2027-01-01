@@ -1,0 +1,83 @@
+// Geyser Ward: one byte written once, no running triggers.
+//
+//   1) Parasite normally refuses buildings. This byte lifts only that rule. Invincible targets are
+//      still refused, so an empty geyser can never be infected directly.
+//   2) A gas building and its geyser are one and the same unit: building on a geyser changes its type
+//      and makes it vulnerable. Parasite has to land after the building is finished.
+//   3) When the gas building is destroyed, that unit turns back into a neutral, invincible geyser.
+//      The Parasite on it is not cleared, so the geyser keeps giving sight to the caster.
+//      It cannot be attacked and Restoration refuses it.
+//   4) The counter: finishing a new gas building on the geyser clears the Parasite.
+//
+// Sight in tiles: Extractor 7, geyser 9, any building under construction 4.
+//
+// Side effect while enabled: Parasite can be cast on every building that is not invincible.
+
+const PARASITE_TARGETS = 0x657A08;     // what Parasite may hit (low byte)
+const ALLOW_BUILDINGS  = 0x03;         // ground + air, without the "no buildings" rule
+
+const UID_EXTRACTOR = 149;
+const UID_GEYSER    = 188;
+const NEUTRAL       = 11;
+const COMPLETED     = 0x00000001;
+const INVINCIBLE    = 0x04000000;
+
+var saved = 0;
+var savedTargets;
+
+function backupOriginals() {
+    if (saved != 0) return;
+    savedTargets = bread(PARASITE_TARGETS);
+    saved = 1;
+}
+
+function enableGeyserWard() {
+    backupOriginals();
+    bwrite(PARASITE_TARGETS, ALLOW_BUILDINGS);
+}
+
+function restoreAll() {
+    if (saved == 0) return;
+    bwrite(PARASITE_TARGETS, savedTargets);
+}
+
+function isRestored() {
+    if (saved == 0) return 0;
+    if (bread(PARASITE_TARGETS) != savedTargets) return 0;
+    return 1;
+}
+
+// ---- read-only helpers ----
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function typeOf(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x64);
+}
+
+function isCompleted(u) {
+    if (isAlive(u) == 0) return 0;
+    if (dwread(u + 0xDC) & COMPLETED) return 1;
+    return 0;
+}
+
+// 1 while the first player has a Parasite on the unit.
+function isWatched(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x121) & 1) return 1;
+    return 0;
+}
+
+// 1 while the unit is the neutral, invincible geyser.
+function isWard(u) {
+    if (typeOf(u) != UID_GEYSER) return 0;
+    if (bread(u + 0x4C) != NEUTRAL) return 0;
+    if (dwread(u + 0xDC) & INVINCIBLE) return 1;
+    return 0;
+}

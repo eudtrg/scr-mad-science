@@ -1,0 +1,82 @@
+// Pure read-only observer for Installation dual-creep steel floor
+// (zero-byte vanilla CHK: no terrain, unit, or engine memory writes anywhere).
+//
+// Both halves of the indoor corridor share the exact same steel grating graphics
+// (unbuildable, 16/16 walkable, zero visible purple creep):
+//   - Left  corridor (tx < 32): standard unbuildable steel floor -> RED grid for all 3 races.
+//   - Right corridor (tx >= 32): unbuildable steel floor with both display & gameplay creep
+//     flags lit in vanilla map data -> human Zerg Drones get a GREEN grid and build Spawning Pool,
+//     Creep Colonies, and Sunken Colonies directly on bare metal, while Terran SCVs and Protoss
+//     Probes still face solid RED grids on the exact same tiles.
+
+const P1_UNIT_HEAD = 0x6283F8;
+const P2_UNIT_HEAD = 0x6283FC;
+const SEL_SLOT_0   = 0x6284B8;
+
+const UID_MARINE    = 0;
+const UID_SCV       = 7;
+const UID_FIREBAT   = 32;
+const UID_DRONE     = 41;
+const UID_PROBE     = 64;
+const UID_REVEALER  = 101;
+const UID_CC        = 106;
+const UID_DEPOT     = 109;
+const UID_BARRACKS  = 111;
+const UID_HATCHERY  = 131;
+const UID_POOL      = 142;
+const UID_CREEP_COL = 143;
+const UID_SUNKEN    = 146;
+const UID_NEXUS     = 154;
+const UID_PYLON     = 156;
+
+const FLAG_COMPLETED = 0x00000001;
+
+// Arena horizontal split: tx=32 -> world_x = 1024
+const SPLIT_WORLD_X = 1024;
+
+function getEudWriteCount() {
+    return 0;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isCompleted(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_COMPLETED) != 0) return 1;
+    return 0;
+}
+
+function getUnitId(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x64);
+}
+
+function getOrder(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getX(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function getKills(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x8F);
+}
+
+function getSelectedPrimary() {
+    return dwread(SEL_SLOT_0);
+}

@@ -1,0 +1,377 @@
+// Bright Space Platform stage for Addon-Bit Probe Hologram Decoy Warp:
+//   - Left half  (screen_x   0..319, world_x  704..1023): Warp destination zone
+//   - Center line(screen_x = 320,    world_x = 1024)    : 3 pure-sprite Khaydarin Crystals (0 collision)
+//   - Right half (screen_x 320..639, world_x 1024..1343): Player click zone (2x2 green Pylon grid)
+//   - Probe starts near the center-right (screen 364, 108 -> world 1068, 876):
+//     Clicking the green 2x2 Pylon grid on the RIGHT sends the Probe spinning LEFT across
+//     the crystal divider line to warp 3 real +11px off-grid Pylons on the LEFT half,
+//     leaving the entire clicked RIGHT half completely empty.
+import tech as T;
+
+const LOC_A = $L("Location 1");
+
+// Camera centered at (1024, 960) (exact 32px tile multiples):
+//   viewport world_x [704..1343] (tx 22..41), world_y [768..1151] (ty 24..35)
+//   safe 960x384 blind crop: world_y [796..1021] (screen_y 28..253)
+const CAM_X     = 1024;
+const CAM_Y     = 960;
+const DIVIDER_X = 1024; // screen_x = 320
+
+// Probe spawn position: world (1068, 876) -> screen (364, 108)
+const PROBE_X = 1068;
+const PROBE_Y = 876;
+
+// Unit IDs
+const UID_PROBE    = 64;
+const UID_REVEALER = 101;
+const UID_NEXUS    = 154;
+const UID_PYLON    = 156;
+
+const ORDER_PROTOSS_BUILD = 31;
+
+// Logical memory addresses (read-only)
+const P1_UNIT_HEAD = 0x6283F8;
+const NEXT_UNIT    = 0x628438;
+const P1_SEL_GROUP = 0x6284E8;
+const KEYS         = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const keyPrev    = EUDArray(3);
+const pylonSlots = EUDArray(8);
+const hud        = StringBuffer(1024);
+
+// Arena unit handle & state
+var probe          = 0;
+var pylonSlotCount = 0;
+
+var tick         = 0;
+var roundNum     = 0;
+var ready        = 0;
+var mode         = 1; // 1 = Decoy Warp ON (5B patch), 0 = Vanilla
+var pendingSetup = 0;
+var age          = 0;
+
+// Telemetry (P8 Deaths 200..227)
+var patchReadbackOk  = 0;
+var pylonFlagsLow    = 0;
+var addonPosX        = 0;
+var addonPosY        = 0;
+var selUid           = 0;
+var probeOrder       = 0;
+var probeTargetX     = 0;
+var probeTargetY     = 0;
+var totalPylons      = 0;
+var leftPylons       = 0;
+var rightPylons      = 0;
+var offgridCount     = 0;
+var offgridBothCount = 0;
+var completedPylons  = 0;
+var pylon1X          = 0;
+var pylon1Y          = 0;
+var pylon2X          = 0;
+var pylon2Y          = 0;
+var pylon3X          = 0;
+var pylon3Y          = 0;
+var probeX           = 0;
+var probeY           = 0;
+var errors           = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_A, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_A);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(KEYS + vk) != 0) {
+        if (keyPrev[slot] == 0) {
+            keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    keyPrev[slot] = 0;
+    return 0;
+}
+
+function makeUnit(uid, owner, x, y, rad) {
+    setBox(LOC_A, x, y, rad);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_A, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnInvincible(uid, owner, x, y, rad) {
+    var u = makeUnit(uid, owner, x, y, rad);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    setBox(LOC_A, T.getX(u), T.getY(u), 24);
+    SetInvincibility(Enable, uid, owner, LOC_A);
+    return u;
+}
+
+function clearArena() {
+    RemoveUnit(UID_PYLON, P1);
+    RemoveUnit(UID_PROBE, P1);
+    probe = 0;
+    pylonSlotCount = 0;
+    for (var i = 0; i < 8; i++) {
+        pylonSlots[i] = 0;
+    }
+}
+
+function resetMetrics() {
+    ready            = 0;
+    age              = 0;
+    selUid           = 0;
+    probeOrder       = 0;
+    probeTargetX     = 0;
+    probeTargetY     = 0;
+    totalPylons      = 0;
+    leftPylons       = 0;
+    rightPylons      = 0;
+    offgridCount     = 0;
+    offgridBothCount = 0;
+    completedPylons  = 0;
+    pylon1X          = 0;
+    pylon1Y          = 0;
+    pylon2X          = 0;
+    pylon2Y          = 0;
+    pylon3X          = 0;
+    pylon3Y          = 0;
+    probeX           = 0;
+    probeY           = 0;
+}
+
+function beginRound(nextMode) {
+    mode = nextMode;
+    roundNum += 1;
+    clearArena();
+    resetMetrics();
+    if (mode != 0) T.enablePylonDecoyWarp();
+    else           T.restorePylonDecoyWarp();
+    pendingSetup = 2;
+    aimCamera();
+}
+
+function buildArena() {
+    pendingSetup = 0;
+    probe = spawnInvincible(UID_PROBE, P1, PROBE_X, PROBE_Y, 4);
+    SetResources(P1, SetTo, 1000, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+    ready = 1;
+    age   = 0;
+    aimCamera();
+}
+
+function recordPylonSlot(u) {
+    for (var i = 0; i < pylonSlotCount; i++) {
+        if (pylonSlots[i] == u) return;
+    }
+    if (pylonSlotCount < 8) {
+        pylonSlots[pylonSlotCount] = u;
+        pylonSlotCount += 1;
+    }
+}
+
+function refreshMetrics() {
+    if (mode != 0) patchReadbackOk = T.checkPatchReadback();
+    else           patchReadbackOk = T.checkVanillaReadback();
+
+    pylonFlagsLow = T.readPylonFlagsLow();
+    addonPosX     = T.readAddonPosX();
+    addonPosY     = T.readAddonPosY();
+
+    var su = dwread(P1_SEL_GROUP);
+    if (T.isAliveUnit(su) != 0) selUid = T.getUnitId(su);
+    else                        selUid = 0;
+
+    if (T.isAliveUnit(probe) != 0) {
+        probeOrder = T.getOrder(probe);
+        probeX     = T.getX(probe);
+        probeY     = T.getY(probe);
+        if (probeOrder == ORDER_PROTOSS_BUILD) {
+            probeTargetX = T.getOrderTargetX(probe);
+            probeTargetY = T.getOrderTargetY(probe);
+        }
+    } else {
+        probeOrder = 0;
+        probeX     = 0;
+        probeY     = 0;
+    }
+
+    // Scan P1 unit list for arena Pylons
+    var nTot   = 0;
+    var nLeft  = 0;
+    var nRight = 0;
+    var nOffX  = 0;
+    var nOffXY = 0;
+    var nComp  = 0;
+
+    var u1 = dwread(P1_UNIT_HEAD);
+    for (var g = 0; g < 64; g++) {
+        if (u1 == 0) break;
+        if (T.isAliveUnit(u1) != 0 && T.getOwner(u1) == 0 && T.getUnitId(u1) == UID_PYLON) {
+            var px = T.getX(u1);
+            var py = T.getY(u1);
+            if (px >= 640 && py >= 640) {
+                nTot += 1;
+                recordPylonSlot(u1);
+                if (px < DIVIDER_X) nLeft += 1;
+                else                nRight += 1;
+                if ((px & 31) == 11) {
+                    nOffX += 1;
+                    if ((py & 31) == 11) nOffXY += 1;
+                }
+                if (T.isCompleted(u1) != 0) nComp += 1;
+            }
+        }
+        u1 = dwread(u1 + 0x6C);
+    }
+
+    totalPylons      = nTot;
+    leftPylons       = nLeft;
+    rightPylons      = nRight;
+    offgridCount     = nOffX;
+    offgridBothCount = nOffXY;
+    completedPylons  = nComp;
+
+    if (pylonSlotCount >= 1 && T.isAliveUnit(pylonSlots[0]) != 0) {
+        pylon1X = T.getX(pylonSlots[0]);
+        pylon1Y = T.getY(pylonSlots[0]);
+    } else {
+        pylon1X = 0;
+        pylon1Y = 0;
+    }
+    if (pylonSlotCount >= 2 && T.isAliveUnit(pylonSlots[1]) != 0) {
+        pylon2X = T.getX(pylonSlots[1]);
+        pylon2Y = T.getY(pylonSlots[1]);
+    } else {
+        pylon2X = 0;
+        pylon2Y = 0;
+    }
+    if (pylonSlotCount >= 3 && T.isAliveUnit(pylonSlots[2]) != 0) {
+        pylon3X = T.getX(pylonSlots[2]);
+        pylon3Y = T.getY(pylonSlots[2]);
+    } else {
+        pylon3X = 0;
+        pylon3Y = 0;
+    }
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (tick == 2 && roundNum == 0) {
+        beginRound(1);
+        return;
+    }
+
+    if (keyPressed(0, KEY_J) != 0) {
+        beginRound(1);
+        return;
+    }
+    if (keyPressed(1, KEY_K) != 0) {
+        beginRound(0);
+        return;
+    }
+    if (keyPressed(2, KEY_L) != 0) {
+        beginRound(mode);
+        return;
+    }
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) buildArena();
+        refreshMetrics();
+        return;
+    }
+
+    if (ready != 0) age += 1;
+    refreshMetrics();
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    // Full bright daylight vision placed strictly outside the visible arena
+    setBox(LOC_A,  736,  704, 16); CreateUnit(1, UID_REVEALER, LOC_A, P1);
+    setBox(LOC_A, 1024,  704, 16); CreateUnit(1, UID_REVEALER, LOC_A, P1);
+    setBox(LOC_A, 1312,  704, 16); CreateUnit(1, UID_REVEALER, LOC_A, P1);
+    setBox(LOC_A,  736, 1152, 16); CreateUnit(1, UID_REVEALER, LOC_A, P1);
+    setBox(LOC_A, 1024, 1152, 16); CreateUnit(1, UID_REVEALER, LOC_A, P1);
+    setBox(LOC_A, 1312, 1152, 16); CreateUnit(1, UID_REVEALER, LOC_A, P1);
+
+    // Offscreen invincible Nexus anchors for defeat prevention (not Pylons!)
+    spawnInvincible(UID_NEXUS, P1, 160, 160, 16);
+    spawnInvincible(UID_NEXUS, P2, 320, 160, 16);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,             200);
+    SetDeaths(P8, SetTo, roundNum,         201);
+    SetDeaths(P8, SetTo, ready,            202);
+    SetDeaths(P8, SetTo, mode,             203);
+    SetDeaths(P8, SetTo, patchReadbackOk,  204);
+    SetDeaths(P8, SetTo, pylonFlagsLow,    205);
+    SetDeaths(P8, SetTo, addonPosX,        206);
+    SetDeaths(P8, SetTo, addonPosY,        207);
+    SetDeaths(P8, SetTo, selUid,           208);
+    SetDeaths(P8, SetTo, probeOrder,       209);
+    SetDeaths(P8, SetTo, probeTargetX,     210);
+    SetDeaths(P8, SetTo, probeTargetY,     211);
+    SetDeaths(P8, SetTo, totalPylons,      212);
+    SetDeaths(P8, SetTo, leftPylons,       213);
+    SetDeaths(P8, SetTo, rightPylons,      214);
+    SetDeaths(P8, SetTo, offgridCount,     215);
+    SetDeaths(P8, SetTo, offgridBothCount, 216);
+    SetDeaths(P8, SetTo, completedPylons,  217);
+    SetDeaths(P8, SetTo, pylon1X,          218);
+    SetDeaths(P8, SetTo, pylon1Y,          219);
+    SetDeaths(P8, SetTo, pylon2X,          220);
+    SetDeaths(P8, SetTo, pylon2Y,          221);
+    SetDeaths(P8, SetTo, pylon3X,          222);
+    SetDeaths(P8, SetTo, pylon3Y,          223);
+    SetDeaths(P8, SetTo, probeX,           224);
+    SetDeaths(P8, SetTo, probeY,           225);
+    SetDeaths(P8, SetTo, errors,           226);
+    SetDeaths(P8, SetTo, age,              227);
+}
+
+function drawHud() {
+    observe();
+    if (ready == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode != 0) {
+        hud.printfAt(9, "\x03Decoy Warp: \x07ON (-6 Tiles)\x04  |  Left Pylons: \x07{}\x04  |  Right Zone: \x04{}  |  Off-Grid: \x07{}",
+            leftPylons, rightPylons, offgridCount);
+        hud.printAt(10, "\x07[J] Decoy Warp   \x04[K] Vanilla   \x04[L] Reset   (Build Pylon on Right -> Warps 6 Tiles Left)");
+    } else {
+        hud.printfAt(9, "\x03Decoy Warp: \x04OFF (Vanilla)\x04  |  Left Pylons: \x04{}\x04  |  Right Zone: \x07{}  |  Off-Grid: \x04{}",
+            leftPylons, rightPylons, offgridCount);
+        hud.printAt(10, "\x04[J] Decoy Warp   \x07[K] Vanilla   \x04[L] Reset   (Build Pylon on Right -> Normal Placement)");
+    }
+    setcurpl(cp);
+}

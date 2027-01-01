@@ -1,0 +1,8 @@
+[main]
+input: air-border-clamp-subpixel-slingshot-base.scx
+output: air-border-clamp-subpixel-slingshot.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

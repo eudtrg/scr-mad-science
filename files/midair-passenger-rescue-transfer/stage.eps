@@ -1,0 +1,432 @@
+// One stage, two lanes over open space. Both lanes get the same ships, riders, Scourges and commands.
+//   Top    (P3 against P4): the riders stay on the list of the hit dropship
+//   Bottom (P1 against P2): the riders are released and call the dropship that follows
+//   [L] Replay
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_DST  = $L("Location 2");
+const LOC_AREA = $L("Location 3");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const ALLIANCE  = 0x58D634;     // 12 x 12 bytes: 0 enemy, 1 ally
+const PLAYER_TYPE = 0x57EEE8;   // 36 bytes per player
+const KEY_L     = 0x4C;
+const ATTACK_ORDER = 0x663320;  // order used to attack a unit, 1 byte per type
+
+const UID_MARINE   = 0;
+const UID_TANK     = 5;
+const UID_DROPSHIP = 11;
+const UID_SCOURGE  = 47;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_TURRET   = 124;
+const INVINCIBLE   = 0x04000000;
+
+const CAM_X = 960;
+const CAM_Y = 424;
+const LANE_Y = [304, 432];      // 0 = top, 1 = bottom
+const CREW   = 5;
+const CREW_UID = [UID_TANK, UID_MARINE, UID_MARINE, UID_MARINE, UID_MARINE];
+const CREW_X   = [ 672, 656, 682, 656, 682];
+const CREW_DY  = [  24, -32, -32,  -8,  -8];
+
+const SHIP_X    = 736;
+const SPARE_X   = 584;
+const SPARE_TO  = 784;          // the second dropship follows up to here
+const RIGHT_X   = 1120;         // left edge of the far platform
+const LAND_X    = 1160;         // far enough in that a tank fits under the ship
+const TURRET_X  = 1248;
+const TURRET_HP = 70;           // above one third, or it would burn down by itself
+const SCOURGE_X = 1290;
+const MEET_X    = 932;          // the lead ships are met here, in the middle of the gap
+const WAIT_X    = 1104;         // the second Scourge stays here, too far to attack on its own, until the first hit
+const CRUISE    = 800;          // calm pace while crossing
+const FULL_PACE = 1400;
+const RELOAD    = 40;           // both turrets reload slowly, so a landing ship survives them
+
+const T_BOARD = 36;
+const HOLD    = 28;
+const LIMIT   = 620;
+
+const hud    = StringBuffer(1024);
+const ship   = EUDArray(2);
+const spare  = EUDArray(2);
+const turret = EUDArray(2);
+const crew   = EUDArray(2 * CREW);
+const reload = EUDArray(2);
+const sent   = EUDArray(CREW);  // landed riders that already got their attack order
+const fly    = EUDArray(4);     // two Scourges per lane
+const shipX  = EUDArray(2);
+const shipY  = EUDArray(2);
+const gone   = EUDArray(2);     // tick of the explosion
+const after  = EUDArray(2);     // riders alive five ticks after the explosion
+const landed = EUDArray(2);
+const loaded = EUDArray(2);
+const hitAt  = EUDArray(2);
+
+var tick, sTick, runs, ready, errors, camLeft, prevL, finished, endTick;
+var gathered, launched, calledAt, maxAboard, pickGap, pickDelay, tankOk, spareGap, turretEnd, minSpareHp;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function laneOwner(n) {
+    if (n == 0) return 2;
+    return 0;
+}
+
+function laneEnemy(n) {
+    if (n == 0) return 3;
+    return 1;
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    if (wread(u + 0x64) == uid) return u;
+    // Tanks may hand back the turret first; follow the link to the body.
+    var body = dwread(u + 0x70);
+    if (body != 0) {
+        if (wread(body + 0x64) == uid) return body;
+    }
+    errors += 1;
+    return 0;
+}
+
+function faceEast(u) {
+    if (u == 0) return;
+    bwrite(u + 0x21, 64);
+    bwrite(u + 0x23, 64);
+}
+
+function setPace(u, v) {
+    if (T.isAlive(u)) dwwrite(u + 0x34, v);
+}
+
+// Order units of one type around a point.
+function sendShip(u, owner, x, y) {
+    if (T.isAlive(u) == 0) return;
+    boxLoc(LOC_AREA, wread(u + 0x28), wread(u + 0x2A), 6);
+    boxLoc(LOC_DST, x, y, 4);
+    Order(UID_DROPSHIP, owner, LOC_AREA, Move, LOC_DST);
+}
+
+function setAlliances() {
+    for (var a = 0; a < 4; a++) {
+        for (var b = 0; b < 4; b++) {
+            var v = 1;
+            if ((a ^ b) == 1) v = 0;
+            bwrite(ALLIANCE + a * 12 + b, v);
+        }
+    }
+}
+
+function clearStage() {
+    for (var p = 0; p < 4; p++) {
+        RemoveUnit(UID_DROPSHIP, p);
+        RemoveUnit(UID_MARINE, p);
+        RemoveUnit(UID_TANK, p);
+        RemoveUnit(UID_SCOURGE, p);
+        RemoveUnit(UID_TURRET, p);
+    }
+}
+
+function startRun() {
+    ready = 0;
+    clearStage();
+    setAlliances();
+    runs += 1;
+    sTick = 0; camLeft = 4; finished = 0; endTick = 0;
+    gathered = 0; launched = 0; calledAt = 0; maxAboard = 0; pickGap = 999; pickDelay = 0; tankOk = 0;
+    spareGap = 999; turretEnd = 0; minSpareHp = 999;
+    for (var c = 0; c < CREW; c++) sent[c] = 0;
+    for (var n = 0; n < 2; n++) {
+        T.resetJob(n);
+        var own = laneOwner(n);
+        var foe = laneEnemy(n);
+        var y = LANE_Y[n];
+        gone[n] = 0; after[n] = 0; landed[n] = 0; loaded[n] = 0; hitAt[n] = 0; shipX[n] = 0; shipY[n] = 0;
+        ship[n]  = spawnU(UID_DROPSHIP, own, SHIP_X, y);
+        spare[n] = spawnU(UID_DROPSHIP, own, SPARE_X, y);
+        faceEast(ship[n]);
+        faceEast(spare[n]);
+        for (var i = 0; i < CREW; i++) {
+            var u = spawnU(CREW_UID[i], own, CREW_X[i], y + CREW_DY[i]);
+            faceEast(u);
+            crew[n * CREW + i] = u;
+        }
+        var t = spawnU(UID_TURRET, foe, TURRET_X, y + 16);
+        if (t != 0) dwwrite(t + 0x08, TURRET_HP * 256);
+        turret[n] = t;
+        reload[n] = 0;
+        fly[n * 2]     = spawnU(UID_SCOURGE, foe, SCOURGE_X, y - 12);
+        fly[n * 2 + 1] = spawnU(UID_SCOURGE, foe, SCOURGE_X, y + 12);
+    }
+    aimCamera();
+    ready = 1;
+}
+
+// Everyone still outside walks to the lead dropship of the lane. Repeated until all are in.
+function boardAll() {
+    for (var n = 0; n < 2; n++) {
+        for (var i = 0; i < CREW; i++) {
+            var u = crew[n * CREW + i];
+            if (T.isAlive(u) == 0 || T.isAboard(u, ship[n])) continue;
+            dwwrite(u + 0x5C, ship[n]);
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, 92);
+        }
+    }
+}
+
+// Each Scourge goes for the lead dropship of its own lane and never picks another target.
+function driveScourges() {
+    var attack = bread(ATTACK_ORDER + UID_SCOURGE);
+    for (var k = 0; k < 4; k++) {
+        var u = fly[k];
+        var s = ship[k / 2];
+        if (T.isAlive(u) == 0) { fly[k] = 0; continue; }
+        if ((k & 1) == 1 && hitAt[k / 2] == 0) {
+            if (sTick == launched) {
+                boxLoc(LOC_AREA, wread(u + 0x28), wread(u + 0x2A), 4);
+                boxLoc(LOC_DST, WAIT_X, LANE_Y[k / 2], 4);
+                Order(UID_SCOURGE, laneEnemy(k / 2), LOC_AREA, Move, LOC_DST);
+            }
+            continue;
+        }
+        if (T.isAlive(s) == 0) continue;
+        if (bread(u + 0x4D) == attack && dwread(u + 0x5C) == s) continue;
+        dwwrite(u + 0x5C, s);
+        wwrite(u + 0x58, wread(s + 0x28));
+        wwrite(u + 0x5A, wread(s + 0x2A));
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, attack);
+    }
+}
+
+// True for a rider that stands on the far platform.
+function isOut(u) {
+    if (T.isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & T.ABOARD) != 0) return 0;
+    if (dwread(u + 0x80) != 0) return 0;
+    if (bread(u + 0x4D) == T.ORD_CALL_TRANSPORT) return 0;
+    if (wread(u + 0x28) < RIGHT_X) return 0;
+    return 1;
+}
+
+// Every rider attacks as soon as it is out. Each one gets the order once.
+function attackTurret() {
+    for (var i = 0; i < CREW; i++) {
+        var u = crew[CREW + i];
+        if (sent[i] != 0 || isOut(u) == 0) continue;
+        sent[i] = 1;
+        boxLoc(LOC_AREA, wread(u + 0x28), wread(u + 0x2A), 3);
+        boxLoc(LOC_DST, TURRET_X - 40, LANE_Y[1] + 16, 4);
+        Order(CREW_UID[i], P1, LOC_AREA, Attack, LOC_DST);
+    }
+}
+
+function countCrew(n, carrier) {
+    var c = 0;
+    for (var i = 0; i < CREW; i++) {
+        if (T.isAboard(crew[n * CREW + i], carrier)) c += 1;
+    }
+    return c;
+}
+
+function countAlive(n) {
+    var c = 0;
+    for (var i = 0; i < CREW; i++) {
+        if (T.isAlive(crew[n * CREW + i])) c += 1;
+    }
+    return c;
+}
+
+function countLanded(n) {
+    var c = 0;
+    for (var i = 0; i < CREW; i++) c += isOut(crew[n * CREW + i]);
+    return c;
+}
+
+// The turret of the landed tank is still linked and sits on its body.
+function checkTank() {
+    var body = crew[CREW];
+    if (T.isAlive(body) == 0) return 0;
+    var top = dwread(body + 0x70);
+    if (top == 0) return 0;
+    if (dwread(top + 0x70) != body) return 0;
+    if (bread(top + 0x4D) == 0) return 0;
+    if (T.distance(top, body) > 8) return 0;
+    return 1;
+}
+
+function slowTurret(n) {
+    var t = turret[n];
+    if (T.isAlive(t) == 0) return;
+    var left = bread(t + 0x56);
+    if (left > reload[n]) {
+        left = RELOAD;
+        bwrite(t + 0x56, left);
+    }
+    reload[n] = left;
+}
+
+function stepLane(n) {
+    slowTurret(n);
+    var s = ship[n];
+    var y = LANE_Y[n];
+    if (gone[n] == 0) {
+        if (T.isAlive(s)) {
+            shipX[n] = wread(s + 0x28);
+            shipY[n] = wread(s + 0x2A);
+            loaded[n] = countCrew(n, s);
+            // Half health: the only difference between the lanes is the last argument.
+            if (hitAt[n] == 0 && dwread(s + 0x08) <= 75 * 256) {
+                hitAt[n] = sTick;
+                if (T.startRescue(n, s, LAND_X, y, n) != CREW) errors += 1;
+                setPace(spare[n], FULL_PACE);
+            }
+        } else {
+            gone[n] = sTick;
+            if (n == 0) sendShip(spare[0], P3, shipX[0], shipY[0]);
+        }
+    } else if (sTick == gone[n] + 5) {
+        after[n] = countAlive(n);
+    }
+    landed[n] = countLanded(n);
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0 && finished != 0) startRun();
+    prevL = l;
+}
+
+function stepStage() {
+    tick += 1;
+    readKeys();
+    sTick += 1;
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (ready == 0) return;
+
+    if (gathered == 0 && sTick >= T_BOARD && (sTick - T_BOARD) % 16 == 0) boardAll();
+    stepLane(0);
+    stepLane(1);
+
+    // Loading pulls the ships off their marks a little. Line them up again before the crossing.
+    if (gathered == 0 && loaded[0] == CREW && loaded[1] == CREW) {
+        gathered = sTick;
+        sendShip(ship[0], P3, SHIP_X, LANE_Y[0]);
+        sendShip(ship[1], P1, SHIP_X, LANE_Y[1]);
+    }
+    if (launched == 0 && gathered != 0 && sTick >= gathered + 4) {
+        if ((T.absDiff(shipX[0], SHIP_X) <= 6 && T.absDiff(shipX[1], SHIP_X) <= 6) || sTick >= gathered + 40) {
+            launched = sTick;
+            for (var n = 0; n < 2; n++) {
+                setPace(ship[n], CRUISE);
+                setPace(spare[n], CRUISE);
+                sendShip(ship[n], laneOwner(n), MEET_X, LANE_Y[n]);
+                sendShip(spare[n], laneOwner(n), SPARE_TO, LANE_Y[n]);
+            }
+        }
+    }
+    if (launched != 0) driveScourges();
+    T.stepRescue();
+
+    var r = spare[1];
+    if (T.isAlive(r)) {
+        if (bread(r + 0x4D) == 94 && hitAt[1] != 0 && calledAt == 0) calledAt = sTick;
+        var c = countCrew(1, r);
+        if (c > 0 && maxAboard == 0) {
+            pickGap = T.absDiff(wread(r + 0x28), shipX[1]);
+            if (gone[1] != 0) pickDelay = sTick - gone[1];
+        }
+        if (c > maxAboard) maxAboard = c;
+        var hp = dwread(r + 0x08) / 256;
+        if (hp < minSpareHp) minSpareHp = hp;
+    } else {
+        minSpareHp = 0;
+    }
+    if (gone[0] != 0 && T.isAlive(spare[0])) spareGap = T.absDiff(wread(spare[0] + 0x28), shipX[0]);
+
+    if (landed[1] != 0) attackTurret();
+    if (landed[1] == CREW) tankOk = checkTank();
+    if (turretEnd == 0 && landed[1] > 0 && T.isAlive(turret[1]) == 0) turretEnd = sTick;
+
+    if (finished == 0) {
+        if (endTick == 0 && turretEnd != 0 && landed[1] == CREW) endTick = sTick;
+        if (endTick != 0 && sTick >= endTick + HOLD) finished = 1;
+        if (sTick >= LIMIT) { finished = 2; errors += 1; }
+    }
+}
+
+function initStage() {
+    // Units of these players must not get the guard behavior of a computer player.
+    for (var q = 1; q < 4; q++) bwrite(PLAYER_TYPE + 36 * q, 2);
+    for (var i = 0; i < 6; i++) {
+        boxLoc(LOC_WORK, 560 + 160 * i, 200, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, 560 + 160 * i, 560, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    for (var p = 0; p < 4; p++) {
+        var d = spawnU(UID_DEPOT, p, 240 + 192 * p, 1344);
+        if (d != 0) dwwrite(d + 0xDC, dwread(d + 0xDC) | INVINCIBLE);
+    }
+    startRun();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,           200);
+    SetDeaths(P8, SetTo, runs,           201);
+    SetDeaths(P8, SetTo, ready,          202);
+    SetDeaths(P8, SetTo, sTick,          203);
+    SetDeaths(P8, SetTo, loaded[0],      204);
+    SetDeaths(P8, SetTo, loaded[1],      205);
+    SetDeaths(P8, SetTo, T.synced[0],    206);
+    SetDeaths(P8, SetTo, T.synced[1],    207);
+    SetDeaths(P8, SetTo, T.released[1],  208);
+    SetDeaths(P8, SetTo, gone[0],        209);
+    SetDeaths(P8, SetTo, gone[1],        210);
+    SetDeaths(P8, SetTo, after[0],       211);
+    SetDeaths(P8, SetTo, after[1],       212);
+    SetDeaths(P8, SetTo, hitAt[1],       213);
+    SetDeaths(P8, SetTo, calledAt,       214);
+    SetDeaths(P8, SetTo, pickDelay,      215);
+    SetDeaths(P8, SetTo, maxAboard,      216);
+    SetDeaths(P8, SetTo, landed[0],      217);
+    SetDeaths(P8, SetTo, landed[1],      218);
+    SetDeaths(P8, SetTo, tankOk,         219);
+    SetDeaths(P8, SetTo, spareGap,       220);
+    SetDeaths(P8, SetTo, turretEnd,      221);
+    SetDeaths(P8, SetTo, finished,       222);
+    SetDeaths(P8, SetTo, minSpareHp,     223);
+    SetDeaths(P8, SetTo, pickGap,        224);
+    SetDeaths(P8, SetTo, shipX[1],       225);
+    SetDeaths(P8, SetTo, shipX[0],       226);
+    SetDeaths(P8, SetTo, errors,         227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x04Top: normal dropship, {}/5 landed | \x07Bottom: riders change ships in mid-air, {}/5 landed", landed[0], landed[1]);
+    hud.printAt(10, "\x03Two Scourges hit each lead dropship over open space   \x04[L] Replay");
+    setcurpl(cp);
+}

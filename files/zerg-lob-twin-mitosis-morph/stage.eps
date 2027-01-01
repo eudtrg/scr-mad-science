@@ -1,0 +1,530 @@
+// Desert 3-lane Exponential Mitosis stage for zerg-lob-twin-mitosis-morph.
+//   - Left   : 1 invincible Zerg Hatchery (creep anchor; secondary larva spawn silenced)
+//   - Mid-L  : 3 Zerg Larvae on creep (Top: Muta->Guard, Mid: Hydra->Lurker, Bot: Ultra)
+//   - Center : Open bright golden Desert sand for Stage 2 morphs (2->4 Lurkers & 2->4 Guardians)
+//   - Right  : Passive Blue P2 Terran outpost (14 units) to prove all 10 hatched units are real
+//   - [J] Twin Mitosis ON (default) | [K] Stock Morph OFF | [L] Reset
+// Zero per-frame morph hooks — 100% genuine command-card morph clicks, hatch, and combat.
+import tech as T;
+
+const WORK = $L("Location 1");
+
+// Camera centered at (1024, 992): screen_x = world_x - 704, screen_y = world_y - 800.
+// Every actor stays inside screen_y [28..253] (video_y [42..380]).
+const CAM_X = 1024;
+const CAM_Y = 992;
+
+// Unit IDs
+const UID_MARINE        = 0;
+const UID_VULTURE       = 2;
+const UID_TANK          = 5;
+const UID_FIREBAT       = 32;
+const UID_LARVA         = 35;
+const UID_EGG           = 36;
+const UID_HYDRALISK     = 38;
+const UID_ULTRALISK     = 39;
+const UID_OVERLORD      = 42;
+const UID_MUTALISK      = 43;
+const UID_GUARDIAN      = 44;
+const UID_COCOON        = 59;
+const UID_LURKER_EGG    = 97;
+const UID_REVEALER      = 101;
+const UID_LURKER        = 103;
+const UID_CC            = 106;
+const UID_HATCHERY      = 131;
+const UID_HIVE          = 133;
+const UID_HYDRA_DEN     = 135;
+const UID_GREATER_SPIRE = 137;
+const UID_ULTRA_CAVERN  = 140;
+const UID_SPAWN_POOL    = 142;
+
+// Engine logical addresses
+const STATUS_BURROWED      = 0x00000010;
+const STATUS_INVINCIBLE    = 0x04000000;
+const STATUS_HALLUCINATION = 0x40000000;
+const P1_UNIT_HEAD         = 0x6283F8; // Player 1 CUnit linked list head (next at +0x6C)
+const P2_UNIT_HEAD         = 0x6283FC; // Player 2 CUnit linked list head (next at +0x6C)
+const NEXT_UNIT            = 0x628438;
+const P1_SEL_GROUP         = 0x6284E8; // Synchronized P1 Client Selection Group (12 x CUnit*)
+const ALLIES               = 0x58D634;
+const KEYS                 = 0x596A18;
+const TECH_SC_RES          = 0x58CF44; // 12 x 24B (Burrowing = 11)
+const TECH_BW_RES          = 0x58F140; // 12 x 20B (Lurker Aspect = 32 -> idx 8)
+const U_STAREDIT_AVAIL     = 0x661518; // units.dat[53] (2B x 228; bit 0x02 = CreateUnit ok)
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const ORD_NOTHING2      = 23;
+const ORD_HOLD_POSITION = 107;
+
+// On-screen Hatchery (4x3 tile-aligned at screen 96, 144 -> screen_x 32..160, screen_y 96..192)
+const HATCH_X = 800;
+const HATCH_Y = 944;
+
+// 3 Larvae on Hatchery initial creep in a wide non-overlapping triangle (142px..170px apart):
+//   Top (tx=24 ty=27): world (776,  874) -> screen ( 72,  74) [Mutalisk -> Guardian]
+//   Mid (tx=28 ty=28): world (912,  916) -> screen (208, 116) [Hydralisk -> Lurker]
+//   Bot (tx=24 ty=31): world (776, 1014) -> screen ( 72, 214) [Ultralisk]
+const LARVA_X = [776, 912, 776];
+const LARVA_Y = [874, 916, 1014];
+
+// 14 Blue P2 Terran targets on right side of Desert sand (screen_x 548..606, screen_y 68..224)
+// Strictly outside Guardian (256px), Tank (256px), Ultralisk (288px), and Marine/Hydra range during morphs.
+const ENEMY_COUNT = 14;
+const ENEMY_UID = [
+    // Top lane (Guardian air bombardment targets: 2 Vultures + 2 Firebats)
+    UID_VULTURE, UID_VULTURE, UID_FIREBAT, UID_FIREBAT,
+    // Mid lane (Burrowed Lurker spine targets: 4 Marines + 2 Firebats)
+    UID_MARINE, UID_MARINE, UID_MARINE, UID_MARINE, UID_FIREBAT, UID_FIREBAT,
+    // Bot lane (Ultralisk melee cleave targets: 2 Firebats + 2 Siege Tanks)
+    UID_FIREBAT, UID_FIREBAT, UID_TANK, UID_TANK
+];
+const ENEMY_X = [
+    1268, 1304, 1268, 1304,
+    1252, 1282, 1252, 1282, 1310, 1310,
+    1260, 1260, 1300, 1300
+];
+const ENEMY_Y = [
+     868,  868,  894,  894,
+     934,  934,  960,  960,  934,  960,
+    1000, 1024,  998, 1024
+];
+
+const START_MINERALS = 5000;
+const START_GAS      = 5000;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3); // 0:[J], 1:[K], 2:[L]
+const hud     = StringBuffer(1024);
+
+var hatchUnit = 0;
+
+// Stage state & P8 Deaths telemetry (200..227)
+var tick, mode, ready, roundNum, request, pendingSetup;
+var patchedFlagsCount, patchedLobCount;
+var larvaeAlive, eggsAlive;
+var ultralisksAlive, hydralisksAlive, mutalisksAlive;
+var lurkerEggsAlive, cocoonsAlive;
+var lurkersAlive, guardiansAlive, totalArmyAlive;
+var peakEggs, peakStage1Army, peakStage2Eggs, peakFinalArmy;
+var hallucinationsAlive, burrowedLurkers;
+var enemiesAlive, enemiesKilled;
+var errors, age, selectedCount, ultraliskBuildTime;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function spawnLarvaChecked(x, y) {
+    var bak = wread(U_STAREDIT_AVAIL + UID_LARVA * 2);
+    wwrite(U_STAREDIT_AVAIL + UID_LARVA * 2, bak | 2);
+    var u = spawnRaw(UID_LARVA, P1, x, y);
+    wwrite(U_STAREDIT_AVAIL + UID_LARVA * 2, bak);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Synchronized [J]/[K]/[L] key bridge via unused P7/P8 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + KEY_J + k) != 0) {
+                if (!keyDown[k]) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function ensureHatchery() {
+    if (T.isAlive(hatchUnit) && wread(hatchUnit + 0x64) == UID_HATCHERY) {
+        bwrite(hatchUnit + 0xA6, ORD_NOTHING2);
+        return;
+    }
+    hatchUnit = spawnChecked(UID_HATCHERY, P1, HATCH_X, HATCH_Y);
+    if (hatchUnit != 0) {
+        dwwrite(hatchUnit + 0xDC, dwread(hatchUnit + 0xDC) | STATUS_INVINCIBLE);
+        bwrite(hatchUnit + 0xA6, ORD_NOTHING2);
+    }
+}
+
+function clearArenaActors() {
+    RemoveUnit(UID_LARVA,      P1);
+    RemoveUnit(UID_EGG,        P1);
+    RemoveUnit(UID_HYDRALISK,  P1);
+    RemoveUnit(UID_ULTRALISK,  P1);
+    RemoveUnit(UID_MUTALISK,   P1);
+    RemoveUnit(UID_GUARDIAN,   P1);
+    RemoveUnit(UID_COCOON,     P1);
+    RemoveUnit(UID_LURKER_EGG, P1);
+    RemoveUnit(UID_LURKER,     P1);
+
+    RemoveUnit(UID_MARINE,     P2);
+    RemoveUnit(UID_VULTURE,    P2);
+    RemoveUnit(UID_TANK,       P2);
+    RemoveUnit(UID_FIREBAT,    P2);
+}
+
+function resetMetrics() {
+    larvaeAlive         = 0;
+    eggsAlive           = 0;
+    ultralisksAlive     = 0;
+    hydralisksAlive     = 0;
+    mutalisksAlive      = 0;
+    lurkerEggsAlive     = 0;
+    cocoonsAlive        = 0;
+    lurkersAlive        = 0;
+    guardiansAlive      = 0;
+    totalArmyAlive      = 0;
+    peakEggs            = 0;
+    peakStage1Army      = 0;
+    peakStage2Eggs      = 0;
+    peakFinalArmy       = 0;
+    hallucinationsAlive = 0;
+    burrowedLurkers     = 0;
+    enemiesAlive        = 0;
+    enemiesKilled       = 0;
+    selectedCount       = 0;
+    age                 = 0;
+}
+
+function beginRound(nextMode) {
+    mode = nextMode;
+    roundNum += 1;
+    ready = 0;
+    clearArenaActors();
+    resetMetrics();
+
+    if (mode != 0) T.enableTwinMitosis();
+    else           T.restoreStockTables();
+
+    ensureHatchery();
+    SetResources(P1, SetTo, START_MINERALS, Ore);
+    SetResources(P1, SetTo, START_GAS,      Gas);
+
+    pendingSetup = 2;
+    aimCamera();
+}
+
+function finishSetup() {
+    ensureHatchery();
+
+    // Ensure P1 Burrowing (11) & Lurker Aspect (32) are researched (mirrors PTEx)
+    bwrite(TECH_SC_RES + 11, 1);
+    bwrite(TECH_BW_RES + 8,  1);
+
+    // Spawn exactly 3 Larvae on the Hatchery's initial creep tiles
+    for (var i = 0; i < 3; i++) {
+        spawnLarvaChecked(LARVA_X[i], LARVA_Y[i]);
+    }
+
+    // Spawn 14 Blue P2 Terran defenders on Hold Position along the right flank
+    for (var j = 0; j < ENEMY_COUNT; j++) {
+        var eu = spawnChecked(ENEMY_UID[j], P2, ENEMY_X[j], ENEMY_Y[j]);
+        if (eu != 0) {
+            bwrite(eu + 0x4D, ORD_HOLD_POSITION);
+            bwrite(eu + 0x4E, 0);
+        }
+    }
+
+    SetResources(P1, SetTo, START_MINERALS, Ore);
+    SetResources(P1, SetTo, START_GAS,      Gas);
+    ready = 1;
+    age   = 0;
+    aimCamera();
+}
+
+function refreshMetrics() {
+    patchedFlagsCount  = T.countPatchedFlags();
+    patchedLobCount    = T.countPatchedLob();
+    ultraliskBuildTime = T.getUltraliskBuildTime();
+
+    // Keep on-screen Hatchery from spawning extra background larvae mid-demo
+    if (T.isAlive(hatchUnit)) {
+        bwrite(hatchUnit + 0xA6, ORD_NOTHING2);
+    }
+
+    var nLarva = 0;
+    var nEgg   = 0;
+    var nUltra = 0;
+    var nHydra = 0;
+    var nMuta  = 0;
+    var nLEgg  = 0;
+    var nCoc   = 0;
+    var nLurk  = 0;
+    var nGuard = 0;
+    var nHallu = 0;
+    var nBurr  = 0;
+
+    // 1) Scan P1 unit linked list
+    var u = dwread(P1_UNIT_HEAD);
+    for (var g1 = 0; g1 < 96; g1++) {
+        if (u == 0) break;
+        if (T.isAlive(u) && bread(u + 0x4C) == 0) {
+            var uid = wread(u + 0x64);
+            var st  = dwread(u + 0xDC);
+            if (uid == UID_LARVA) {
+                nLarva += 1;
+            } else if (uid == UID_EGG) {
+                nEgg += 1;
+            } else if (uid == UID_ULTRALISK) {
+                nUltra += 1;
+                if ((st & STATUS_HALLUCINATION) != 0) nHallu += 1;
+            } else if (uid == UID_HYDRALISK) {
+                nHydra += 1;
+                if ((st & STATUS_HALLUCINATION) != 0) nHallu += 1;
+            } else if (uid == UID_MUTALISK) {
+                nMuta += 1;
+                if ((st & STATUS_HALLUCINATION) != 0) nHallu += 1;
+            } else if (uid == UID_LURKER_EGG) {
+                nLEgg += 1;
+            } else if (uid == UID_COCOON) {
+                nCoc += 1;
+            } else if (uid == UID_LURKER) {
+                nLurk += 1;
+                if ((st & STATUS_HALLUCINATION) != 0) nHallu += 1;
+                if ((st & STATUS_BURROWED) != 0) nBurr += 1;
+            } else if (uid == UID_GUARDIAN) {
+                nGuard += 1;
+                if ((st & STATUS_HALLUCINATION) != 0) nHallu += 1;
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+
+    // 2) Scan P2 combat targets (exclude off-screen invincible Command Center)
+    var nEnemy = 0;
+    var e = dwread(P2_UNIT_HEAD);
+    for (var g2 = 0; g2 < 64; g2++) {
+        if (e == 0) break;
+        if (T.isAlive(e) && bread(e + 0x4C) == 1) {
+            var euid = wread(e + 0x64);
+            if (euid == UID_MARINE || euid == UID_VULTURE || euid == UID_TANK || euid == UID_FIREBAT) {
+                nEnemy += 1;
+            }
+        }
+        e = dwread(e + 0x6C);
+    }
+
+    // 3) Encode P1 selection as firstUid * 100 + count (e.g. 3501=1 Larva, 4302=2 Mutas, 10304=4 Lurkers)
+    var nSel = 0;
+    var firstUid = 0;
+    for (var s = 0; s < 12; s++) {
+        var su = dwread(P1_SEL_GROUP + s * 4);
+        if (su == 0) break;
+        if (T.isAlive(su) && bread(su + 0x4C) == 0) {
+            if (nSel == 0) firstUid = wread(su + 0x64);
+            nSel += 1;
+        }
+    }
+
+    larvaeAlive         = nLarva;
+    eggsAlive           = nEgg;
+    ultralisksAlive     = nUltra;
+    hydralisksAlive     = nHydra;
+    mutalisksAlive      = nMuta;
+    lurkerEggsAlive     = nLEgg;
+    cocoonsAlive        = nCoc;
+    lurkersAlive        = nLurk;
+    guardiansAlive      = nGuard;
+    totalArmyAlive      = nUltra + nHydra + nMuta + nLurk + nGuard;
+    hallucinationsAlive = nHallu;
+    burrowedLurkers     = nBurr;
+    enemiesAlive        = nEnemy;
+    if (ready != 0 && nEnemy <= ENEMY_COUNT) {
+        enemiesKilled = ENEMY_COUNT - nEnemy;
+    } else {
+        enemiesKilled = 0;
+    }
+    selectedCount = firstUid * 100 + nSel;
+
+    if (nEgg > peakEggs) peakEggs = nEgg;
+    var s1 = nUltra + nHydra + nMuta;
+    if (s1 > peakStage1Army) peakStage1Army = s1;
+    var s2e = nLEgg + nCoc;
+    if (s2e > peakStage2Eggs) peakStage2Eggs = s2e;
+    var fin = nUltra + nLurk + nGuard;
+    if (fin > peakFinalArmy) peakFinalArmy = fin;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    // Wait 12 frames after Hatchery spawn so initial creep settles cleanly before spawning Larvae
+    if (tick == 12 && roundNum == 0) {
+        beginRound(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1)      beginRound(1);
+        else if (r == 2) beginRound(0);
+        else             beginRound(mode);
+        return;
+    }
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) finishSetup();
+        refreshMetrics();
+        return;
+    }
+
+    if (ready != 0) age += 1;
+    refreshMetrics();
+}
+
+function initStage() {
+    T.saveStockTables();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Ensure P1 Burrowing (11) & Lurker Aspect (32) are researched (mirrors PTEx)
+    bwrite(TECH_SC_RES + 11, 1);
+    bwrite(TECH_BW_RES + 8,  1);
+
+    // Full daylight vision strictly outside the visible arena (y = 736 & 1120)
+    setBox(WORK,  768,  736, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024,  736, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280,  736, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK,  768, 1120, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 1120, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 1120, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible Zerg tech tree + supply Overlords
+    var bHive = spawnRaw(UID_HIVE, P1, 160, 160);
+    if (bHive != 0) {
+        dwwrite(bHive + 0xDC, dwread(bHive + 0xDC) | STATUS_INVINCIBLE);
+        bwrite(bHive + 0xA6, ORD_NOTHING2);
+    }
+    var bPool = spawnRaw(UID_SPAWN_POOL, P1, 288, 160);
+    if (bPool != 0) dwwrite(bPool + 0xDC, dwread(bPool + 0xDC) | STATUS_INVINCIBLE);
+    var bDen = spawnRaw(UID_HYDRA_DEN, P1, 160, 256);
+    if (bDen != 0) dwwrite(bDen + 0xDC, dwread(bDen + 0xDC) | STATUS_INVINCIBLE);
+    var bCav = spawnRaw(UID_ULTRA_CAVERN, P1, 288, 256);
+    if (bCav != 0) dwwrite(bCav + 0xDC, dwread(bCav + 0xDC) | STATUS_INVINCIBLE);
+    var bGSp = spawnRaw(UID_GREATER_SPIRE, P1, 400, 160);
+    if (bGSp != 0) dwwrite(bGSp + 0xDC, dwread(bGSp + 0xDC) | STATUS_INVINCIBLE);
+
+    for (var i = 0; i < 10; i++) {
+        var ov = spawnRaw(UID_OVERLORD, P1, 128 + (i % 5) * 48, 352 + (i / 5) * 48);
+        if (ov != 0) dwwrite(ov + 0xDC, dwread(ov + 0xDC) | STATUS_INVINCIBLE);
+    }
+
+    // Off-screen invincible P2 keep-alive anchor
+    var aP2 = spawnRaw(UID_CC, P2, 512, 160);
+    if (aP2 != 0) dwwrite(aP2 + 0xDC, dwread(aP2 + 0xDC) | STATUS_INVINCIBLE);
+
+    // On-screen invincible Hatchery (lays down initial creep before Larvae spawn at tick 12)
+    ensureHatchery();
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                200);
+    SetDeaths(P8, SetTo, mode,                201);
+    SetDeaths(P8, SetTo, ready,               202);
+    SetDeaths(P8, SetTo, roundNum,            203);
+    SetDeaths(P8, SetTo, patchedFlagsCount,   204);
+    SetDeaths(P8, SetTo, patchedLobCount,     205);
+    SetDeaths(P8, SetTo, larvaeAlive,         206);
+    SetDeaths(P8, SetTo, eggsAlive,           207);
+    SetDeaths(P8, SetTo, ultralisksAlive,     208);
+    SetDeaths(P8, SetTo, hydralisksAlive,     209);
+    SetDeaths(P8, SetTo, mutalisksAlive,      210);
+    SetDeaths(P8, SetTo, lurkerEggsAlive,     211);
+    SetDeaths(P8, SetTo, cocoonsAlive,        212);
+    SetDeaths(P8, SetTo, lurkersAlive,        213);
+    SetDeaths(P8, SetTo, guardiansAlive,      214);
+    SetDeaths(P8, SetTo, totalArmyAlive,      215);
+    SetDeaths(P8, SetTo, peakEggs,            216);
+    SetDeaths(P8, SetTo, peakStage1Army,      217);
+    SetDeaths(P8, SetTo, peakStage2Eggs,      218);
+    SetDeaths(P8, SetTo, peakFinalArmy,       219);
+    SetDeaths(P8, SetTo, hallucinationsAlive, 220);
+    SetDeaths(P8, SetTo, burrowedLurkers,     221);
+    SetDeaths(P8, SetTo, enemiesAlive,        222);
+    SetDeaths(P8, SetTo, enemiesKilled,       223);
+    SetDeaths(P8, SetTo, errors,              224);
+    SetDeaths(P8, SetTo, age,                 225);
+    SetDeaths(P8, SetTo, selectedCount,       226);
+    SetDeaths(P8, SetTo, ultraliskBuildTime,  227);
+}
+
+function drawHud() {
+    observe();
+    if (roundNum == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode != 0) {
+        hud.printfAt(9, "\x03Twin Mitosis ON: \x07{} Larva \x04| \x07{}U {}H {}M \x04-> \x07{}Lk {}Gd \x04(Total \x07{}\x04 Real)",
+            larvaeAlive, ultralisksAlive, hydralisksAlive, mutalisksAlive, lurkersAlive, guardiansAlive, totalArmyAlive);
+        hud.printAt(10, "\x07[J] Twin Mitosis ON   \x04[K] Stock Morph   [L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Stock Morph: \x07{} Larva \x04| \x07{}U {}H {}M \x04(0x400 OFF, Stock .lob & Build Time)",
+            larvaeAlive, ultralisksAlive, hydralisksAlive, mutalisksAlive);
+        hud.printAt(10, "\x04[J] Twin Mitosis ON   \x07[K] Stock Morph   [L] Reset");
+    }
+
+    setcurpl(cp);
+}

@@ -1,0 +1,765 @@
+// Two-lane comparison for the vanilla 4-Acid-Spore Computer AI global frenzy rule:
+//   Top lane (Control, 3 Spores)  : Blue Science Vessel follows Red P2 Drone -> Yellow Devourer stacks 3 spores & stops
+//                                   -> Red P2 swarm (5 Hydralisks + 6 Mutalisks) 15 tiles away never moves.
+//   Bottom lane (Frenzy, 4 Spores): Identical lane with Red P3 -> Yellow Devourer stacks 3 spores, holds 2s, then lands 1 more
+//                                   -> 4th spore triggers stock Computer AI frenzy across 15 tiles; all 11 Red units charge!
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+// Camera and safe vertical bounds (world_y in [840, 1015] -> video_y in [78, 340], strictly inside 42..380).
+const CAM_X = 972;
+const CAM_Y = 980;
+
+const TOP_Y = 872;
+const BOT_Y = 984;
+
+// Horizontal lane layout (screen_x = 320 + wx - 972):
+//   Red Drone (682) <-40px-> Blue Vessel (722) <-80px-> Yellow Devourer (802)
+//   <-- wide open 376px runway -->
+//   Red Swarm: 5 Hydralisks (1178..1204, 14.3..15.1 tiles away) + 6 Mutalisks (1232..1260, 15.9..16.8 tiles away)
+const ANCHOR_X = 682;
+const VESSEL_X = 722;
+const DEV_X    = 802;
+
+const SWARM_COUNT = 11;
+const SWARM_UID = [38, 38, 38, 38, 38, 43, 43, 43, 43, 43, 43];
+const SWARM_X   = [1178, 1178, 1178, 1204, 1204, 1232, 1232, 1232, 1260, 1260, 1260];
+const SWARM_DY  = [ -24,    0,   24,  -12,   12,  -24,    0,   24,  -24,    0,   24];
+
+// Unit IDs
+const VESSEL_UID   = 9;
+const HYDRA_UID    = 38;
+const DRONE_UID    = 41;
+const MUTA_UID     = 43;
+const DEVOURER_UID = 62;
+const REVEALER_UID = 101;
+const DEPOT_UID    = 109;
+
+// Logical memory addresses
+const INVINCIBLE  = 0x04000000;
+const NEXT_UNIT   = 0x628438;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE  = 0x57EEE8; // Player struct +0x08 (stride 36): 1=Computer, 2=Human
+const NET_BUF_MAX  = 0x57F0D8;
+const NET_BUF_USED = 0x654AA0;
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT     = 0;
+const PHASE_SETUP    = 1;
+const PHASE_ARMING   = 2;
+const PHASE_STANDBY  = 3;
+const PHASE_STACK3   = 4;
+const PHASE_HOLD3    = 5;
+const PHASE_TRIGGER4 = 6;
+const PHASE_FRENZY   = 7;
+const PHASE_DONE     = 8;
+
+const STANDBY_FRAMES   = 18;   // 0.75s clean establishing view at 0 spores
+const SHOT_BEAT_FRAMES = 14;   // ~0.58s beat between synchronized spores 1 -> 2 -> 3
+const HOLD3_CHECK_TICK = 48;   // 2.0s static hold at 3 spores (5+ nine-frame AI checks)
+const HOLD3_END_TICK   = 56;   // 2.33s total hold before 4th spore
+const AFTERMATH_FRAMES = 54;   // 2.25s aftermath hold after bottom Vessel explodes
+const FRENZY_MAX_AGE   = 264;  // 11s safety cap
+
+const INPUT   = Db(8);
+const PKT_CMD = Db(24);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Arena unit handles
+var p1AnchorDepot = 0;
+var topAnchor = 0;
+var botAnchor = 0;
+var topVessel = 0;
+var botVessel = 0;
+var topDev    = 0;
+var botDev    = 0;
+
+const topSwarm = EUDArray(11);
+const botSwarm = EUDArray(11);
+const topInitX = EUDArray(11);
+const topInitY = EUDArray(11);
+const botInitX = EUDArray(11);
+const botInitY = EUDArray(11);
+
+// Firing choreography state
+var shotStage     = 0;
+var shotBeatWait  = 0;
+var topShotFired  = 0;
+var botShotFired  = 0;
+var botShot4Fired = 0;
+var killAge       = 0;
+
+// State & telemetry
+var tick = 0;
+var phase = 0;
+var phaseAge = 0;
+var age = 0;
+var autoRun = 1;
+var ready = 0;
+var request = 0;
+var pendingSetup = 0;
+var runCount = 0;
+var resetCount = 0;
+
+var topAiCount = 0;
+var botAiCount = 0;
+var followReady = 0;
+var hold3CheckDone = 0;
+var topSporesAt3 = 0;
+var botSporesAt3 = 0;
+var topMovedAt3 = 0;
+var botMovedAt3 = 0;
+var topSpores = 0;
+var botSpores = 0;
+var botPeakSpores = 0;
+var botAggroPeak = 0;
+var botChargedCount = 0;
+var topMovedFinal = 0;
+var topVesselAlive = 0;
+var botVesselAlive = 0;
+var topVesselHp = 0;
+var botVesselHp = 0;
+var topFollowStillOk = 0;
+var botHydraCharged = 0;
+var botMutaCharged = 0;
+var botVesselFollowAt4 = 0;
+var errors = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function queueForP1Only(buf, size) {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (getcurpl() == 0) {
+        if (dwread(NET_BUF_MAX) > dwread(NET_BUF_USED) + size + 4) {
+            QueueGameCommand(buf, size);
+        }
+    }
+    setcurpl(cp);
+}
+
+// Native Select (0x09) + TargetedOrder Follow (0x15, order 49) on target unit.
+function sendFollowOrder(u, target) {
+    var uTag = T.encodeUnitTag(u);
+    var tTag = T.encodeUnitTag(target);
+    if (uTag == 0 || tTag == 0) return 0;
+    var tx = T.getX(target);
+    var ty = T.getY(target);
+
+    bwrite(PKT_CMD + 0, 0x09);
+    bwrite(PKT_CMD + 1, 1);
+    bwrite(PKT_CMD + 2, uTag & 0xFF);
+    bwrite(PKT_CMD + 3, (uTag / 256) & 0xFF);
+
+    bwrite(PKT_CMD + 4, 0x15);
+    bwrite(PKT_CMD + 5, tx & 0xFF);
+    bwrite(PKT_CMD + 6, (tx / 256) & 0xFF);
+    bwrite(PKT_CMD + 7, ty & 0xFF);
+    bwrite(PKT_CMD + 8, (ty / 256) & 0xFF);
+    bwrite(PKT_CMD + 9, tTag & 0xFF);
+    bwrite(PKT_CMD + 10, (tTag / 256) & 0xFF);
+    bwrite(PKT_CMD + 11, 0xE4);
+    bwrite(PKT_CMD + 12, 0);
+    bwrite(PKT_CMD + 13, T.ORDER_FOLLOW);
+    bwrite(PKT_CMD + 14, 0);
+
+    queueForP1Only(PKT_CMD, 15);
+    return 1;
+}
+
+function sendClearSelection() {
+    var dTag = T.encodeUnitTag(p1AnchorDepot);
+    if (dTag == 0) return;
+    bwrite(PKT_CMD + 0, 0x09);
+    bwrite(PKT_CMD + 1, 1);
+    bwrite(PKT_CMD + 2, dTag & 0xFF);
+    bwrite(PKT_CMD + 3, (dTag / 256) & 0xFF);
+    queueForP1Only(PKT_CMD, 4);
+}
+
+// Sync key request via unused P7/P8 alliance bits in P1's alliance row.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+// Stage metronome for Yellow Devourers (air weapon cooldown byte only; never touches spore/AI fields).
+function holdDevourerFire(dev) {
+    if (!T.isAliveUnit(dev)) return;
+    bwrite(dev + 0x56, 8);
+}
+
+function releaseDevourerFire(dev) {
+    if (!T.isAliveUnit(dev)) return;
+    bwrite(dev + 0x56, 0);
+}
+
+function orderDevourerOnLane(dev, vessel) {
+    if (!T.isAliveUnit(dev) || !T.isAliveUnit(vessel)) return;
+    setBox(LOC_SRC, T.getX(dev), T.getY(dev), 24);
+    setBox(LOC_DST, T.getX(vessel), T.getY(vessel), 24);
+    Order(DEVOURER_UID, P4, LOC_SRC, Attack, LOC_DST);
+}
+
+function clearArena() {
+    RemoveUnit(VESSEL_UID, P1);
+    RemoveUnit(DRONE_UID, P2);
+    RemoveUnit(HYDRA_UID, P2);
+    RemoveUnit(MUTA_UID, P2);
+    RemoveUnit(DRONE_UID, P3);
+    RemoveUnit(HYDRA_UID, P3);
+    RemoveUnit(MUTA_UID, P3);
+    RemoveUnit(DEVOURER_UID, P4);
+
+    topAnchor = 0;
+    botAnchor = 0;
+    topVessel = 0;
+    botVessel = 0;
+    topDev = 0;
+    botDev = 0;
+    for (var i = 0; i < SWARM_COUNT; i++) {
+        topSwarm[i] = 0;
+        botSwarm[i] = 0;
+    }
+}
+
+function resetMetrics() {
+    ready = 0;
+    age = 0;
+    phaseAge = 0;
+    shotStage = 0;
+    shotBeatWait = 0;
+    topShotFired = 0;
+    botShotFired = 0;
+    botShot4Fired = 0;
+    killAge = 0;
+
+    topAiCount = 0;
+    botAiCount = 0;
+    followReady = 0;
+    hold3CheckDone = 0;
+    topSporesAt3 = 0;
+    botSporesAt3 = 0;
+    topMovedAt3 = 0;
+    botMovedAt3 = 0;
+    topSpores = 0;
+    botSpores = 0;
+    botPeakSpores = 0;
+    botAggroPeak = 0;
+    botChargedCount = 0;
+    topMovedFinal = 0;
+    topVesselAlive = 0;
+    botVesselAlive = 0;
+    topVesselHp = 0;
+    botVesselHp = 0;
+    topFollowStillOk = 0;
+    botHydraCharged = 0;
+    botMutaCharged = 0;
+    botVesselFollowAt4 = 0;
+}
+
+function startScene(runAuto) {
+    autoRun = runAuto;
+    if (runAuto) runCount += 1;
+    else resetCount += 1;
+    clearArena();
+    resetMetrics();
+    phase = PHASE_SETUP;
+    pendingSetup = 3;
+    aimCamera();
+}
+
+function buildScene() {
+    pendingSetup = 0;
+
+    // 1) Left-side Red Drones (non-building targets owned by P2/P3 so native Follow persists with 0 damage).
+    topAnchor = spawn(DRONE_UID, P2, ANCHOR_X, TOP_Y);
+    botAnchor = spawn(DRONE_UID, P3, ANCHOR_X, BOT_Y);
+
+    // 2) Left-side Blue Science Vessels (P1, weaponless).
+    topVessel = spawn(VESSEL_UID, P1, VESSEL_X, TOP_Y);
+    botVessel = spawn(VESSEL_UID, P1, VESSEL_X, BOT_Y);
+
+    // 3) Left-side Yellow Devourers (P4, Human-type so no Computer AI interference).
+    topDev = spawn(DEVOURER_UID, P4, DEV_X, TOP_Y);
+    botDev = spawn(DEVOURER_UID, P4, DEV_X, BOT_Y);
+    holdDevourerFire(topDev);
+    holdDevourerFire(botDev);
+    orderDevourerOnLane(topDev, topVessel);
+    orderDevourerOnLane(botDev, botVessel);
+
+    // 4) Right-side Red Zerg Swarms (P2 top, P3 bottom, 5 Hydralisks + 6 Mutalisks = 11 each, 14.3..16.8 tiles away).
+    for (var i = 0; i < SWARM_COUNT; i++) {
+        var uid = SWARM_UID[i];
+        var sx  = SWARM_X[i];
+        var dy  = SWARM_DY[i];
+
+        var tu = spawn(uid, P2, sx, TOP_Y + dy);
+        topSwarm[i] = tu;
+        if (T.isAliveUnit(tu)) {
+            topInitX[i] = T.getX(tu);
+            topInitY[i] = T.getY(tu);
+        }
+
+        var bu = spawn(uid, P3, sx, BOT_Y + dy);
+        botSwarm[i] = bu;
+        if (T.isAliveUnit(bu)) {
+            botInitX[i] = T.getX(bu);
+            botInitY[i] = T.getY(bu);
+        }
+    }
+
+    phase = PHASE_ARMING;
+    phaseAge = 0;
+}
+
+function countComputerAI(arr) {
+    const uArr = EUDArray.cast(arr);
+    var cnt = 0;
+    for (var i = 0; i < SWARM_COUNT; i++) {
+        if (T.hasComputerAI(uArr[i])) cnt += 1;
+    }
+    return cnt;
+}
+
+function countMoved(arr, initX, initY, thresh) {
+    const uArr = EUDArray.cast(arr);
+    const ix   = EUDArray.cast(initX);
+    const iy   = EUDArray.cast(initY);
+    var cnt = 0;
+    for (var i = 0; i < SWARM_COUNT; i++) {
+        var u = uArr[i];
+        if (T.isAliveUnit(u)) {
+            if (absDiff(T.getX(u), ix[i]) > thresh || absDiff(T.getY(u), iy[i]) > thresh) {
+                cnt += 1;
+            }
+        }
+    }
+    return cnt;
+}
+
+function refreshMetrics() {
+    topSpores = T.getAcidSporeCount(topVessel);
+    botSpores = T.getAcidSporeCount(botVessel);
+    if (botSpores > botPeakSpores) botPeakSpores = botSpores;
+
+    topVesselAlive = T.isAliveUnit(topVessel);
+    botVesselAlive = T.isAliveUnit(botVessel);
+    topVesselHp = T.getHp(topVessel);
+    botVesselHp = T.getHp(botVessel);
+    topFollowStillOk = T.isFollowingTarget(topVessel, topAnchor);
+
+    var tMovedNow = countMoved(topSwarm, topInitX, topInitY, 4);
+    if (tMovedNow > topMovedFinal) topMovedFinal = tMovedNow;
+
+    var bAggroNow = 0;
+    var bChgAll = 0;
+    var bChgHydra = 0;
+    var bChgMuta = 0;
+    for (var i = 0; i < SWARM_COUNT; i++) {
+        var bu = botSwarm[i];
+        if (T.isAliveUnit(bu)) {
+            if (T.isTargetingUnit(bu, botVessel)) bAggroNow += 1;
+            var bx = T.getX(bu);
+            if (botInitX[i] > bx + 120) {
+                bChgAll += 1;
+                if (i < 5) bChgHydra += 1;
+                else bChgMuta += 1;
+            }
+        }
+    }
+    if (bAggroNow > botAggroPeak) botAggroPeak = bAggroNow;
+    if (bChgAll > botChargedCount) botChargedCount = bChgAll;
+    if (bChgHydra > botHydraCharged) botHydraCharged = bChgHydra;
+    if (bChgMuta > botMutaCharged) botMutaCharged = bChgMuta;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 12 && phase == PHASE_BOOT) {
+        startScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1);
+        else startScene(0);
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) buildScene();
+        return;
+    }
+
+    age += 1;
+    phaseAge += 1;
+
+    if (phase == PHASE_ARMING) {
+        holdDevourerFire(topDev);
+        holdDevourerFire(botDev);
+
+        if (phaseAge == 1) {
+            sendFollowOrder(topVessel, topAnchor);
+        } else if (phaseAge == 4) {
+            sendFollowOrder(botVessel, botAnchor);
+        } else if (phaseAge == 7) {
+            sendClearSelection();
+        }
+
+        var tAiNow = countComputerAI(topSwarm);
+        var bAiNow = countComputerAI(botSwarm);
+        if (tAiNow > topAiCount) topAiCount = tAiNow;
+        if (bAiNow > botAiCount) botAiCount = bAiNow;
+
+        if (phaseAge >= 12) {
+            if (T.isFollowingTarget(topVessel, topAnchor) && T.isFollowingTarget(botVessel, botAnchor)
+                && topAiCount == SWARM_COUNT && botAiCount == SWARM_COUNT) {
+                followReady = 1;
+                ready = 1;
+                phase = PHASE_STANDBY;
+                phaseAge = 0;
+            } else if (phaseAge == 20) {
+                // Retry once if command queue lagged on first turn.
+                if (!T.isFollowingTarget(topVessel, topAnchor)) sendFollowOrder(topVessel, topAnchor);
+            } else if (phaseAge == 24) {
+                if (!T.isFollowingTarget(botVessel, botAnchor)) sendFollowOrder(botVessel, botAnchor);
+            } else if (phaseAge == 28) {
+                sendClearSelection();
+            } else if (phaseAge >= 45) {
+                if (T.isFollowingTarget(topVessel, topAnchor) && T.isFollowingTarget(botVessel, botAnchor)) {
+                    followReady = 1;
+                }
+                errors += 1;
+                ready = 1;
+                phase = PHASE_STANDBY;
+                phaseAge = 0;
+            }
+        }
+        refreshMetrics();
+        return;
+    }
+
+    if (phase == PHASE_STANDBY) {
+        holdDevourerFire(topDev);
+        holdDevourerFire(botDev);
+        refreshMetrics();
+        if (autoRun != 0 && phaseAge >= STANDBY_FRAMES) {
+            shotStage = 1;
+            shotBeatWait = 0;
+            topShotFired = 0;
+            botShotFired = 0;
+            orderDevourerOnLane(topDev, topVessel);
+            orderDevourerOnLane(botDev, botVessel);
+            phase = PHASE_STACK3;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_STACK3) {
+        refreshMetrics();
+        if (shotBeatWait > 0) {
+            holdDevourerFire(topDev);
+            holdDevourerFire(botDev);
+            shotBeatWait -= 1;
+            if (shotBeatWait == 0) {
+                shotStage += 1;
+                topShotFired = 0;
+                botShotFired = 0;
+                orderDevourerOnLane(topDev, topVessel);
+                orderDevourerOnLane(botDev, botVessel);
+            }
+            return;
+        }
+
+        // Fire one synchronized Corrosive Acid shot per lane for current shotStage (1, 2, 3).
+        if (topShotFired == 0) {
+            if (T.isAliveUnit(topDev) && bread(topDev + 0x56) > 20) {
+                topShotFired = 1;
+                holdDevourerFire(topDev);
+            } else {
+                releaseDevourerFire(topDev);
+            }
+        } else {
+            holdDevourerFire(topDev);
+        }
+
+        if (botShotFired == 0) {
+            if (T.isAliveUnit(botDev) && bread(botDev + 0x56) > 20) {
+                botShotFired = 1;
+                holdDevourerFire(botDev);
+            } else {
+                releaseDevourerFire(botDev);
+            }
+        } else {
+            holdDevourerFire(botDev);
+        }
+
+        if (topSpores >= shotStage && botSpores >= shotStage) {
+            holdDevourerFire(topDev);
+            holdDevourerFire(botDev);
+            if (shotStage < 3) {
+                shotBeatWait = SHOT_BEAT_FRAMES;
+            } else {
+                phase = PHASE_HOLD3;
+                phaseAge = 0;
+            }
+        }
+        return;
+    }
+
+    if (phase == PHASE_HOLD3) {
+        holdDevourerFire(topDev);
+        holdDevourerFire(botDev);
+        refreshMetrics();
+
+        if (phaseAge == HOLD3_CHECK_TICK) {
+            topSporesAt3 = topSpores;
+            botSporesAt3 = botSpores;
+            topMovedAt3 = countMoved(topSwarm, topInitX, topInitY, 4);
+            botMovedAt3 = countMoved(botSwarm, botInitX, botInitY, 4);
+            hold3CheckDone = 1;
+        }
+
+        if (phaseAge >= HOLD3_END_TICK) {
+            botShot4Fired = 0;
+            orderDevourerOnLane(botDev, botVessel);
+            phase = PHASE_TRIGGER4;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_TRIGGER4) {
+        // Top Devourer stays permanently held at 3 spores; bottom Devourer fires exactly 1 more shot.
+        holdDevourerFire(topDev);
+
+        if (botShot4Fired == 0) {
+            if (T.isAliveUnit(botDev) && bread(botDev + 0x56) > 20) {
+                botShot4Fired = 1;
+                holdDevourerFire(botDev);
+            } else {
+                releaseDevourerFire(botDev);
+            }
+        } else {
+            holdDevourerFire(botDev);
+        }
+
+        refreshMetrics();
+        if (botSpores >= 4) {
+            holdDevourerFire(botDev);
+            botVesselFollowAt4 = T.isFollowingTarget(botVessel, botAnchor);
+            killAge = 0;
+            phase = PHASE_FRENZY;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_FRENZY) {
+        holdDevourerFire(topDev);
+        holdDevourerFire(botDev);
+        refreshMetrics();
+
+        if (botVesselAlive == 0) {
+            if (killAge == 0) killAge = phaseAge;
+            if (phaseAge - killAge >= AFTERMATH_FRAMES) {
+                phase = PHASE_DONE;
+                phaseAge = 0;
+            }
+        } else if (phaseAge >= FRENZY_MAX_AGE) {
+            phase = PHASE_DONE;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    // PHASE_DONE
+    holdDevourerFire(topDev);
+    holdDevourerFire(botDev);
+    refreshMetrics();
+}
+
+function setMutualAlly(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Ally);
+    setcurpl(b); SetAllianceStatus(a, Ally);
+    setcurpl(cp);
+}
+
+function setMutualEnemy(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Enemy);
+    setcurpl(b); SetAllianceStatus(a, Enemy);
+    setcurpl(cp);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    // Keep P2 (idx 1) and P3 (idx 2) as Computer (1) so their Zerg swarms spawn with stock Guard AI.
+    // Switch P4..P6 to Human (2) so the Yellow Devourers stay stationary without Computer AI wandering.
+    for (var pt = 3; pt < 6; pt++) {
+        bwrite(PLAYER_TYPE + pt * 36, 2);
+    }
+
+    for (var a = 0; a < 6; a++) {
+        for (var b = a + 1; b < 6; b++) {
+            setMutualAlly(a, b);
+        }
+    }
+    setMutualEnemy(P1, P2);
+    setMutualEnemy(P1, P3);
+    setMutualEnemy(P1, P4);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Full arena vision for P1..P4 via neutral-height Map Revealers.
+    for (var p = 0; p < 4; p++) {
+        setBox(LOC_SRC, 688,  928, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+        setBox(LOC_SRC, 972,  928, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+        setBox(LOC_SRC, 1264, 928, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+    }
+
+    // Off-screen invincible anchors prevent victory/defeat across arena resets for all 6 active slots.
+    for (var k = 0; k < 6; k++) {
+        var anchor = make(DEPOT_UID, k, 160 + k * 128, 160);
+        if (anchor != 0) {
+            dwwrite(anchor + 0xDC, dwread(anchor + 0xDC) | INVINCIBLE);
+            if (k == 0) p1AnchorDepot = anchor;
+        }
+    }
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, phase,              201);
+    SetDeaths(P8, SetTo, ready,              202);
+    SetDeaths(P8, SetTo, runCount,           203);
+    SetDeaths(P8, SetTo, resetCount,         204);
+    SetDeaths(P8, SetTo, topAiCount,         205);
+    SetDeaths(P8, SetTo, botAiCount,         206);
+    SetDeaths(P8, SetTo, followReady,        207);
+    SetDeaths(P8, SetTo, hold3CheckDone,     208);
+    SetDeaths(P8, SetTo, topSporesAt3,       209);
+    SetDeaths(P8, SetTo, botSporesAt3,       210);
+    SetDeaths(P8, SetTo, topMovedAt3,        211);
+    SetDeaths(P8, SetTo, botMovedAt3,        212);
+    SetDeaths(P8, SetTo, topSpores,          213);
+    SetDeaths(P8, SetTo, botPeakSpores,      214);
+    SetDeaths(P8, SetTo, botAggroPeak,       215);
+    SetDeaths(P8, SetTo, botChargedCount,    216);
+    SetDeaths(P8, SetTo, topMovedFinal,      217);
+    SetDeaths(P8, SetTo, topVesselAlive,     218);
+    SetDeaths(P8, SetTo, botVesselAlive,     219);
+    SetDeaths(P8, SetTo, topVesselHp,        220);
+    SetDeaths(P8, SetTo, botVesselHp,        221);
+    SetDeaths(P8, SetTo, topFollowStillOk,   222);
+    SetDeaths(P8, SetTo, botHydraCharged,    223);
+    SetDeaths(P8, SetTo, botMutaCharged,     224);
+    SetDeaths(P8, SetTo, errors,             225);
+    SetDeaths(P8, SetTo, age,                226);
+    SetDeaths(P8, SetTo, botVesselFollowAt4, 227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase <= PHASE_STANDBY) {
+        hud.printAt(9, "\x03Standby: \x04Top 3-Spore Control vs Bottom 4-Spore Frenzy | 15 tiles apart");
+    } else if (phase == PHASE_STACK3) {
+        hud.printfAt(9, "\x03Stacking Spores: \x04Top \x07{}\x04 vs Bottom \x07{}\x04 | Swarms idle at 15 tiles",
+            topSpores, botSpores);
+    } else if (phase == PHASE_HOLD3) {
+        hud.printfAt(9, "\x033-Spore Hold: \x04Top \x07{}\x04 vs Bottom \x07{}\x04 | Moved: Top \x07{}\x04 / Bot \x07{}",
+            topSpores, botSpores, topMovedFinal, botChargedCount);
+    } else {
+        hud.printfAt(9, "\x034-Spore Frenzy: \x04Top Spores \x07{}\x04 (Moved \x07{}\x04) | Bot Spores \x07{}\x04 (Charged \x07{}\x04/11)",
+            topSpores, topMovedFinal, botPeakSpores, botChargedCount);
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Run   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Run   \x07[L] Reset");
+    setcurpl(cp);
+}

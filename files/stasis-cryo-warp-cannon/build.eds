@@ -1,0 +1,8 @@
+[main]
+input: stasis-cryo-warp-cannon-base.scx
+output: stasis-cryo-warp-cannon.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

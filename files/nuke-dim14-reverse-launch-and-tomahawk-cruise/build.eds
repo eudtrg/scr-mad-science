@@ -1,0 +1,8 @@
+[main]
+input: nuke-dim14-reverse-launch-and-tomahawk-cruise-base.scx
+output: nuke-dim14-reverse-launch-and-tomahawk-cruise.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

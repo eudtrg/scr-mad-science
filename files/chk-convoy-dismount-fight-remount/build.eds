@@ -1,0 +1,8 @@
+[main]
+input: chk-convoy-dismount-fight-remount-base.scx
+output: chk-convoy-dismount-fight-remount.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

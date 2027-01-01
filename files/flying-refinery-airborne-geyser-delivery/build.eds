@@ -1,0 +1,8 @@
+[main]
+input: flying-refinery-airborne-geyser-delivery-base.scx
+output: flying-refinery-airborne-geyser-delivery.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

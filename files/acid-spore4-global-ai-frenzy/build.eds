@@ -1,0 +1,8 @@
+[main]
+input: acid-spore4-global-ai-frenzy-base.scx
+output: acid-spore4-global-ai-frenzy.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

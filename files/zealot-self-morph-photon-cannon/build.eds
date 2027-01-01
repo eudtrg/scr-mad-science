@@ -1,0 +1,8 @@
+[main]
+input: zealot-self-morph-photon-cannon-base.scx
+output: zealot-self-morph-photon-cannon.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

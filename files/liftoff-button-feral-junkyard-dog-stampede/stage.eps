@@ -1,0 +1,493 @@
+// Ice World snowfield stage for Feral Lift-Off Stampede.
+//   - Center (2x2 Terran Base): Command Center, Barracks, Factory, Starport on bright white snow.
+//   - Far-left edge: 3 neutral blue Mineral Patches framing an unmistakable Terran main base.
+//   - [J] Feral Lift-Off ON (default) | [K] Stock Terran | [L] Reset
+//   Zero trigger order injection — 100% genuine player clicks on command card Lift Off / Stop / Land / Train.
+import tech as T;
+
+const WORK = $L("Location 1");
+
+// Camera centered at (1024, 1008): screenX = worldX - 704, screenY = worldY - 816.
+// Safe 960x384 blind crop covers screen_y [28..252] -> world_y [844..1068].
+// All 4 starting buildings sit inside world_y [912..1008] -> screen_y [96..192] (video_y [144..288]).
+const CAM_X = 1024;
+const CAM_Y = 1008;
+
+// Unit IDs
+const UID_REVEALER = 101;
+const UID_CC       = 106;
+const UID_DEPOT    = 109;
+const UID_BARRACKS = 111;
+const UID_FACTORY  = 113;
+const UID_STARPORT = 114;
+const UID_MINERAL1 = 176;
+const UID_MINERAL2 = 177;
+const UID_MINERAL3 = 178;
+
+// Orders
+const ORD_NOTHING      = 23;
+const ORD_TRAIN        = 38;
+const ORD_JUNKYARD_DOG = 187;
+
+// Engine logical addresses
+const NEXT_UNIT         = 0x628438;
+const ALLIES            = 0x58D634;
+const KEYS              = 0x596A18;
+const STATUS_INVINCIBLE = 0x04000000;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// 4 Terran liftable buildings (4x3 tiles: center X%32==0, Y%32==16)
+//   0: Barracks       (1088,  912) -> screen (384,  96) [Hero: Ctrl+1 -> Lift -> Stop -> Land center -> Skate!]
+//   1: Command Center ( 960,  912) -> screen (256,  96)
+//   2: Factory        ( 960, 1008) -> screen (256, 192)
+//   3: Starport       (1088, 1008) -> screen (384, 192)
+const BLDG_UID = [UID_BARRACKS, UID_CC, UID_FACTORY, UID_STARPORT];
+const START_X  = [1088,  960,  960, 1088];
+const START_Y  = [ 912,  912, 1008, 1008];
+
+// Far-left mineral crescent (2x1 tiles: center X%32==0, Y%32==16, 3-tile clear of CC at x=960)
+const MIN_UID = [UID_MINERAL1, UID_MINERAL2, UID_MINERAL3];
+const MIN_X   = [768, 768, 768];
+const MIN_Y   = [880, 944, 1008];
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(3); // 0:[J], 1:[K], 2:[L]
+const hud     = StringBuffer(1024);
+
+// Tracked building pointers & snapshots
+const bldgPtr      = EUDArray(4);
+const distFromHome = EUDArray(4);
+const airHasAnchor = EUDArray(4);
+const airAnchorX   = EUDArray(4);
+const airAnchorY   = EUDArray(4);
+const otherLandX   = EUDArray(4);
+const otherLandY   = EUDArray(4);
+
+// Stage state & P8 Deaths telemetry (200..227)
+var tick, mode, ready, roundNum, request, pendingSetup;
+var aliveCount, groundedCount, airborneCount, feralCount, calmOrderCount;
+var brkOrder, brkGrounded, brkX, brkY;
+var brkRerolls, brkStopMove, brkMoveState, brkGroundSlide;
+var lastBrkTx, lastBrkTy, brkSawReset, stopAnchorX, stopAnchorY, landAnchorX, landAnchorY;
+var minAllDist, maxAllDist, otherAirborne, otherFeral, otherPostLandMove;
+var brkSecOrder, brkPhase, errors;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function chebyshev(x1, y1, x2, y2) {
+    var dx = absDiff(x1, x2);
+    var dy = absDiff(y1, y2);
+    if (dx >= dy) return dx;
+    return dy;
+}
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function spawnMineral(uid, x, y) {
+    var m = spawnRaw(uid, P1, x, y);
+    if (m != 0) {
+        wwrite(m + 0xD0, 1500);
+        setBox(WORK, x, y, 16);
+        GiveUnits(1, uid, P1, WORK, P12);
+    }
+}
+
+// Synchronized [J]/[K]/[L] key bridge via unused P7/P8 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + KEY_J + k) != 0) {
+                if (!keyDown[k]) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    // If the landed Barracks skated off its touchdown tile, move it back onto its exact
+    // 4x3 touchdown tile via MoveUnit (as airborne) then restore grounded flag before
+    // RemoveUnit so SC:R natively clears the exact ActiveTile build footprint on reset.
+    if (brkPhase == 2 && T.isAlive(bldgPtr[0]) != 0) {
+        var u = bldgPtr[0];
+        var fl = dwread(u + 0xDC);
+        dwwrite(u + 0xDC, (fl & (~0x00000002)) | 0x00000004);
+        setBox(WORK, landAnchorX, landAnchorY, 8);
+        MoveUnit(1, UID_BARRACKS, P1, $L("Anywhere"), WORK);
+        dwwrite(u + 0xDC, (dwread(u + 0xDC) & (~0x00000004)) | 0x00000002);
+    }
+    RemoveUnit(UID_CC,       P1);
+    RemoveUnit(UID_BARRACKS, P1);
+    RemoveUnit(UID_FACTORY,  P1);
+    RemoveUnit(UID_STARPORT, P1);
+    RemoveUnit(0,            P1); // Remove any trained Marines on reset
+    for (var i = 0; i < 4; i++) {
+        bldgPtr[i]      = 0;
+        distFromHome[i] = 0;
+        airHasAnchor[i] = 0;
+        airAnchorX[i]   = 0;
+        airAnchorY[i]   = 0;
+        otherLandX[i]   = 0;
+        otherLandY[i]   = 0;
+    }
+}
+
+function resetMetrics() {
+    aliveCount        = 0;
+    groundedCount     = 0;
+    airborneCount     = 0;
+    feralCount        = 0;
+    calmOrderCount    = 0;
+    brkOrder          = 0;
+    brkGrounded       = 0;
+    brkX              = 0;
+    brkY              = 0;
+    brkRerolls        = 0;
+    brkStopMove       = 0;
+    brkMoveState      = 0;
+    brkGroundSlide    = 0;
+    lastBrkTx         = 0;
+    lastBrkTy         = 0;
+    brkSawReset       = 0;
+    stopAnchorX       = 0;
+    stopAnchorY       = 0;
+    landAnchorX       = 0;
+    landAnchorY       = 0;
+    minAllDist        = 0;
+    maxAllDist        = 0;
+    otherAirborne     = 0;
+    otherFeral        = 0;
+    otherPostLandMove = 0;
+    brkSecOrder       = 0;
+    brkPhase          = 0;
+}
+
+function beginRound(nextMode) {
+    mode = nextMode;
+    roundNum += 1;
+    ready = 0;
+    clearArena();
+    resetMetrics();
+    if (mode != 0) T.enableFeralLiftoff();
+    else           T.restoreFeralLiftoff();
+    SetResources(P1, SetTo, 500, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+    pendingSetup = 2;
+    aimCamera();
+}
+
+function finishSetup() {
+    for (var i = 0; i < 4; i++) {
+        var u = spawnChecked(BLDG_UID[i], P1, START_X[i], START_Y[i]);
+        bldgPtr[i] = u;
+        if (u != 0) {
+            dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INVINCIBLE);
+        }
+    }
+    ready = 1;
+    aimCamera();
+}
+
+function refreshMetrics() {
+    var nAlive   = 0;
+    var nGround  = 0;
+    var nAir     = 0;
+    var nFeral   = 0;
+    var nCalmOrd = 0;
+    var nOthAir  = 0;
+    var nOthFer  = 0;
+    var dMin     = 9999;
+    var dMax     = 0;
+
+    for (var i = 0; i < 4; i++) {
+        var u = bldgPtr[i];
+        if (T.isAlive(u) != 0) {
+            nAlive += 1;
+            var ord = T.getOrder(u);
+            var gnd = T.isGrounded(u);
+            var air = T.isAirborne(u);
+            var ux  = T.getX(u);
+            var uy  = T.getY(u);
+            if (air != 0 && ord != 72 && ord != 74 && airHasAnchor[i] == 0) {
+                airHasAnchor[i] = 1;
+                airAnchorX[i]   = ux;
+                airAnchorY[i]   = uy;
+            }
+            var d = 0;
+            if (airHasAnchor[i] != 0) {
+                d = chebyshev(ux, uy, airAnchorX[i], airAnchorY[i]);
+            } else {
+                d = chebyshev(ux, uy, START_X[i], START_Y[i]);
+            }
+            distFromHome[i] = d;
+            if (d < dMin) dMin = d;
+            if (d > dMax) dMax = d;
+
+            if (gnd != 0) nGround += 1;
+            if (air != 0) nAir += 1;
+            if (ord == ORD_JUNKYARD_DOG) nFeral += 1;
+            if (ord == ORD_NOTHING) nCalmOrd += 1;
+
+            if (i == 0) {
+                brkOrder     = ord;
+                brkGrounded  = gnd;
+                brkX         = ux;
+                brkY         = uy;
+                brkMoveState = T.getMoveState(u);
+                brkSecOrder  = T.getSecondaryOrder(u);
+
+                if (air != 0) {
+                    var ost = T.getOrderState(u);
+                    if (ord == 1 || (ord == ORD_JUNKYARD_DOG && ost == 0)) {
+                        brkSawReset = 1;
+                    }
+                    if (ord == ORD_JUNKYARD_DOG && ost == 1) {
+                        var tx = T.getTargetX(u);
+                        var ty = T.getTargetY(u);
+                        if (tx != lastBrkTx || ty != lastBrkTy || brkSawReset != 0) {
+                            lastBrkTx   = tx;
+                            lastBrkTy   = ty;
+                            brkSawReset = 0;
+                            brkRerolls += 1;
+                            if (brkRerolls == 2) {
+                                stopAnchorX = ux;
+                                stopAnchorY = uy;
+                            }
+                        }
+                        if (brkRerolls >= 2) {
+                            var sm = chebyshev(ux, uy, stopAnchorX, stopAnchorY);
+                            if (sm > brkStopMove) brkStopMove = sm;
+                        }
+                    }
+                }
+
+                if (brkPhase == 0 && air != 0) {
+                    brkPhase = 1;
+                } else if (brkPhase == 1 && gnd != 0) {
+                    brkPhase       = 2;
+                    landAnchorX    = ((ux + 16) / 32) * 32;
+                    landAnchorY    = (uy / 32) * 32 + 16;
+                    brkGroundSlide = 0;
+                    for (var j = 1; j < 4; j++) {
+                        var ou = bldgPtr[j];
+                        if (T.isAlive(ou) != 0) {
+                            otherLandX[j] = T.getX(ou);
+                            otherLandY[j] = T.getY(ou);
+                        }
+                    }
+                } else if (brkPhase == 2 && gnd != 0) {
+                    var ld = chebyshev(ux, uy, landAnchorX, landAnchorY);
+                    if (ld > brkGroundSlide) brkGroundSlide = ld;
+                }
+            } else {
+                if (air != 0) nOthAir += 1;
+                if (air != 0 && ord == ORD_JUNKYARD_DOG) nOthFer += 1;
+            }
+        } else {
+            distFromHome[i] = 0;
+            dMin = 0;
+            if (i == 0) {
+                brkOrder     = 0;
+                brkGrounded  = 0;
+                brkX         = 0;
+                brkY         = 0;
+                brkMoveState = 0;
+                brkSecOrder  = 0;
+            }
+        }
+    }
+
+    if (nAlive == 0) dMin = 0;
+
+    var othMove = 0;
+    if (brkPhase == 2) {
+        for (var k = 1; k < 4; k++) {
+            var ok = bldgPtr[k];
+            if (T.isAlive(ok) != 0) {
+                othMove += chebyshev(T.getX(ok), T.getY(ok), otherLandX[k], otherLandY[k]);
+            }
+        }
+    }
+
+    aliveCount        = nAlive;
+    groundedCount     = nGround;
+    airborneCount     = nAir;
+    feralCount        = nFeral;
+    calmOrderCount    = nCalmOrd;
+    minAllDist        = dMin;
+    maxAllDist        = dMax;
+    otherAirborne     = nOthAir;
+    otherFeral        = nOthFer;
+    otherPostLandMove = othMove;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2 && roundNum == 0) {
+        beginRound(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1)      beginRound(1);
+        else if (r == 2) beginRound(0);
+        else             beginRound(mode);
+        return;
+    }
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) finishSetup();
+        refreshMetrics();
+        return;
+    }
+
+    refreshMetrics();
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P12);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Full daylight vision placed strictly outside the playable center arena
+    setBox(WORK,  512,  960, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1536,  960, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK,  768,  704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024,  704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280,  704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK,  768, 1216, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 1216, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 1216, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+
+    // Static neutral Mineral Patches along far-left edge to anchor the Terran base
+    for (var m = 0; m < 3; m++) {
+        spawnMineral(MIN_UID[m], MIN_X[m], MIN_Y[m]);
+    }
+
+    // Off-screen invincible supply & anti-victory anchors
+    var aDep = spawnRaw(UID_DEPOT, P1, 160, 160);
+    if (aDep != 0) dwwrite(aDep + 0xDC, dwread(aDep + 0xDC) | STATUS_INVINCIBLE);
+    var aP2 = spawnRaw(UID_CC, P2, 384, 160);
+    if (aP2 != 0) dwwrite(aP2 + 0xDC, dwread(aP2 + 0xDC) | STATUS_INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, mode,              201);
+    SetDeaths(P8, SetTo, ready,             202);
+    SetDeaths(P8, SetTo, roundNum,          203);
+    SetDeaths(P8, SetTo, aliveCount,        204);
+    SetDeaths(P8, SetTo, groundedCount,     205);
+    SetDeaths(P8, SetTo, airborneCount,     206);
+    SetDeaths(P8, SetTo, feralCount,        207);
+    SetDeaths(P8, SetTo, calmOrderCount,    208);
+    SetDeaths(P8, SetTo, brkOrder,          209);
+    SetDeaths(P8, SetTo, brkGrounded,       210);
+    SetDeaths(P8, SetTo, brkX,              211);
+    SetDeaths(P8, SetTo, brkY,              212);
+    SetDeaths(P8, SetTo, brkRerolls,        213);
+    SetDeaths(P8, SetTo, brkStopMove,       214);
+    SetDeaths(P8, SetTo, brkMoveState,      215);
+    SetDeaths(P8, SetTo, brkGroundSlide,    216);
+    SetDeaths(P8, SetTo, distFromHome[0],   217);
+    SetDeaths(P8, SetTo, distFromHome[1],   218);
+    SetDeaths(P8, SetTo, distFromHome[2],   219);
+    SetDeaths(P8, SetTo, distFromHome[3],   220);
+    SetDeaths(P8, SetTo, minAllDist,        221);
+    SetDeaths(P8, SetTo, otherAirborne,     222);
+    SetDeaths(P8, SetTo, otherFeral,        223);
+    SetDeaths(P8, SetTo, otherPostLandMove, 224);
+    SetDeaths(P8, SetTo, brkSecOrder,       225);
+    SetDeaths(P8, SetTo, brkPhase,          226);
+    SetDeaths(P8, SetTo, errors,            227);
+}
+
+function drawHud() {
+    observe();
+    if (roundNum == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode != 0) {
+        if (brkPhase == 2) {
+            hud.printfAt(9, "\x03Landed Barracks: \x07STILL SKATING ON SNOW!\x04 | Slide: \x07{}px\x04 | Airborne: \x07{}/3",
+                brkGroundSlide, otherAirborne);
+        } else if (brkRerolls >= 2) {
+            hud.printfAt(9, "\x03Feral Lift-Off: \x07STOP = VEER!\x04 | Fleeing: \x07{}/4\x04 | Reroutes: \x07{}",
+                feralCount, brkRerolls);
+        } else if (feralCount > 0) {
+            hud.printfAt(9, "\x03Feral Lift-Off: \x07STAMPEDE!\x04 | Fleeing: \x07{}/4\x04 | Max Run: \x07{}px",
+                feralCount, maxAllDist);
+        } else {
+            hud.printAt(9, "\x03Feral Lift-Off: \x07GROUNDED (CALM)\x04 | Click Lift Off on any building");
+        }
+        hud.printAt(10, "\x07[J] Feral Lift-Off ON   \x04[K] Stock Terran   [L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Stock Terran: \x07HOVER IN PLACE\x04 | Airborne: \x07{}/4\x04 | Fleeing: \x07{}/4",
+            airborneCount, feralCount);
+        hud.printAt(10, "\x04[J] Feral Lift-Off ON   \x07[K] Stock Terran   [L] Reset");
+    }
+
+    setcurpl(cp);
+}

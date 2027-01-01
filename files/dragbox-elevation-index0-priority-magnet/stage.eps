@@ -1,0 +1,376 @@
+// Ashworld 60-unit melee crowd stage for dual-key drag-box priority magnet.
+//   Scene 1 [J] Vanilla Drag:    all 60 units spawned at stock elevation 4.
+//                                Dragging all 60 grabs the bottom-most grunts by posY.
+//   Scene 2 [K] Priority Magnet: 6 Archons + 6 High Templars spawned at elevation 8
+//                                with sprite index tie-locked to 0; 48 grunts stay stock.
+//                                The exact same full-crowd drag captures all 12/12 core
+//                                units (0 grunts) and one right-click extracts them cleanly.
+//   [L] Reset:                   re-spawns the active scene cleanly in formation.
+//   Zero trigger order injection — 100% genuine player drag box and right-click commands.
+import tech as T;
+
+const WORK         = $L("Location 1");
+
+// Camera centered at (1024, 992) so world_y in [866, 1016] maps to screen_y [66, 216]
+// (video_y [99, 324] at 960x720, strictly inside the safe HUD-free viewport [42, 380]).
+const CAM_X        = 1024;
+const CAM_Y        = 992;
+
+// 60-unit Ashworld crowd geometry (48 grunts in 4 dense bands + 12 core units in 2 lanes):
+//   Band 1 (12 grunts): y = 846  (screen_y = 46)
+//   Lane 1 (6 core)   : y = 888  (screen_y = 88, 42px clear above & below)
+//   Band 2 (12 grunts): y = 930  (screen_y = 130)
+//   Lane 2 (6 core)   : y = 972  (screen_y = 172, 42px clear above, 40px below)
+//   Band 3 (12 grunts): y = 1012 (screen_y = 212)
+//   Band 4 (12 grunts): y = 1034 (screen_y = 234, video_y = 351 < 380)
+//   Open plaza to the right: world (1248, 930) -> screen (544, 130)
+const BAND1_Y      = 846;
+const LANE1_Y      = 888;
+const BAND2_Y      = 930;
+const LANE2_Y      = 972;
+const BAND3_Y      = 1012;
+const BAND4_Y      = 1034;
+const GRUNT_X0     = 754;
+const GRUNT_STEP   = 21;
+const CORE_X0      = 774;
+const CORE_STEP    = 52;
+const RIGHT_LINE_X = 1096; // Clearly inside the right plaza (grunt band max x = 995)
+
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_PYLON    = 156;
+
+const FIRST_EMPTY  = 0x628438;
+const P1_SEL_GROUP = 0x6284E8; // Synchronized P1 Client Selection Group (12 x CUnit*)
+const ALLIES       = 0x58D634;
+const KEYS         = 0x596A18;
+
+const SCENE_VANILLA = 1;
+const SCENE_MAGNET  = 2;
+
+const INPUT        = Db(8);
+const keyDown      = EUDArray(3);  // 0:[J], 1:[K], 2:[L]
+const hud          = StringBuffer(1024);
+
+const coreUnits    = EUDArray(12);
+const trashUnits   = EUDArray(48);
+
+var tick, scene, roundNum, ready, request, pendingSetup, pendingScene;
+var coreCount, trashCount, lockedCount, errors;
+
+// Telemetry exported to P8 Deaths 200..221
+var coreAlive, trashAlive;
+var selTotal, selCore, selArchon, selHT, selTrash;
+var coreMovedRight, trashMovedRight;
+var elevArchon, elevHT, elevMarine, elevZergling;
+var coreMovingCount, trashMovingCount;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y, radius) {
+    setBox(WORK, x, y, radius);
+    var u = dwread(FIRST_EMPTY);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(FIRST_EMPTY) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y, radius) {
+    var u = spawnRaw(uid, owner, x, y, radius);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Synchronized [J]/[K]/[L] key bridge via unused P7/P8 alliance bits.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + 0x4A + k) != 0) {
+                if (!keyDown[k]) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function spawnCoreUnit(uid, x, y) {
+    var u = spawnChecked(uid, P1, x, y, 4);
+    if (u != 0) {
+        bwrite(u + 0x20, 64); // Face east toward the open plaza
+        if (scene == SCENE_MAGNET) {
+            lockedCount += T.lockSpriteIndexZero(u);
+        }
+        if (coreCount < 12) {
+            coreUnits[coreCount] = u;
+            coreCount += 1;
+        }
+    }
+}
+
+function spawnGruntBand(y, xShift, parityOffset) {
+    for (var i = 0; i < 12; i++) {
+        var wx = GRUNT_X0 + xShift + i * GRUNT_STEP;
+        var uid = (((i + parityOffset) & 1) == 0) ? T.UID_MARINE : T.UID_ZERGLING;
+        var u = spawnChecked(uid, P1, wx, y, 4);
+        if (u != 0) {
+            bwrite(u + 0x20, 64);
+            if (trashCount < 48) {
+                trashUnits[trashCount] = u;
+                trashCount += 1;
+            }
+        }
+    }
+}
+
+function clearArenaUnits() {
+    RemoveUnit(T.UID_ARCHON, P1);
+    RemoveUnit(T.UID_HT, P1);
+    RemoveUnit(T.UID_MARINE, P1);
+    RemoveUnit(T.UID_ZERGLING, P1);
+
+    for (var i = 0; i < 12; i++) coreUnits[i] = 0;
+    for (var j = 0; j < 48; j++) trashUnits[j] = 0;
+    coreCount = 0;
+    trashCount = 0;
+    lockedCount = 0;
+    ready = 0;
+}
+
+function spawnArena(targetScene) {
+    scene = targetScene;
+    coreCount = 0;
+    trashCount = 0;
+    lockedCount = 0;
+    ready = 0;
+
+    if (scene == SCENE_MAGNET) {
+        T.applyMagnetElevations();
+    } else {
+        T.restoreStockElevations();
+    }
+
+    // 48 grunts across 4 bands (24 Marines + 24 Zerglings); bottom two bands dominate vanilla posY drag
+    spawnGruntBand(BAND1_Y,  0, 0);
+    spawnGruntBand(BAND2_Y,  6, 1);
+    spawnGruntBand(BAND3_Y,  0, 0);
+    spawnGruntBand(BAND4_Y, 10, 1);
+
+    // 12 core units (6 Archons + 6 High Templars) scattered across upper & middle lanes inside the crowd
+    // Fast Archons anchor the far-left edge so all 12 units finish extracting cleanly within ~6s.
+    spawnCoreUnit(T.UID_ARCHON, 774, LANE1_Y);
+    spawnCoreUnit(T.UID_HT,     834, LANE1_Y);
+    spawnCoreUnit(T.UID_ARCHON, 886, LANE1_Y);
+    spawnCoreUnit(T.UID_HT,     938, LANE1_Y);
+    spawnCoreUnit(T.UID_ARCHON, 990, LANE1_Y);
+    spawnCoreUnit(T.UID_HT,    1038, LANE1_Y);
+
+    spawnCoreUnit(T.UID_ARCHON, 782, LANE2_Y);
+    spawnCoreUnit(T.UID_HT,     842, LANE2_Y);
+    spawnCoreUnit(T.UID_ARCHON, 894, LANE2_Y);
+    spawnCoreUnit(T.UID_HT,     946, LANE2_Y);
+    spawnCoreUnit(T.UID_HT,     996, LANE2_Y);
+    spawnCoreUnit(T.UID_ARCHON,1042, LANE2_Y);
+
+    aimCamera();
+    if (coreCount == 12 && trashCount == 48 && errors == 0) {
+        if (scene == SCENE_VANILLA || lockedCount == 12) {
+            ready = 1;
+        }
+    }
+}
+
+function updateTelemetry() {
+    elevArchon   = bread(T.U_ELEVATION + T.UID_ARCHON);
+    elevHT       = bread(T.U_ELEVATION + T.UID_HT);
+    elevMarine   = bread(T.U_ELEVATION + T.UID_MARINE);
+    elevZergling = bread(T.U_ELEVATION + T.UID_ZERGLING);
+
+    // Count P1 Client Selection Group (0x6284E8, 12 synchronized slots)
+    selTotal  = 0;
+    selCore   = 0;
+    selArchon = 0;
+    selHT     = 0;
+    selTrash  = 0;
+    for (var s = 0; s < 12; s++) {
+        var su = dwread(P1_SEL_GROUP + s * 4);
+        if (T.isAlive(su) == 1) {
+            var suid = wread(su + 0x64);
+            selTotal += 1;
+            if (suid == T.UID_ARCHON) {
+                selArchon += 1;
+                selCore += 1;
+            } else if (suid == T.UID_HT) {
+                selHT += 1;
+                selCore += 1;
+            } else if (suid == T.UID_MARINE || suid == T.UID_ZERGLING) {
+                selTrash += 1;
+            }
+        }
+    }
+
+    coreAlive = 0;
+    coreMovedRight = 0;
+    coreMovingCount = 0;
+    for (var i = 0; i < 12; i++) {
+        var cu = coreUnits[i];
+        if (T.isAlive(cu) == 1) {
+            coreAlive += 1;
+            var cx = wread(cu + 0x28);
+            if (cx >= RIGHT_LINE_X) coreMovedRight += 1;
+            if (bread(cu + 0x4D) == 6 || cx >= RIGHT_LINE_X) coreMovingCount += 1;
+        }
+    }
+
+    trashAlive = 0;
+    trashMovedRight = 0;
+    trashMovingCount = 0;
+    for (var j = 0; j < 48; j++) {
+        var tu = trashUnits[j];
+        if (T.isAlive(tu) == 1) {
+            trashAlive += 1;
+            var tx = wread(tu + 0x28);
+            if (tx >= RIGHT_LINE_X) trashMovedRight += 1;
+            if (bread(tu + 0x4D) == 6 || tx >= RIGHT_LINE_X) trashMovingCount += 1;
+        }
+    }
+}
+
+function initStage() {
+    T.saveStockElevations();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+
+    // Off-screen map revealers for full permanent arena vision
+    setBox(WORK, 704, 944, 16);
+    CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 700, 16);
+    CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1344, 944, 16);
+    CreateUnit(1, UID_REVEALER, WORK, P1);
+
+    // Off-screen invincible anchor buildings prevent win/loss across resets
+    var d1 = spawnRaw(UID_DEPOT, P1, 160, 160, 16);
+    if (d1 != 0) dwwrite(d1 + 0xDC, dwread(d1 + 0xDC) | T.STATUS_INVINC);
+    var d2 = spawnRaw(UID_PYLON, P2, 288, 160, 16);
+    if (d2 != 0) dwwrite(d2 + 0xDC, dwread(d2 + 0xDC) | T.STATUS_INVINC);
+
+    roundNum = 1;
+    pendingSetup = 0;
+    pendingScene = SCENE_VANILLA;
+    spawnArena(SCENE_VANILLA);
+    updateTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (pendingSetup != 0) {
+        pendingSetup = 0;
+        roundNum += 1;
+        spawnArena(pendingScene);
+        updateTelemetry();
+        return;
+    }
+
+    if (request != 0) {
+        var req = request;
+        request = 0;
+        if (req == 1) {
+            pendingScene = SCENE_VANILLA;
+        } else if (req == 2) {
+            pendingScene = SCENE_MAGNET;
+        } else {
+            pendingScene = scene;
+        }
+        clearArenaUnits();
+        if (pendingScene == SCENE_VANILLA) {
+            T.restoreStockElevations();
+        }
+        pendingSetup = 1;
+        updateTelemetry();
+        return;
+    }
+
+    updateTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,             200);
+    SetDeaths(P8, SetTo, scene,            201);
+    SetDeaths(P8, SetTo, ready,            202);
+    SetDeaths(P8, SetTo, roundNum,         203);
+    SetDeaths(P8, SetTo, coreAlive,        204);
+    SetDeaths(P8, SetTo, trashAlive,       205);
+    SetDeaths(P8, SetTo, selTotal,         206);
+    SetDeaths(P8, SetTo, selCore,          207);
+    SetDeaths(P8, SetTo, selArchon,        208);
+    SetDeaths(P8, SetTo, selHT,            209);
+    SetDeaths(P8, SetTo, selTrash,         210);
+    SetDeaths(P8, SetTo, coreMovedRight,   211);
+    SetDeaths(P8, SetTo, trashMovedRight,  212);
+    SetDeaths(P8, SetTo, elevArchon,       213);
+    SetDeaths(P8, SetTo, elevHT,           214);
+    SetDeaths(P8, SetTo, elevMarine,       215);
+    SetDeaths(P8, SetTo, elevZergling,     216);
+    SetDeaths(P8, SetTo, lockedCount,      217);
+    SetDeaths(P8, SetTo, coreMovingCount,  218);
+    SetDeaths(P8, SetTo, trashMovingCount, 219);
+    SetDeaths(P8, SetTo, errors,           221);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == SCENE_MAGNET) {
+        hud.printfAt(9, "\x03Mode: \x07Priority Magnet\x04 | Selected: {}/12 | Core: \x07{}/12\x04 | Grunts: {}",
+            selTotal, selCore, selTrash);
+        hud.printAt(10, "\x04[J] Vanilla   \x07[K] Priority Magnet\x04   [L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Mode: \x04Vanilla Drag\x04 | Selected: {}/12 | Core: {}/12 | Grunts: {}",
+            selTotal, selCore, selTrash);
+        hud.printAt(10, "\x07[J] Vanilla\x04   [K] Priority Magnet   [L] Reset");
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,307 @@
+// Two-panel stage: the same Barracks on both sides, started in the same frame.
+//   Left : a normal construction. The SCV stays and welds.
+//   Right: the SCV breaks ground, leaves, and starts three more buildings.
+// Halfway through, a Ghost shoots both SCVs. The left site stops, the right sites finish.
+//   [L] Restart
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_PANEL = $L("Location 3");
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const KEY_L      = 0x4C;
+const BUILD_TIME = 0x660428;   // build time per unit type, 2 bytes
+const MAX_HEALTH = 0x662350;   // health per unit type, 4 bytes
+const ORE        = 0x57F0F0;
+const DONE_COUNT = 0x584DE4;   // finished units per type and player
+const SUPPLY_MAX = 0x5821D4;   // Terran supply provided, in half points
+
+const UID_MARINE   = 0;
+const UID_GHOST    = 1;
+const UID_SCV      = 7;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_BARRACKS = 111;
+const UID_ACADEMY  = 112;
+const UID_BUNKER   = 125;
+
+const ORD_IDLE   = 3;
+const ORD_ATTACK = 10;
+const ORD_BUILD  = 30;
+const INVINCIBLE = 0x04000000;
+
+const CAM_X = 1040;
+const CAM_Y = 992;
+const PANEL_SHIFT = 320;       // left panel = right panel moved 10 tiles to the west
+
+// Right panel, in building order. All positions are building centers on the tile grid.
+// A released SCV steps out at the top of the building, so this order keeps every walk short.
+const SITES = 4;
+const B_UID  = [UID_BARRACKS, UID_DEPOT, UID_ACADEMY, UID_BUNKER];
+const B_X    = [1152, 1296, 1296, 1136];
+const B_Y    = [ 976,  992,  896,  864];
+const B_TIME = [ 285,  170,  160,  145];   // shortened so that the whole story fits into one clip
+
+const SCV_X   = 1216;
+const SCV_Y   = 904;
+const REST_X  = 1216;          // where the right SCV waits after its last site
+const REST_Y  = 880;
+const GHOST_X = 1072;          // beside the way, in reach of every side of the Barracks
+const GHOST_Y = 908;
+
+const START_AT   = 10;         // both build orders
+const MARINE_TIME = 14;
+const SHOT_AT_PERCENT = 44;    // progress of the left site when both SCVs are shot
+const SHOT_DELAY = 12;         // shortest pause between the last site and the shots
+
+const hud  = StringBuffer(1024);
+const site = EUDArray(SITES);
+const done = EUDArray(SITES);
+const placedAt = EUDArray(SITES);
+
+var tick, sTick, runs, errors, camLeft, prevL;
+var scvL, scvR, ghostL, ghostR, siteL;
+var placed, waitSite, restAt, shotAt, bothDeadAt, allDoneAt;
+var rightDone, fullHealth, lateDone, lostSites, leftDone, leftPercent, leftLeft, frozen, prevLeft, missed;
+var baseSupply;
+const baseCount = EUDArray(SITES);
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function orderOf(u) {
+    if (T.isAlive(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+// The regular SCV build order: it walks there, pays, places the building and starts to weld.
+function orderBuild(scv, uid, x, y) {
+    if (T.isAlive(scv) == 0) return;
+    bwrite(scv + 0xA4, 0);
+    wwrite(scv + 0x98, uid);
+    wwrite(scv + 0x58, x);
+    wwrite(scv + 0x5A, y);
+    dwwrite(scv + 0x5C, 0);
+    bwrite(scv + 0x4E, 0);
+    bwrite(scv + 0x4D, ORD_BUILD);
+}
+
+function shoot(ghost, target) {
+    if (T.isAlive(ghost) == 0) return;
+    if (T.isAlive(target) == 0) return;
+    dwwrite(target + 0x08, 256);         // one hit is enough
+    dwwrite(ghost + 0x58, dwread(target + 0x28));
+    dwwrite(ghost + 0x5C, target);
+    bwrite(ghost + 0x4E, 0);
+    bwrite(ghost + 0x4D, ORD_ATTACK);
+}
+
+// Both SCVs get the same brisk pace and the same facing (north), so every run looks alike.
+function tunePace(scv) {
+    if (scv == 0) return;
+    bwrite(scv + 0x21, 0);
+    bwrite(scv + 0x23, 0);
+    dwwrite(scv + 0x34, 1900);
+    wwrite(scv + 0x48, 300);
+}
+
+function doneCount(uid) {
+    return dwread(DONE_COUNT + (uid * 12) * 4);
+}
+
+function beginRun() {
+    T.restoreAll();
+    setloc(LOC_PANEL, 640, 768, 1472, 1088);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P1);
+    runs += 1;
+    sTick = 0; camLeft = 4;
+    placed = 0; waitSite = 0; restAt = 0; shotAt = 0; bothDeadAt = 0; allDoneAt = 0; siteL = 0;
+    rightDone = 0; fullHealth = 0; lateDone = 0; lostSites = 0; leftDone = 0; leftPercent = 0; leftLeft = 0;
+    frozen = 0; prevLeft = 0; missed = 0;
+    for (var i = 0; i < SITES; i++) { site[i] = 0; done[i] = 0; }
+    dwwrite(ORE, 1000);
+    scvR = spawnU(UID_SCV, P1, SCV_X, SCV_Y);
+    scvL = spawnU(UID_SCV, P1, SCV_X - PANEL_SHIFT, SCV_Y);
+    tunePace(scvR);
+    tunePace(scvL);
+    if (T.isAlive(ghostR) == 0) ghostR = spawnU(UID_GHOST, P2, GHOST_X, GHOST_Y);
+    if (T.isAlive(ghostL) == 0) ghostL = spawnU(UID_GHOST, P2, GHOST_X - PANEL_SHIFT, GHOST_Y);
+    aimCamera();
+}
+
+function initStage() {
+    for (var i = 0; i < SITES; i++) wwrite(BUILD_TIME + B_UID[i] * 2, B_TIME[i]);
+    wwrite(BUILD_TIME + UID_MARINE * 2, MARINE_TIME);
+    setcurpl(P1); SetAllianceStatus(P2, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);
+
+    for (var k = 0; k < 2; k++) {
+        var x = 880 + 320 * k;
+        boxLoc(LOC_WORK, x,  720, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 1120, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    // One hidden building per player.
+    var p = spawnU(UID_DEPOT, P1, 256, 1600);
+    var q = spawnU(UID_DEPOT, P2, 512, 1600);
+    if (p != 0) dwwrite(p + 0xDC, dwread(p + 0xDC) | INVINCIBLE);
+    if (q != 0) dwwrite(q + 0xDC, dwread(q + 0xDC) | INVINCIBLE);
+    beginRun();
+}
+
+// Right SCV: break ground, let go, walk to the next site.
+function runRight() {
+    if (T.isAlive(scvR) == 0) return;
+    if (placed == SITES) return;
+    if (waitSite == 0) {
+        if (orderOf(scvR) == ORD_IDLE) {
+            orderBuild(scvR, B_UID[placed], B_X[placed], B_Y[placed]);
+            waitSite = 1;
+        }
+        return;
+    }
+    if (T.siteOf(scvR) == 0) {
+        if (orderOf(scvR) == ORD_IDLE) waitSite = 0;       // the way was blocked, try again
+        return;
+    }
+    var b = T.letGo(scvR);
+    if (b == 0) return;
+    site[placed] = b;
+    placedAt[placed] = sTick;
+    placed += 1;
+    waitSite = 0;
+    if (placed == SITES) restAt = sTick;
+}
+
+function watchRight() {
+    var n = 0;
+    var full = 0;
+    for (var i = 0; i < SITES; i++) {
+        var b = site[i];
+        if (b == 0) continue;
+        if (T.isAlive(b) == 0) { site[i] = 0; done[i] = 0; lostSites += 1; continue; }
+        if (bread(b + 0x4D) == T.ORD_MORPH && bread(b + 0x4E) > T.STEP_TIME_UP) missed += 1;
+        if (T.isFinished(b) == 0) continue;
+        n += 1;
+        if (dwread(b + 0x08) == dwread(MAX_HEALTH + B_UID[i] * 4)) full += 1;
+        if (done[i] == 0) {
+            done[i] = 1;
+            if (bothDeadAt != 0) lateDone += 1;
+        }
+    }
+    rightDone  = n;
+    fullHealth = full;
+    if (allDoneAt == 0 && placed == SITES && n + lostSites == SITES) allDoneAt = sTick;
+}
+
+function watchLeft() {
+    if (siteL == 0) siteL = T.siteOf(scvL);
+    if (T.isAlive(siteL) == 0) return;
+    leftDone    = T.isFinished(siteL);
+    leftLeft    = wread(siteL + 0xAC);
+    leftPercent = (B_TIME[0] - leftLeft) * 100 / B_TIME[0];
+    if (bothDeadAt != 0) {
+        if (leftLeft == prevLeft) frozen += 1;
+        else                      frozen = 0;
+    }
+    prevLeft = leftLeft;
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) beginRun();
+    prevL = l;
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick == 4) {
+        baseSupply = dwread(SUPPLY_MAX);
+        for (var i = 0; i < SITES; i++) baseCount[i] = doneCount(B_UID[i]);
+    }
+    if (sTick < START_AT) return;
+    if (sTick == START_AT) orderBuild(scvL, B_UID[0], B_X[0] - PANEL_SHIFT, B_Y[0]);
+    runRight();
+    if (restAt != 0 && sTick == restAt + 2) {
+        setloc(LOC_PANEL, 1056, 768, 1472, 1088);
+        boxLoc(LOC_DST, REST_X, REST_Y, 4);
+        Order(UID_SCV, P1, LOC_PANEL, Move, LOC_DST);
+    }
+    if (restAt != 0 && shotAt == 0 && sTick >= restAt + SHOT_DELAY && leftPercent >= SHOT_AT_PERCENT) {
+        shotAt = sTick;
+        shoot(ghostL, scvL);
+        shoot(ghostR, scvR);
+    }
+    if (shotAt != 0 && bothDeadAt == 0 && T.isAlive(scvL) == 0 && T.isAlive(scvR) == 0) bothDeadAt = sTick;
+    watchRight();
+    watchLeft();
+}
+
+function observe() {
+    var counted = 0;
+    for (var i = 0; i < SITES; i++) counted += doneCount(B_UID[i]) - baseCount[i];
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, runs,                 201);
+    SetDeaths(P8, SetTo, sTick,                202);
+    SetDeaths(P8, SetTo, placed,               203);
+    SetDeaths(P8, SetTo, rightDone,            204);
+    SetDeaths(P8, SetTo, leftDone,             205);
+    SetDeaths(P8, SetTo, leftPercent,          206);
+    SetDeaths(P8, SetTo, T.isAlive(siteL),     207);
+    SetDeaths(P8, SetTo, T.isAlive(scvL),      208);
+    SetDeaths(P8, SetTo, T.isAlive(scvR),      209);
+    SetDeaths(P8, SetTo, counted,              210);
+    SetDeaths(P8, SetTo, dwread(SUPPLY_MAX) - baseSupply, 211);
+    SetDeaths(P8, SetTo, missed,               212);
+    SetDeaths(P8, SetTo, fullHealth,           213);
+    SetDeaths(P8, SetTo, lateDone,             214);
+    SetDeaths(P8, SetTo, lostSites,            215);
+    SetDeaths(P8, SetTo, frozen,               216);
+    SetDeaths(P8, SetTo, bothDeadAt,           217);
+    SetDeaths(P8, SetTo, allDoneAt,            218);
+    SetDeaths(P8, SetTo, doneCount(UID_MARINE), 219);
+    SetDeaths(P8, SetTo, T.growingCount(),     220);
+    SetDeaths(P8, SetTo, errors,               221);
+    SetDeaths(P8, SetTo, dwread(ORE),          222);
+    SetDeaths(P8, SetTo, orderOf(scvR),        223);
+    for (var k = 0; k < SITES; k++) SetDeaths(P8, SetTo, placedAt[k], 224 + k);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03Normal construction                                                             \x03Self-building        \x04[L] Restart");
+    if (bothDeadAt == 0) {
+        hud.printfAt(10, "\x04SCV has to stay: {}%                                                           \x07SCV may leave: {} / 4 finished", leftPercent, rightDone);
+    } else if (allDoneAt == 0) {
+        hud.printfAt(10, "\x04SCV lost: stuck at {}%                                                         \x07SCV lost: {} / 4 finished", leftPercent, rightDone);
+    } else {
+        hud.printfAt(10, "\x04SCV lost: stuck at {}%                                                         \x07No SCV needed: {} / 4 finished", leftPercent, rightDone);
+    }
+    setcurpl(cp);
+}

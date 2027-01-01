@@ -1,0 +1,8 @@
+[main]
+input: mirror-skin-22color-zealot-army-base.scx
+output: mirror-skin-22color-zealot-army.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

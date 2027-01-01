@@ -1,0 +1,8 @@
+[main]
+input: scv-drydock-battlecruiser-weld-base.scx
+output: scv-drydock-battlecruiser-weld.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

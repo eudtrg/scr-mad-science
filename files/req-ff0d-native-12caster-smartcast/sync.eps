@@ -1,0 +1,74 @@
+// Only sendLocal reads a local keyboard or camera. Gameplay reads the echoed
+// alliance rows, including for the sender. Keep the four real relations intact.
+const ALLIES = 0x58D634;
+const PLAYER_TYPE = 0x57EEE8;    // PlayerInfo + 8, stride 36
+const VK = 0x596A18;
+const packet = Db(8);
+const human = EUDArray(4);
+const cursorX = EUDArray(4);
+const cursorY = EUDArray(4);
+const cursorSeen = EUDArray(4);
+var lastSent, age, heldKey, serial, received;
+
+function initPlayers() {
+    for (var p = 0; p < 4; p++) {
+        if (playerexist(p) && bread(PLAYER_TYPE + 36 * p) == 2) human[p] = 1;
+    }
+}
+
+function sceneKey() {
+    if (bread(VK + 0x48)) return 1;
+    if (bread(VK + 0x4A)) return 2;
+    if (bread(VK + 0x4B)) return 3;
+    if (bread(VK + 0x4C)) return 4;
+    return 0;
+}
+
+function sendLocal() {
+    const p = getuserplayerid();
+    if (p >= 4) return;
+    if (human[p] == 0) return;
+    const mx = (dwread(0x628448) + (dwread(0x6CDDC4) & 0x3FFF)) >> 4;
+    const my = (dwread(0x628470) + (dwread(0x6CDDC8) & 0x1FFF)) >> 4;
+    var v = 0x8000 | (mx & 127) | ((my & 127) << 7);
+    // 10 = cursor, 11 = host request. Send the cursor again on the next frame.
+    if (p == 0) {
+        const key = sceneKey();
+        if (key != 0 && key != heldKey) {
+            serial = (serial + 1) & 2047;
+            v = 0xC000 | (serial << 3) | key;
+        }
+        heldKey = key;
+    }
+    age += 1;
+    if (v == lastSent && age < 12) return;
+    lastSent = v;
+    age = 0;
+    var links = v << 8;
+    for (var i = 0; i < 4; i++) links |= (bread(ALLIES + 12 * p + i) & 3) << (2 * i);
+    bwrite(packet, 0x0E);
+    dwwrite(packet + 1, links);
+    QueueGameCommand(packet, 5);
+}
+
+function receive() {
+    var request = 0;
+    for (var p = 0; p < 4; p++) {
+        if (human[p] == 0) continue;
+        var v = 0;
+        const row = ALLIES + 12 * p + 4;
+        for (var i = 0; i < 8; i++) v |= (bread(row + i) & 3) << (2 * i);
+        if ((v & 0x8000) == 0) continue;
+        if ((v & 0x4000) != 0) {
+            if (p == 0 && v != received) {
+                received = v;
+                request = v & 7;
+            }
+            continue;
+        }
+        cursorX[p] = (v & 127) * 16 + 8;
+        cursorY[p] = ((v >> 7) & 127) * 16 + 8;
+        cursorSeen[p] = 1;
+    }
+    return request;
+}

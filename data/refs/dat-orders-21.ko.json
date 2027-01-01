@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-21","table":"orders","index":21,"name":"Stay In Range","does":"대상 유닛(CUnit+0x5C)을 사거리 안에 두도록 따라감. 사거리 안이면 멈추고 벗어나면 다시 쫓음. Goliath는 멈춰 있을 때 대상 쪽으로 돎","ends":"대상이 없어지면 멈추고 다음 오더로 넘어감. 사람이 시킨 오더인데 칠 수 없는 대상이면 Ignore (Normal)(6)을 예약하고 다음 오더로 넘어감","runs":"9프레임마다"}

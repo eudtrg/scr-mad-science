@@ -1,0 +1,8 @@
+[main]
+input: battle-rewind-fallen-army-returns-base.scx
+output: battle-rewind-fallen-army-returns.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

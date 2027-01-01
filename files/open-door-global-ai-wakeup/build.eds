@@ -1,0 +1,8 @@
+[main]
+input: open-door-global-ai-wakeup-base.scx
+output: open-door-global-ai-wakeup.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

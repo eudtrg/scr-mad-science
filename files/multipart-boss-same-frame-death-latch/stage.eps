@@ -1,0 +1,377 @@
+// Stage: bright desert. Left, one wing that is not latched when it dies. Right, the whole boss.
+// Two HUD lines and P8 death counters 200..222.
+import tech as T;
+
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+const LOC_FROM = $L("Location 1");
+const LOC_VIEW = $L("Location 3");
+const LOC_SPOT = $L("Location 4");
+
+const NEXT_UNIT  = 0x628438;
+const UNIT_CNT   = 0x6283F0;
+const MAX_HP     = 0x662350;    // Units.dat - Hit Points (1/256)
+const ARMOR      = 0x65FEC8;
+const HAS_SHIELD = 0x6647B0;
+const SEEK_RANGE = 0x662DB8;    // tiles
+const GROUND_GUN = 0x6636B8;
+const AIR_GUN    = 0x6616E0;
+const GUN_RANGE  = 0x657470;
+const GUN_DAMAGE = 0x656EB0;
+const GUN_WAIT   = 0x656FB8;
+const GUN_ANGLE  = 0x656990;
+
+const MARINE = 0;
+const GOLIATH = 3;
+const BC = 12;                  // only used for explosions
+const DEPOT = 109;
+const REVEALER = 101;
+
+// part:           0 wing L, 1 wing R, 2 turret L, 3 turret R, 4 shield, 5 core, 6 comparison wing
+const P_TYPE  = [28,   28,   29,   29,   70,   88,   28];
+const P_BODY  = [218,  218,  218,  218,  140,  140,  218];
+const P_SHAPE = [0,    0,    1,    1,    2,    3,    0];
+const P_X     = [968,  1292, 1046, 1214, 1130, 1130, 772];
+const P_Y     = [912,  912,  940,  940,  986,  904,  990];
+const P_HP    = [520,  360,  360,  360,  420,  600,  170];
+const P_COLOR = [117,  111,  61,   164,  128,  53,   117];
+const P_FACE  = [160,  96,   128,  128,  128,  128,  160];
+const CORE = 5;
+const REF = 6;
+const REF_DIES = 1;             // 0 = the left wing is never opened and gets removed at the end
+
+const ARMY = 18;
+const REFS = 5;
+const T_FIGHT = 44;             // frames after the build starts
+
+const hud = StringBuffer(512);
+const army = EUDArray(ARMY + REFS);
+const wreckX = EUDArray(T.PARTS);
+const wreckAt = EUDArray(T.PARTS);
+
+var baseUnits = 0;
+var extraUnits = 0;       // units more than before the boss, dead marines counted back in
+var poseMoved = 0;        // frames in which the first wreck did not look the way it was latched
+var pose = 0;
+var frame = 0;
+var scene = 0;
+var tick = 0;
+var left = 0;
+var fightAt = 0;
+var finaleAt = 0;
+var refDead = 0;
+var drift = 0;
+var lastAim = 0;
+var slowTurn = 0;
+var turned = 0;
+var lost = 0;
+var baseHp = 0;
+var blasts = 0;
+
+function look() {
+    T.boxAt(LOC_VIEW, CAM_X, CAM_Y, 8);
+    const cp = getcurpl();
+    setcurpl(P1);
+    CenterView(LOC_VIEW);
+    setcurpl(cp);
+}
+
+function spawn(uid, owner, x, y) {
+    T.boxAt(LOC_FROM, x, y, 6);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_FROM, owner);
+    if (u == 0 || dwread(NEXT_UNIT) == u) { T.errors += 1; return 0; }
+    return u;
+}
+
+function setStance(s) {
+    const cp = getcurpl();
+    setcurpl(P1);
+    if (s == 0) SetAllianceStatus(P2, Ally); else SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    if (s == 0) SetAllianceStatus(P1, Ally); else SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+}
+
+function gun(uid, w, range, damage, wait) {
+    bwrite(GROUND_GUN + uid, w);
+    bwrite(AIR_GUN + uid, 130);         // no air weapon: this body has no air animation
+    dwwrite(GUN_RANGE + w * 4, range);
+    wwrite(GUN_DAMAGE + w * 2, damage);
+    bwrite(GUN_WAIT + w, wait);
+    bwrite(GUN_ANGLE + w, 128);         // fires in every direction without turning
+}
+
+function initStage() {
+    T.linkCells();
+    T.rememberTables();
+    const wCannon = bread(GROUND_GUN + 162);
+    const wDragoon = bread(GROUND_GUN + 66);
+    const wLaser = bread(GROUND_GUN + BC);
+    const wScout = bread(GROUND_GUN + 70);
+    gun(28, wLaser, 384, 9, 22);
+    gun(29, wCannon, 384, 14, 20);
+    gun(70, wScout, 384, 6, 26);
+    gun(88, wDragoon, 384, 14, 24);
+    for (var i = 0; i < T.PARTS; i++) {
+        var id = P_TYPE[i];
+        dwwrite(MAX_HP + id * 4, 2000 * 256);
+        bwrite(ARMOR + id, 0);
+        bwrite(HAS_SHIELD + id, 0);
+        bwrite(SEEK_RANGE + id, 12);
+        T.definePart(i, id, P_BODY[i], P_SHAPE[i], P_X[i], P_Y[i]);
+        T.paint(i, P_COLOR[i]);
+    }
+    dwwrite(MAX_HP + MARINE * 4, 160 * 256);
+    bwrite(SEEK_RANGE + MARINE, 11);
+    dwwrite(GUN_RANGE, 320);
+    wwrite(GUN_DAMAGE, 10);
+    left = 6;
+}
+
+// Hold position: the guns stay where they are and pick their targets by themselves.
+function hold(u) {
+    if (u == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function gap(a, b) { if (a > b) return a - b; return b - a; }
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0 || bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+function blast(x, y) {
+    T.boxAt(LOC_SPOT, x, y, 6);
+    CreateUnit(1, BC, LOC_SPOT, P2);
+    KillUnit(BC, P2);
+    blasts += 1;
+}
+
+// How many frames until no gun aims at the newest wreck any more, and how many found a living part.
+function watchGuns() {
+    if (lastAim == 0) return;
+    var still = 0;
+    turned = 0;
+    for (var i = 0; i < ARMY; i++) {
+        var u = army[i];
+        if (alive(u) == 0) continue;
+        var t = dwread(u + 0x5C);
+        if (t == lastAim) still += 1;
+        else for (var p = 0; p < 6; p++) if (T.state[p] == T.ALIVE && t == T.unit[p]) turned += 1;
+    }
+    if (still != 0) slowTurn += 1; else lastAim = 0;
+}
+
+function watchParts() {
+    for (var p = 0; p < 6; p++) {
+        if (T.state[p] != T.ALIVE && T.state[p] != T.WRECK) continue;
+        var u = T.unit[p];
+        var off = gap(wread(u + 0x28), T.homeX[p]) + gap(wread(u + 0x2A), T.homeY[p]);
+        if (off > drift) drift = off;
+    }
+    if (T.state[0] == T.WRECK) if (bread(T.unit[0] + 0x21) != pose) poseMoved += 1;
+    var hp = 0;
+    for (var i = 0; i < ARMY; i++) if (alive(army[i]) == 1) hp += dwread(army[i] + 0x08) / 256;
+    lost = baseHp - hp;
+}
+
+// Parts open one after another: the next one opens while the last one still has a little left,
+// so when that one breaks the guns already have somewhere to go.
+const OPEN_ORDER = [0, 2, 4, 3, 1, 5];
+var opened = 1;
+function openNext() {
+    if (opened >= 6) return;
+    var p = OPEN_ORDER[opened - 1];
+    if (T.state[p] == T.WRECK || dwread(T.unit[p] + 0x08) < 70 * 256) {
+        T.openPart(OPEN_ORDER[opened]);
+        opened += 1;
+    }
+}
+
+// The left wing dies the plain way: every image is asked for its death animation, the ones on the way
+// have none and throw a rock 124 pixels up. One frame later the unit sits in the list of dying units.
+// It is taken out there, because those images would run into garbage. Two more units die far away in the
+// same frame, so it has a neighbor on both sides. The big blasts are left out, they would hide the rocks.
+const IMG_SCRIPT = 0x66EC48;
+const BLASTS = 5;
+const BLAST_IMG = [213, 214, 215, 332, 41];
+const keepBlast = EUDArray(BLASTS);
+var refStopped = 0;
+function stepComparison() {
+    var u = T.unit[REF];
+    if (T.state[REF] != T.ALIVE) return;
+    if (refDead == 0) {
+        if (alive(u) == 0) {
+            refDead = tick;
+            for (var i = 0; i < BLASTS; i++) {
+                keepBlast[i] = dwread(IMG_SCRIPT + BLAST_IMG[i] * 4);
+                dwwrite(IMG_SCRIPT + BLAST_IMG[i] * 4, 250);
+            }
+            blast(300, 420);
+            blast(460, 420);
+        }
+        return;
+    }
+    if (tick == refDead + 1) for (var i = 0; i < BLASTS; i++) dwwrite(IMG_SCRIPT + BLAST_IMG[i] * 4, keepBlast[i]);
+    if (tick == refDead + 2) {
+        var a = dwread(u);
+        var b = dwread(u + 0x04);
+        if (a != 0 && b != 0) refStopped = T.unlink(u);
+        else T.errors += 1;
+        bwrite(u + 0x4D, 23);
+    }
+}
+
+function stepFight() {
+    for (var p = 0; p < 6; p++) {
+        if (T.stepLatch(p) == 1) {
+            left -= 1;
+            wreckAt[p] = tick;
+            lastAim = T.unit[p];
+            if (p == 0) pose = bread(T.unit[p] + 0x21);
+            slowTurn = 0;
+            blast(T.homeX[p], T.homeY[p] + 8);
+            if (left == 0) { finaleAt = tick + 22; scene = 3; }
+        }
+    }
+    stepComparison();
+}
+
+const ORDER_OUT = [0, 1, 2, 3, 4, 5];
+function stepFinale() {
+    if (tick < finaleAt) return;
+    var t = tick - finaleAt;
+    for (var k = 0; k < 6; k++) {
+        var p = ORDER_OUT[k];
+        var a = k * 4;
+        if (k == 5) a += 6;
+        if (t == a) T.clearPart(p);
+        if (t == a) blast(P_X[p], P_Y[p] + 8);
+        if (t == a + 3) blast(P_X[p] - 34, P_Y[p] + 26);
+        if (t == a + 5) blast(P_X[p] + 34, P_Y[p] - 6);
+        if (p >= 4) {
+            if (t == a + 2) blast(P_X[p] - 110, P_Y[p] + 6);
+            if (t == a + 4) blast(P_X[p] + 110, P_Y[p] + 6);
+            if (t == a + 7) blast(P_X[p], P_Y[p] + 40);
+        }
+    }
+    if (t == 26 && REF_DIES == 0) T.clearPart(REF);
+    if (t == 60) scene = 4;
+}
+
+function report() {
+    var colored = 0;
+    var imgs = 0;
+    var wrecks = 0;
+    for (var p = 0; p < 6; p++) {
+        colored += T.wearsColor(p);
+        imgs += T.images[p];
+        if (T.state[p] == T.WRECK && T.unit[p] != 0) {
+            var u = T.unit[p];
+            if (dwread(u) == 0 && dwread(u + 4) == 0 && dwread(u + 0x0C) != 0) wrecks += 1;
+        }
+    }
+    SetDeaths(P8, SetTo, scene, 200);
+    SetDeaths(P8, SetTo, T.sealed, 201);
+    SetDeaths(P8, SetTo, T.errors, 202);
+    SetDeaths(P8, SetTo, colored, 203);
+    SetDeaths(P8, SetTo, imgs, 204);
+    SetDeaths(P8, SetTo, T.latches, 205);
+    SetDeaths(P8, SetTo, left, 206);
+    SetDeaths(P8, SetTo, wrecks, 207);
+    SetDeaths(P8, SetTo, slowTurn, 208);
+    SetDeaths(P8, SetTo, turned, 209);
+    SetDeaths(P8, SetTo, drift, 210);
+    SetDeaths(P8, SetTo, lost, 211);
+    SetDeaths(P8, SetTo, T.retries, 212);
+    SetDeaths(P8, SetTo, tick, 213);
+    SetDeaths(P8, SetTo, refDead, 214);
+    if (T.borrowed == 1) SetDeaths(P8, SetTo, 1, 215); else SetDeaths(P8, SetTo, 0, 215);
+    SetDeaths(P8, SetTo, fightAt, 216);
+    SetDeaths(P8, SetTo, finaleAt, 217);
+    SetDeaths(P8, SetTo, wreckAt[0], 218);
+    SetDeaths(P8, SetTo, blasts, 219);
+    if (refStopped == 1) SetDeaths(P8, SetTo, 1, 225);
+    var gone = 0;
+    for (var i = 0; i < ARMY + REFS; i++) if (alive(army[i]) == 0) gone += 1;
+    extraUnits = dwread(UNIT_CNT) + gone - baseUnits;
+    SetDeaths(P8, SetTo, extraUnits, 226);
+    SetDeaths(P8, SetTo, poseMoved, 227);
+    SetDeaths(P1, SetTo, scene, 204);
+}
+
+function stepStage() {
+    frame += 1;
+    // Seal the stamps before anything is made, or a new unit would take one of their cells.
+    if (T.sealed < T.PARTS) { T.sealStamps(); frame = 1; }
+    if (frame == 3) {
+        spawn(DEPOT, P1, 160, 160);
+        spawn(DEPOT, P2, 320, 160);
+        spawn(REVEALER, P1, 800, 780);
+        spawn(REVEALER, P1, 1248, 780);
+        setStance(0);
+        look();
+    }
+    if (frame == 6) T.growImageList();
+    if (frame == 9) SetDeaths(P1, SetTo, 5, 204);
+    if (frame == 9) {
+        for (var i = 0; i < ARMY; i++) army[i] = spawn(MARINE, P1, 978 + (i % 9) * 38, 1062 + (i / 9) * 20);
+        for (var i = 0; i < REFS; i++) army[ARMY + i] = spawn(MARINE, P1, 716 + i * 28, 1064);
+    }
+    SetDeaths(P8, SetTo, T.sealed, 201);
+    if (frame < 10) return;
+    if (scene == 0) {
+        scene = 1;
+        baseUnits = dwread(UNIT_CNT);
+        T.birthAll();
+        for (var i = 0; i < ARMY + REFS; i++) hold(army[i]);
+        look();
+        return;
+    }
+    tick += 1;
+    if (tick < 12) look();
+    if (scene == 1) {
+        T.stepBuild();
+        for (var p = 0; p < T.PARTS; p++) {
+            if (T.state[p] == T.GROWING) {
+                bwrite(T.unit[p] + 0x21, P_FACE[p]);
+                bwrite(T.unit[p] + 0x23, P_FACE[p]);
+            }
+        }
+        if (T.built == 1 && tick >= T_FIGHT) {
+            scene = 2;
+            fightAt = tick;
+            setStance(1);
+            for (var p = 0; p < T.PARTS; p++) {
+                dwwrite(T.unit[p] + 0x08, P_HP[p] * 256);
+                T.wakePart(p);
+            }
+            // The green wing opens first. The guns stay on it when the others open.
+            T.openPart(0);
+            if (REF_DIES == 1) T.openPart(REF);
+            for (var i = 0; i < ARMY; i++) baseHp += dwread(army[i] + 0x08) / 256;
+        }
+    }
+    if (scene >= 2) {
+        openNext();
+        watchGuns();
+        watchParts();
+        stepFight();
+    }
+    if (scene == 3) stepFinale();
+    report();
+}
+
+function drawHud() {
+    if (frame < 10) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printfAt(9, "\x03Raid boss\x04, six parts, one player | Parts left: \x07{}\x04 of 6", left);
+    hud.printAt(10, "\x04Left: dies plain, turns to rock   \x07Right: broken parts stay on");
+    setcurpl(cp);
+}

@@ -1,0 +1,8 @@
+[main]
+input: terran-self-building-scv-free-base.scx
+output: terran-self-building-scv-free.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

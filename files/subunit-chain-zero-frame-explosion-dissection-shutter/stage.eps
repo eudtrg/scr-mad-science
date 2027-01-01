@@ -1,0 +1,233 @@
+import tech as T;
+
+const hud=StringBuffer(512);
+const pilot=EUDArray(4);
+const crossed=EUDArray(4);
+const found=EUDArray(25);
+const ctl=EUDArray(3);
+var t=0;
+var state=0;
+var start=0;
+var ready=0;
+var normal=0;
+var ref=0;
+var flight=0;
+var midway=0;
+var passed=0;
+var focus=0;
+var slide=0;
+var last=0;
+var thaw=0;
+var lined=0;
+var cc=0;
+var baseline=0;
+var unitsFreed=0;
+var stable=0;
+var wreckImage=0;
+const wreck=0x666160+274*2;
+var releasedCenter=0;
+
+function cam(x) {
+    setcurpl(P1);
+    setloc($L("Location 1"),x,976);
+    CenterView($L("Location 1"));
+}
+
+function edge(k) {
+    const down=bread(0x596A18+74+k);
+    var tap=0;
+    if(down && !ctl[k]) tap=1;
+    ctl[k]=down;
+    return tap;
+}
+
+function pin(i,u) {
+    if(!u || found[i]) { T.errors++; return; }
+    found[i]=1;
+    T.U[i]=u;
+    T.S[i]=dwread(u+12);
+    bwrite(u+0x97,2);
+    bwrite(u+0x4D,23);
+    bwrite(u+0xA6,23);
+    if(i<24 && wread(u+0x28)==424+80*(i%8)) lined++;
+    if(wread(u+0x64)==106 && (dwread(u+0xDC)&4)) cc++;
+}
+
+function narrow(id) {
+    dwwrite(0x6617C8+id*8,0x00100010);
+    dwwrite(0x6617CC+id*8,0x000F000F);
+}
+
+function setup() {
+    for(var q=1;q<4;q++) bwrite(0x57EEE8+36*q,2);
+    bwrite(0x58D634+12,1); bwrite(0x58D634+1,1);
+    narrow(12); narrow(72);
+    foreach(u,e:EUDLoopUnit2()) {
+        if(wread(u+0x64)==106) {
+            const x=wread(u+0x28);
+            if(x>1140) pin(24,u);
+            else if(x>=400 && x<=1008) pin(16+(x-400)/80,u);
+        }
+    }
+    for(var i=0;i<8;i++) {
+        pin(i,T.spawn(12,P2,424+80*i,864));
+        pin(8+i,T.spawn(72,P2,424+80*i,918));
+    }
+    for(var i=0;i<25;i++) if(!found[i]) T.errors++;
+    ref=T.spawn(12,P4,944,891);
+    if(ref) bwrite(ref+0x4D,23);
+    T.setup(3);
+    for(var i=0;i<10;i++) T.spawn(101,P1,224+i*176,924);
+
+}
+
+function launch() {
+    // Actual flight with a common heading and four parallel destinations.
+    const f=bread(0x6644F8+8);
+    const v=dwread(0x6C9EF8+4*f);
+    const a=wread(0x6C9C78+2*f);
+    dwwrite(0x6C9EF8+4*f,3000);
+    wwrite(0x6C9C78+2*f,480);
+    for(var i=0;i<4;i++) {
+        const y=886+(i%2)*62;
+        const x=340-(i/2)*65-(i%2)*24;
+        const u=T.spawn(8,P1,x,y);
+        if(!u) return;
+        pilot[i]=u;
+        dwwrite(u+0x34,3000);
+        wwrite(u+0x48,480);
+        dwwrite(u+0x58,1872+65536*y);
+        dwwrite(u+0x5C,0);
+        bwrite(u+0x4E,0);
+        bwrite(u+0x4D,6);
+    }
+    dwwrite(0x6C9EF8+4*f,v);
+    wwrite(0x6C9C78+2*f,a);
+    flight=t;
+}
+
+function track() {
+    for(var i=0;i<4;i++) {
+        const u=pilot[i];
+        if(!u || !dwread(u+12) || !dwread(u+8) || wread(u+0x64)!=8) continue;
+        const x=wread(u+0x28);
+        if(!crossed[i] && x>640 && x<768) { crossed[i]=1; midway++; }
+        if(crossed[i]==1 && x>1048) { crossed[i]=2; passed++; }
+    }
+}
+
+function tick() {
+    t++;
+    const j=edge(0);
+    const k=edge(1);
+    const l=edge(2);
+    if(!ready && !T.errors) {
+        ready=T.board(24);
+        if(ready==24) T.arm(24);
+        else ready=0;
+    }
+    if(t==21 && ref) KillUnit(12,P4);
+    if(t>21 && t<60 && ref && !dwread(ref+12)) { normal=t-21; ref=0; }
+    if(j && !state && ready && !T.errors) {
+        // Ground rubble would otherwise outlive the airborne blast.
+        // Let the independent debris sprite finish with a brief spark.
+        wreckImage=wread(wreck);
+        wwrite(wreck,542);
+        start=t;
+        baseline=dwread(0x6283F0);
+        KillUnit(12,P2); KillUnit(72,P2); KillUnit(106,P2);
+        state=1;
+    }
+    if(state==1 && t==start+1) {
+        T.expose();
+        state=2;
+    }
+    if(state==2 && t==start+3) {
+        T.freezeRows();
+        state=3;
+    }
+    if(state>=3 && state<7) {
+        if(T.checkParked()==24) stable++;
+        else T.errors++;
+    }
+    if(start && t==start+10) unitsFreed=baseline-dwread(0x6283F0);
+    if(state==3 && t==start+59) launch();
+    if(flight && passed<4) track();
+    if(state==3 && flight && passed==4 && t>=start+134) {
+        slide+=1;
+        if(slide==12) { focus=t; KillUnit(106,P3); state=4; }
+    }
+    if(state==4 && t==focus+1) {
+        T.openShutter();
+        state=5;
+    }
+    if(state==5) {
+        if(T.busy) {
+            T.closeShutter();
+            if(T.returned) { if(!T.S[24] && dwread(T.D[0]+12)==T.orig[0]) releasedCenter=1; state=6; last=t; }
+        } else if(k && T.S[24]) T.step();
+    }
+    if(state==6 && t>=last+6 && slide) slide--;
+    if(state==6 && l && !slide) {
+        state=7; thaw=t; T.release();
+    }
+    if(state==7 && t>thaw) {
+        T.observe(t-thaw);
+        if(T.gone==24) {
+            T.restored=T.restore(24);
+            wwrite(wreck,wreckImage);
+            if(wread(wreck)!=wreckImage) T.errors++;
+            state=8;
+        }
+    }
+    cam(704+(slide*704)/12);
+    SetDeaths(P8,SetTo,t,200);
+    SetDeaths(P8,SetTo,state,201);
+    SetDeaths(P8,SetTo,T.errors,202);
+    SetDeaths(P8,SetTo,ready,203);
+    SetDeaths(P8,SetTo,lined,204);
+    SetDeaths(P8,SetTo,cc,205);
+    SetDeaths(P8,SetTo,normal,206);
+    SetDeaths(P8,SetTo,T.held,207);
+    SetDeaths(P8,SetTo,midway,208);
+    SetDeaths(P8,SetTo,passed,209);
+    SetDeaths(P8,SetTo,T.steps,210);
+    SetDeaths(P8,SetTo,T.returned,211);
+    SetDeaths(P8,SetTo,T.gone,212);
+    SetDeaths(P8,SetTo,T.matched,213);
+    SetDeaths(P8,SetTo,T.restored,214);
+    SetDeaths(P8,SetTo,stable,215);
+    SetDeaths(P8,SetTo,unitsFreed,216);
+    SetDeaths(P8,SetTo,slide,217);
+    SetDeaths(P8,SetTo,T.busy,218);
+    SetDeaths(P8,SetTo,T.taken,219);
+    SetDeaths(P8,SetTo,start,220);
+    SetDeaths(P8,SetTo,releasedCenter,222);
+    if(flight && pilot[0]) SetDeaths(P8,SetTo,wread(pilot[0]+0x28),221);
+}
+
+function draw() {
+    setcurpl(P1);
+    if(T.errors) {
+        hud.printfAt(9,"\x03Check formation    \x04{} ready   {} in line   {} airborne",ready,lined,cc);
+        hud.printfAt(10,"\x04Checks failed    {}",T.errors);
+    } else if(state<3) {
+        hud.printAt(9,"\x03EXPLOSURE STUDY    \x04Watch the ship at upper right");
+        hud.printAt(10,"\x07[J] Freeze all three rows    \x04One instant, eight ages");
+    } else if(state==3 && !slide) {
+        hud.printAt(9,"\x03FROZEN    \x04+2    +4    +6    +8    +10    +12    +14    +16 ticks");
+        if(!flight) hud.printAt(10,"\x07Three blasts    \x04Battlecruiser  /  Carrier  /  Command Center");
+        else hud.printAt(10,"\x07Four live Wraiths    \x04Only the explosions stand still");
+    } else if(state<6) {
+        hud.printfAt(9,"\x03SHUTTER    \x04Command Center    \x07{} \x04/ 28 ticks",T.steps+1);
+        hud.printAt(10,"\x07[K] Advance one tick    \x04Release the key to hold");
+    } else if(state==6) {
+        hud.printAt(9,"\x03SHUTTER    \x04Frame 28    \x07Sprite released");
+        hud.printAt(10,"\x07[L] Resume all 24    \x04Watch the right edge first");
+    } else {
+        hud.printfAt(9,"\x03NORMAL SPEED    \x04{} / 24 released",T.gone);
+        if(state==7) hud.printAt(10,"\x07Oldest to youngest    \x04Right to left");
+        else hud.printAt(10,"\x07All clear    \x04Three rows restored");
+    }
+}
+

@@ -1,0 +1,8 @@
+[main]
+input: imgolorig-lo-lockon-turret-compass-base.scx
+output: imgolorig-lo-lockon-turret-compass.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

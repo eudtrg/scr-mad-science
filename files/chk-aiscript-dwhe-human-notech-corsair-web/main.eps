@@ -1,0 +1,21 @@
+import tech as T;
+import stage as S;
+
+// Preserve raw CHK TRIG triggers verbatim (no STR-inlining) so stock Action 16
+// RunAIScriptAt("DWHe") & RunAIScriptAt("PB3F") execute natively for Human P1.
+const _keepRawTrig = py_eval("PRT_SetInliningRate(0)");
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.stepStage();
+}
+
+function afterTriggerExec() {
+    S.afterTrigStep();
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

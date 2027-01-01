@@ -1,0 +1,135 @@
+// Acid Spore Living Bomb: 19 table cells written once, no running triggers.
+//
+//   1) Every Devourer hit adds one acid spore to each enemy flyer near the target.
+//   2) The spore picture depends on the count. The largest picture first appears at the sixth spore.
+//   3) That picture (three sizes) now follows a script that waits 18 frames and then lays a second
+//      picture on the victim. The delay matters: at the moment of the hit no unit is being processed.
+//   4) The second picture charges for 44 frames and then casts, in the name of the victim. What gets
+//      cast is the weapon listed for the order the victim is under, so seven common orders get one.
+//   5) That weapon is the suicide blast. It kills its own caster whatever its health or Defensive
+//      Matrix, and its effect is changed to a splash that spares only the caster: the victim's own
+//      side is swept away.
+//
+// Side effects while enabled: Scourges and Dark Archons share these cells, and a Medic can
+// clear the spores while the fuse burns. Keep those three out of a map that uses this. The blast hits
+// friend and foe alike within 112 pixels.
+
+const FULL_SPORES_S  = 0x66FBBC;   // script of the six-spore picture, small   (4 bytes)
+const FULL_SPORES_M  = 0x66FBCC;   // script of the six-spore picture, medium  (4 bytes)
+const FULL_SPORES_L  = 0x66FBDC;   // script of the six-spore picture, large   (4 bytes)
+const FUSE_SCRIPT    = 0x66FAC4;   // script of the picture laid by the fuse   (4 bytes)
+const GLOW_SCRIPT    = 0x66FAC0;   // script of the glow under that picture    (4 bytes)
+const ORDER_WEAPON   = 0x665880;   // weapon of each order                     (1 byte per order)
+const BLAST_PICTURE  = 0x656D84;   // flying picture of the suicide blast      (4 bytes)
+const BLAST_TARGETS  = 0x657A06;   // what the blast may hit                   (2 bytes)
+const BLAST_EFFECT   = 0x65672F;   // effect of the blast                      (1 byte)
+const BLAST_INNER    = 0x6568F6;   // splash radius, full damage               (2 bytes)
+const BLAST_MIDDLE   = 0x657136;   // splash radius, half damage               (2 bytes)
+const BLAST_OUTER    = 0x6577EE;   // splash radius, quarter damage            (2 bytes)
+const BLAST_DAMAGE   = 0x656F1E;   // damage of the blast                      (2 bytes)
+
+const SCRIPT_DELAY       = 365;
+const SCRIPT_CHARGE_CAST = 314;
+const SCRIPT_GLOW        = 277;
+const WEAPON_SUICIDE     = 55;
+const PICTURE_VISIBLE    = 158;
+const TARGET_ANYTHING    = 0x43;
+const EFFECT_SPLASH_ALL  = 2;
+const BLAST_RADIUS       = 112;
+const BLAST_POWER        = 150;
+
+// Orders a flyer is usually under: Guard, Player Guard, Move, Attack Unit, Attack Move, Hold, Patrol.
+const ORDERS  = 7;
+const ORDER_ID = [2, 3, 6, 10, 14, 107, 152];
+
+var saved = 0;
+var savedS, savedM, savedL, savedFuse, savedGlow, savedPicture, savedTargets, savedEffect;
+var savedInner, savedMiddle, savedOuter, savedDamage;
+const savedOrder = EUDArray(ORDERS);
+
+function backupOriginals() {
+    if (saved != 0) return;
+    savedS       = dwread(FULL_SPORES_S);
+    savedM       = dwread(FULL_SPORES_M);
+    savedL       = dwread(FULL_SPORES_L);
+    savedFuse    = dwread(FUSE_SCRIPT);
+    savedGlow    = dwread(GLOW_SCRIPT);
+    savedPicture = dwread(BLAST_PICTURE);
+    savedTargets = wread(BLAST_TARGETS);
+    savedEffect  = bread(BLAST_EFFECT);
+    savedInner   = wread(BLAST_INNER);
+    savedMiddle  = wread(BLAST_MIDDLE);
+    savedOuter   = wread(BLAST_OUTER);
+    savedDamage  = wread(BLAST_DAMAGE);
+    for (var i = 0; i < ORDERS; i++) savedOrder[i] = bread(ORDER_WEAPON + ORDER_ID[i]);
+    saved = 1;
+}
+
+function enableLivingBomb() {
+    backupOriginals();
+    dwwrite(FULL_SPORES_S, SCRIPT_DELAY);
+    dwwrite(FULL_SPORES_M, SCRIPT_DELAY);
+    dwwrite(FULL_SPORES_L, SCRIPT_DELAY);
+    dwwrite(FUSE_SCRIPT, SCRIPT_CHARGE_CAST);
+    dwwrite(GLOW_SCRIPT, SCRIPT_GLOW);
+    dwwrite(BLAST_PICTURE, PICTURE_VISIBLE);
+    wwrite(BLAST_TARGETS, TARGET_ANYTHING);
+    bwrite(BLAST_EFFECT, EFFECT_SPLASH_ALL);
+    wwrite(BLAST_INNER, BLAST_RADIUS);
+    wwrite(BLAST_MIDDLE, BLAST_RADIUS);
+    wwrite(BLAST_OUTER, BLAST_RADIUS);
+    wwrite(BLAST_DAMAGE, BLAST_POWER);
+    for (var i = 0; i < ORDERS; i++) bwrite(ORDER_WEAPON + ORDER_ID[i], WEAPON_SUICIDE);
+}
+
+function restoreAll() {
+    if (saved == 0) return;
+    dwwrite(FULL_SPORES_S, savedS);
+    dwwrite(FULL_SPORES_M, savedM);
+    dwwrite(FULL_SPORES_L, savedL);
+    dwwrite(FUSE_SCRIPT, savedFuse);
+    dwwrite(GLOW_SCRIPT, savedGlow);
+    dwwrite(BLAST_PICTURE, savedPicture);
+    wwrite(BLAST_TARGETS, savedTargets);
+    bwrite(BLAST_EFFECT, savedEffect);
+    wwrite(BLAST_INNER, savedInner);
+    wwrite(BLAST_MIDDLE, savedMiddle);
+    wwrite(BLAST_OUTER, savedOuter);
+    wwrite(BLAST_DAMAGE, savedDamage);
+    for (var i = 0; i < ORDERS; i++) bwrite(ORDER_WEAPON + ORDER_ID[i], savedOrder[i]);
+}
+
+function isRestored() {
+    if (saved == 0) return 0;
+    if (dwread(FULL_SPORES_S) != savedS || dwread(FULL_SPORES_M) != savedM) return 0;
+    if (dwread(FULL_SPORES_L) != savedL) return 0;
+    if (dwread(FUSE_SCRIPT) != savedFuse || dwread(GLOW_SCRIPT) != savedGlow) return 0;
+    if (dwread(BLAST_PICTURE) != savedPicture || wread(BLAST_TARGETS) != savedTargets) return 0;
+    if (bread(BLAST_EFFECT) != savedEffect || wread(BLAST_DAMAGE) != savedDamage) return 0;
+    if (wread(BLAST_INNER) != savedInner || wread(BLAST_MIDDLE) != savedMiddle) return 0;
+    if (wread(BLAST_OUTER) != savedOuter) return 0;
+    for (var i = 0; i < ORDERS; i++) {
+        if (bread(ORDER_WEAPON + ORDER_ID[i]) != savedOrder[i]) return 0;
+    }
+    return 1;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Acid spores on a living unit, 0..9.
+function sporeCount(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x126);
+}
+
+// Weapon the unit would cast if its fuse ended now. 130 = none.
+function fuseWeapon(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(ORDER_WEAPON + bread(u + 0x4D));
+}

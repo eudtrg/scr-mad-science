@@ -1,0 +1,155 @@
+// Pure read-only observer & switch trigger helper for
+// Stock CHK OWNR=7 + RunAIScript("Rscu") Mineral / Geyser / Hallucination Rescue.
+//
+// ZERO bytes of DAT, unit, slot-type, or engine-rule memory are patched!
+//   - Left  Control   (P3, OWNR=7): raw CHK TRIG #0 executes GiveUnits(All, Any, P3, Loc 2, P1)
+//     -> GiveUnits hard-blocks Mineral (176), Geyser (188), and Hallucination (0x40000000);
+//        only the regular Marine transfers to P1 (with team color flipped to P1).
+//   - Right Experiment (P2, OWNR=7): raw CHK TRIG #1 executes RunAIScript("Rscu")
+//     -> AI script execution allows type==7 && 'Rscu' and sets type=3 (RescuePassive) &
+//        Order 161 on all 4 units with zero type/hallucination filter ->
+//        P1 Marine walking within +-64px triggers rescue ownership transfer to P1 ->
+//        all 4 (Mineral, Geyser, Hallucinated Dragoon, Marine) rescued to P1!
+
+const UID_MARINE      = 0;
+const UID_DRAGOON     = 66;
+const UID_DEPOT       = 109;
+const UID_MINERAL1    = 176;
+const UID_GEYSER      = 188;
+
+const ORD_RESCUE_PASS = 161;
+
+const FLAG_HALLU      = 0x40000000;
+
+const FIRST_UNIT      = 0x628430;
+const CLIENT_SEL      = 0x6284B8;  // Local UI selection group (12 slots; includes neutral units)
+const P1_SEL_GROUP    = 0x6284E8;  // P1 owned sync selection group (12 slots; P1 owned ONLY)
+const PLAYER_TABLE    = 0x57EEE0;  // playerInfo[p] stride 36; +0x08 = type byte
+
+function getEudRulePatchBytes() {
+    return 0;
+}
+
+// Arm raw CHK TRIG #0 (P3 OWNR=7: Switch 1 -> GiveUnits P3->P1 @ Loc 2)
+function armGiveUnitsTrigger() {
+    SetSwitch(0, Set);
+}
+
+// Arm raw CHK TRIG #1 (P2 OWNR=7: Switch 2 -> RunAIScript("Rscu"))
+function armRscuTrigger() {
+    SetSwitch(1, Set);
+}
+
+function clearSwitches() {
+    SetSwitch(0, Clear);
+    SetSwitch(1, Clear);
+}
+
+function getSlotType(player) {
+    return bread(PLAYER_TABLE + player * 36 + 8);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getOwner(u) {
+    if (!isAlive(u)) return 255;
+    return bread(u + 0x4C);
+}
+
+function getOrder(u) {
+    if (!isAlive(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getX(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAlive(u)) return 0;
+    return wread(u + 0x2A);
+}
+
+function isHallucinated(u) {
+    if (!isAlive(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_HALLU) != 0) return 1;
+    return 0;
+}
+
+// Read CSprite+0x0A (rendered team color player byte)
+function getSpriteColorOwner(u) {
+    if (!isAlive(u)) return 255;
+    var sp = dwread(u + 0x0C);
+    if (sp == 0) return 255;
+    return bread(sp + 0x0A);
+}
+
+function isSelectedByP1Sync(u) {
+    if (!isAlive(u)) return 0;
+    for (var s = 0; s < 12; s++) {
+        if (dwread(P1_SEL_GROUP + s * 4) == u) return 1;
+    }
+    return 0;
+}
+
+function isSelectedInClientUi(u) {
+    if (!isAlive(u)) return 0;
+    for (var s = 0; s < 12; s++) {
+        if (dwread(CLIENT_SEL + s * 4) == u) return 1;
+    }
+    return 0;
+}
+
+// Guard: returns 1 if client UI ever holds >= 2 buildings/resources (uid >= 106) simultaneously
+function hasMultiBuildingSelection() {
+    var bCnt = 0;
+    for (var s = 0; s < 12; s++) {
+        var su = dwread(CLIENT_SEL + s * 4);
+        if (su != 0 && wread(su + 0x64) >= 106) {
+            bCnt += 1;
+        }
+    }
+    if (bCnt >= 2) return 1;
+    return 0;
+}
+
+// Guard: returns 1 if any live unit has a missing sprite inside the arena
+function hasDolmenInRect(xMin, xMax, yMin, yMax) {
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        var ux = wread(u + 0x28);
+        var uy = wread(u + 0x2A);
+        if (ux >= xMin && ux <= xMax && uy >= yMin && uy <= yMax) {
+            if (dwread(u + 0x08) != 0 && dwread(u + 0x0C) == 0) return 1;
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return 0;
+}
+
+// Find a pre-placed unit by uid inside a world X/Y search box
+function findUnitInBox(uid, xMin, xMax, yMin, yMax) {
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == uid && bread(u + 0x4D) != 0 && dwread(u + 0x0C) != 0) {
+            var ux = wread(u + 0x28);
+            var uy = wread(u + 0x2A);
+            if (ux >= xMin && ux <= xMax && uy >= yMin && uy <= yMax) {
+                return u;
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return 0;
+}

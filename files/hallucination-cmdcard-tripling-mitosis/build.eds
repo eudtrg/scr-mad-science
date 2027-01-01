@@ -1,0 +1,8 @@
+[main]
+input: hallucination-cmdcard-tripling-mitosis-base.scx
+output: hallucination-cmdcard-tripling-mitosis.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: moveunit-fail-stationary-missile-shed-base.scx
+output: moveunit-fail-stationary-missile-shed.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

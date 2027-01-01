@@ -1,0 +1,8 @@
+[main]
+input: chk-mtxm-bit15-solid-cliff-interior-drop-prison-base.scx
+output: chk-mtxm-bit15-solid-cliff-interior-drop-prison.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

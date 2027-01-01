@@ -1,0 +1,8 @@
+[main]
+input: parasite-enemy-detector-betrayal-base.scx
+output: parasite-enemy-detector-betrayal.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

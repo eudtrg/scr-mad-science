@@ -1,0 +1,249 @@
+// Two-panel stage: three Zealots on both sides, Zerglings waiting above.
+//   Left : the Zealots turn into cannons, but only the Zerg ending is used. The finished cannons
+//          have no body until they shoot, and they leave creep.
+//   Right: the same command, finished with the Protoss warp-in.
+// When all six are through, both packs of Zerglings attack, three on each cannon.
+//   [K] Send the Zerglings now   [L] Restart
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_PANEL = $L("Location 3");
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const BUILD_TIME = 0x660428;   // build time per unit type, 2 bytes
+const GROUND_WEAPON = 0x6636B8;   // weapon per unit type, 1 byte
+const WEAPON_RANGE  = 0x657470;   // longest range per weapon in pixels, 4 bytes
+const ORE         = 0x57F0F0;
+const SUPPLY_USED = 0x582294;  // Protoss supply in use, in half points
+
+const UID_ZERGLING = 37;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_NEXUS    = 154;
+
+const ORD_ATTACK = 10;
+const INVINCIBLE = 0x04000000;
+
+const CAM_X = 1040;
+const CAM_Y = 992;
+const PANEL_SHIFT = 352;       // right panel = left panel moved 11 tiles to the east
+const MORPH_TIME  = 45;        // shortened so that the whole story fits into one clip
+const RANGE_TILES = 3;         // instead of 7, so that no cannon shoots into the other panel
+const PRICE_OF_SIX = 900;
+
+const TEAM = 3;
+const Z_X = [ 768,  864,  960];
+const Z_Y = [1030,  960, 1030];
+
+const PACK = 9;
+const L_X = [ 744,  840,  936,  792,  888,  984,  768,  864,  960];
+const L_Y = [ 826,  826,  826,  826,  826,  826,  848,  848,  848];
+const LING_HEALTH = 14;        // one hit each, even after healing, so that the fight fits into the clip
+
+const SPAWN_AT = 4;
+const PAUSE    = 10;           // between the last cannon and the attack
+
+const hud     = StringBuffer(1024);
+const body    = EUDArray(TEAM * 2);     // Zealot, later cannon: 0..2 left, 3..5 right
+const ling    = EUDArray(PACK * 2);
+
+var tick, sTick, runs, errors, camLeft, prevK, prevL;
+var readyAt, attackAt, clearAt, missed, usedAtStart;
+const zealots = EUDArray(2);
+const growing = EUDArray(2);
+const ready   = EUDArray(2);             // finished cannons
+const kills   = EUDArray(2);
+const lings   = EUDArray(2);
+var fullHealth;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function peace() {
+    setcurpl(P1); SetAllianceStatus(P2, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);
+}
+
+function war() {
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+}
+
+function beginRun() {
+    T.forgetAll();
+    peace();
+    setloc(LOC_PANEL, 640, 768, 1472, 1088);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_PANEL, P2);
+    for (var i = 0; i < TEAM * 2; i++) body[i] = 0;
+    for (var k = 0; k < PACK * 2; k++) ling[k] = 0;
+    runs += 1;
+    sTick = 0; camLeft = 6;
+    readyAt = 0; attackAt = 0; clearAt = 0; missed = 0; usedAtStart = 0;
+    dwwrite(ORE, PRICE_OF_SIX);
+    aimCamera();
+}
+
+function spawnSide(s) {
+    var dx = s * PANEL_SHIFT;
+    for (var i = 0; i < TEAM; i++) {
+        var z = spawnU(T.UID_ZEALOT, P1, Z_X[i] + dx, Z_Y[i]);
+        body[s * TEAM + i] = z;
+        if (s == 1 && z != 0) T.watch(z);          // the only difference between the two sides
+    }
+    for (var k = 0; k < PACK; k++) {
+        var l = spawnU(UID_ZERGLING, P2, L_X[k] + dx, L_Y[k]);
+        ling[s * PACK + k] = l;
+        if (l != 0) dwwrite(l + 0x08, LING_HEALTH * 256);
+    }
+}
+
+function initStage() {
+    T.enable();
+    wwrite(BUILD_TIME + T.UID_CANNON * 2, MORPH_TIME);
+    dwwrite(WEAPON_RANGE + bread(GROUND_WEAPON + T.UID_CANNON) * 4, RANGE_TILES * 32);
+    for (var k = 0; k < 2; k++) {
+        var x = 880 + 320 * k;
+        boxLoc(LOC_WORK, x,  720, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, x, 1120, 8); CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    // Hidden buildings: supply for the Zealots, and one building for the other player.
+    var p = spawnU(UID_NEXUS, P1, 256, 1616);
+    var q = spawnU(UID_NEXUS, P1, 512, 1616);
+    var r = spawnU(UID_DEPOT, P2, 768, 1600);
+    if (p != 0) dwwrite(p + 0xDC, dwread(p + 0xDC) | INVINCIBLE);
+    if (q != 0) dwwrite(q + 0xDC, dwread(q + 0xDC) | INVINCIBLE);
+    if (r != 0) dwwrite(r + 0xDC, dwread(r + 0xDC) | INVINCIBLE);
+    beginRun();
+}
+
+function attack() {
+    if (attackAt != 0) return;
+    attackAt = sTick;
+    war();
+    for (var k = 0; k < PACK * 2; k++) {
+        var u = ling[k];
+        var target = body[k % TEAM];
+        if (k >= PACK) target = body[TEAM + k % TEAM];
+        if (T.isAlive(u) == 0) continue;
+        if (T.isAlive(target) == 0) continue;
+        dwwrite(u + 0x58, dwread(target + 0x28));
+        dwwrite(u + 0x5C, target);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, ORD_ATTACK);
+    }
+}
+
+function watchSide(s) {
+    var z = 0; var g = 0; var d = 0; var n = 0; var shot = 0;
+    for (var i = 0; i < TEAM; i++) {
+        var u = body[s * TEAM + i];
+        if (u == 0) continue;
+        if (T.isAlive(u) == 0) { body[s * TEAM + i] = 0; continue; }
+        z += T.isZealot(u);
+        g += T.isGrowing(u);
+        if (s == 1) missed += T.isHatching(u);
+        if (T.isFinished(u) == 0) continue;
+        d += 1;
+        shot += bread(u + 0x8F);
+        if (s == 1 && dwread(u + 0x08) == 100 * 256) fullHealth += 1;
+    }
+    for (var k = 0; k < PACK; k++) {
+        var l = ling[s * PACK + k];
+        if (l == 0) continue;
+        if (T.isAlive(l) == 0) { ling[s * PACK + k] = 0; continue; }
+        n += 1;
+    }
+    zealots[s] = z; growing[s] = g; kills[s] = shot; ready[s] = d; lings[s] = n;
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var k = 0;
+    var l = 0;
+    if (bread(VK_ARRAY + KEY_K) != 0) k = 1;
+    if (bread(VK_ARRAY + KEY_L) != 0) l = 1;
+    if (l != 0 && prevL == 0) beginRun();
+    else if (k != 0 && prevK == 0 && sTick > SPAWN_AT) attack();
+    prevK = k;
+    prevL = l;
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick < SPAWN_AT) return;
+    if (sTick == SPAWN_AT) { spawnSide(0); spawnSide(1); return; }
+    if (sTick == SPAWN_AT + 2) usedAtStart = dwread(SUPPLY_USED);
+    fullHealth = 0;
+    watchSide(0);
+    watchSide(1);
+    if (readyAt == 0 && ready[1] == TEAM && ready[0] == TEAM) readyAt = sTick;
+    if (readyAt != 0 && sTick == readyAt + PAUSE) attack();
+    if (attackAt != 0 && clearAt == 0 && lings[1] == 0) clearAt = sTick;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,        200);
+    SetDeaths(P8, SetTo, runs,        201);
+    SetDeaths(P8, SetTo, sTick,       202);
+    SetDeaths(P8, SetTo, zealots[0],  203);
+    SetDeaths(P8, SetTo, zealots[1],  204);
+    SetDeaths(P8, SetTo, growing[0],  205);
+    SetDeaths(P8, SetTo, growing[1],  206);
+    SetDeaths(P8, SetTo, ready[0],    207);
+    SetDeaths(P8, SetTo, missed,      208);
+    SetDeaths(P8, SetTo, kills[0],    209);
+    SetDeaths(P8, SetTo, ready[1],    210);
+    SetDeaths(P8, SetTo, lings[0],    211);
+    SetDeaths(P8, SetTo, lings[1],    212);
+    SetDeaths(P8, SetTo, kills[1],    215);
+    SetDeaths(P8, SetTo, fullHealth,  216);
+    SetDeaths(P8, SetTo, dwread(ORE), 217);
+    SetDeaths(P8, SetTo, usedAtStart, 218);
+    SetDeaths(P8, SetTo, dwread(SUPPLY_USED), 219);
+    SetDeaths(P8, SetTo, readyAt,     220);
+    SetDeaths(P8, SetTo, attackAt,    221);
+    SetDeaths(P8, SetTo, clearAt,     222);
+    SetDeaths(P8, SetTo, errors,      223);
+    SetDeaths(P8, SetTo, T.finished,  224);
+    var o = 0;
+    if (T.isAlive(body[5]) != 0) o = bread(body[5] + 0x4D) * 256 + bread(body[5] + 0x4E);
+    SetDeaths(P8, SetTo, o,           226);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    hud.printAt(9, "\x03Zerg ending only                                      \x03Protoss warp-in   \x04[K] Attack [L] Reset");
+    if (attackAt == 0) {
+        hud.printfAt(10, "\x04Zealots:{}  Cocoons:{}                                 \x07Zealots:{}  Cocoons:{}  Cannons:{}/3", zealots[0], growing[0], zealots[1], growing[1], ready[1]);
+    } else {
+        hud.printfAt(10, "\x04Invisible until shot  Lings:{}                         \x07Cannons:{}/3  Zerglings:{}", lings[0], ready[1], lings[1]);
+    }
+    setcurpl(cp);
+}

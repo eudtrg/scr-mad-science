@@ -1,0 +1,113 @@
+// Pure technique module: 1-byte units.dat[14] (ReturnToIdleOrder) feral lift-off.
+// Sets ReturnToIdleOrder (0x664898 + uid) from 23 (Nothing) to 187 (JunkYardDog)
+// for the 4 liftable Terran production buildings while leaving HumanIdle (units.dat[13]) at 23.
+// Grounded buildings remain completely calm; clicking Lift Off queues ReturnToIdleOrder (187)
+// automatically upon finishing ascent, Stop re-enters 187 with a fresh random direction,
+// and Land restores GroundedBuilding=1 / CanMove=0 to immediately calm the building again.
+
+const UNITS_RETURN_TO_IDLE = 0x664898; // units.dat[14] (1B x 228)
+
+const ORDER_NOTHING      = 23;
+const ORDER_LAND         = 71;
+const ORDER_LIFTOFF      = 72;
+const ORDER_JUNKYARD_DOG = 187;
+
+const UID_CC       = 106;
+const UID_BARRACKS = 111;
+const UID_FACTORY  = 113;
+const UID_STARPORT = 114;
+
+const STATUS_GROUNDED = 0x00000002;
+const STATUS_IN_AIR   = 0x00000004;
+
+const TARGET_UIDS = [UID_CC, UID_BARRACKS, UID_FACTORY, UID_STARPORT];
+
+const origReturnOrder = EUDArray(4);
+var origSaved = 0;
+var enabled   = 0;
+
+function captureOriginals() {
+    if (origSaved != 0) return;
+    for (var i = 0; i < 4; i++) {
+        origReturnOrder[i] = bread(UNITS_RETURN_TO_IDLE + TARGET_UIDS[i]);
+    }
+    origSaved = 1;
+}
+
+function enableFeralLiftoff() {
+    captureOriginals();
+    for (var i = 0; i < 4; i++) {
+        bwrite(UNITS_RETURN_TO_IDLE + TARGET_UIDS[i], ORDER_JUNKYARD_DOG);
+    }
+    enabled = 1;
+}
+
+function restoreFeralLiftoff() {
+    if (origSaved == 0) return;
+    for (var i = 0; i < 4; i++) {
+        bwrite(UNITS_RETURN_TO_IDLE + TARGET_UIDS[i], origReturnOrder[i]);
+    }
+    enabled = 0;
+}
+
+function isEnabled() {
+    return enabled;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function getOrderState(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x4E);
+}
+
+function getMoveState(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x97);
+}
+
+function getSecondaryOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0xA6);
+}
+
+function getX(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+function getTargetX(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x58);
+}
+
+function getTargetY(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x5A);
+}
+
+function isGrounded(u) {
+    if (isAlive(u) == 0) return 0;
+    return (dwread(u + 0xDC) & STATUS_GROUNDED) != 0 ? 1 : 0;
+}
+
+function isAirborne(u) {
+    if (isAlive(u) == 0) return 0;
+    return (dwread(u + 0xDC) & STATUS_IN_AIR) != 0 ? 1 : 0;
+}

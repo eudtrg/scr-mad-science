@@ -1,0 +1,361 @@
+// A red army of 48 marches at a blue defence line that has no detector.
+//   1. The Arbiter is normal: everybody is in sight.
+//   2. The Arbiter hides the whole map: the snow is empty and the line has nothing to shoot at.
+//   3. The Ghost locks the Arbiter down: the army stands right in front of the line.
+//   4. The Medic removes the Lockdown: the army is gone again and walks on, reinforcements join it.
+//   5. The Ghost locks the Arbiter down once more.
+//   [J] Lockdown   [K] Restoration   [L] Restart
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_PANEL = $L("Location 3");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const TECH_DONE = 0x58CF44;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const UID_MARINE  = 0;
+const UID_GHOST   = 1;
+const UID_GOLIATH = 3;
+const UID_SIEGE   = 30;
+const UID_MEDIC   = 34;
+const UID_ZEALOT  = 65;
+const UID_DRAGOON = 66;
+const UID_ARCHON  = 68;
+const UID_REVEALER = 101;
+const UID_DEPOT   = 109;
+const UID_PYLON   = 156;
+
+const ORD_GUARD       = 3;
+const ORD_MOVE        = 6;
+const ORD_ATTACK_MOVE = 14;
+const ORD_NOTHING     = 23;
+const ORD_HOLD        = 107;
+const ORD_LOCKDOWN    = 115;
+const ORD_RESTORE     = 180;
+const INVINCIBLE = 0x04000000;
+const CLOAKED    = 0x300;
+
+const CAM_X = 1040;
+const CAM_Y = 1040;
+
+// The Ghost is out of reach of the Arbiter and of the Dragoons across the gap, but can cast at the Arbiter.
+const ARBITER_X = 780;  const ARBITER_Y = 880;
+const MEDIC_X   = 820;  const MEDIC_Y   = 976;
+const GHOST_X   = 768;  const GHOST_Y   = 1074;
+
+const ROWS = 8;
+const COLS = 6;
+const ARMY = 48;
+const MORE = 24;               // reinforcements
+const ALL_FOES = ARMY + MORE;
+const ARMY_X = 962;
+const ARMY_Y = 858;
+const STEP_X = 36;
+const STEP_Y = 29;
+const MARCH  = 70;
+
+const TANKS = 6;
+const RESERVE = 12;             // more tanks, just off the right edge, they dig in during act 2
+const GOLIATHS = 6;
+const MARINES = 10;
+const FRONT = TANKS + GOLIATHS + MARINES;
+const LINE = FRONT + RESERVE;
+
+const SPAWN_AT = 4;
+const SETTLE_AT = 8;          // the Arbiter needs a moment to start its field
+const MARCH_AT = 10;
+const HIDE_AT  = 44;           // act 2
+const SHOT_1   = 92;          // act 3: the Ghost begins to cast
+const FIGHT    = 98;           // from the Lockdown to the order for the Medic
+const SNEAK    = 42;           // from the Restoration to the second cast
+
+const hud  = StringBuffer(1024);
+const foe  = EUDArray(ALL_FOES);
+const line = EUDArray(LINE);
+const cool = EUDArray(LINE);
+
+var tick, sTick, runs, errors, camLeft, prevJ, prevK, prevL;
+var arbiter, medic, ghost, wide;
+var shotsAtLock;
+var locked, lockAt, freeAt, locks, frees;
+var placed, strays, drift, hiddenFor, alive, seen, lineAlive, shots, shotsHidden, strength, arbShots;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnU(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) { errors += 1; return 0; }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) { errors += 1; return 0; }
+    return u;
+}
+
+function send(u, order, x, y) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x58, x + y * 65536);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, order);
+}
+
+function cast(u, order, target) {
+    if (isAlive(u) == 0 || isAlive(target) == 0) return;
+    if (bread(u + 0x4D) == order) return;
+    wwrite(u + 0xA2, 200 * 256);
+    dwwrite(u + 0x58, dwread(target + 0x28));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, order);
+}
+
+// The blue line always shoots at what it sees. The red army only fights while it is in sight.
+function redFights(status) {
+    setcurpl(P2);
+    SetAllianceStatus(P1, status);
+}
+
+function beginRun() {
+    T.disable();
+    wide = 0;
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    redFights(Ally);
+    setloc(LOC_PANEL, 384, 640, 1696, 1216);
+    RemoveUnitAt(All, "(men)", LOC_PANEL, P1);
+    RemoveUnitAt(All, "(men)", LOC_PANEL, P2);
+    foreach (i : EUDLoopRange(0, ALL_FOES)) foe[i] = 0;
+    foreach (k : EUDLoopRange(0, LINE)) { line[k] = 0; cool[k] = 0; }
+    runs += 1;
+    sTick = 0; camLeft = 6;
+    arbiter = 0; medic = 0; ghost = 0;
+    locked = 0; lockAt = 0; freeAt = 0; locks = 0; frees = 0;
+    alive = 0; seen = 0; shots = 0; shotsHidden = 0; hiddenFor = 0; arbShots = 0;
+    aimCamera();
+}
+
+// Zealots and Dragoons come without shields: the fight has to be decided within seconds.
+function recruit(uid, x, y) {
+    var u = spawnU(uid, P2, x, y);
+    if (isAlive(u) != 0 && uid != UID_ARCHON) dwwrite(u + 0x60, 0);
+    return u;
+}
+
+function spawnAll() {
+    arbiter = spawnU(T.ARBITER, P2, ARBITER_X, ARBITER_Y);
+    medic   = spawnU(UID_MEDIC, P2, MEDIC_X, MEDIC_Y);
+    ghost   = spawnU(UID_GHOST, P1, GHOST_X, GHOST_Y);
+    foreach (i : EUDLoopRange(0, ARMY)) {
+        var c = i % COLS;
+        var r = i / COLS;
+        var uid = UID_ZEALOT;
+        if (r % 2 == 0) { uid = UID_DRAGOON; if (c == 3) uid = UID_ARCHON; }
+        foe[i] = recruit(uid, ARMY_X + c * STEP_X, ARMY_Y + r * STEP_Y);
+    }
+    foreach (t : EUDLoopRange(0, TANKS))
+        line[t] = spawnU(UID_SIEGE, P1, 1312 + 34 * (t % 2), 884 + 34 * t);
+    foreach (g : EUDLoopRange(0, GOLIATHS))
+        line[TANKS + g] = spawnU(UID_GOLIATH, P1, 1278, 872 + 40 * g);
+    foreach (m : EUDLoopRange(0, MARINES))
+        line[TANKS + GOLIATHS + m] = spawnU(UID_MARINE, P1, 1236 + 18 * (m % 2), 866 + 23 * m);
+    foreach (k : EUDLoopRange(TANKS, FRONT)) send(line[k], ORD_HOLD, 1260, 960);
+}
+
+function march(far) {
+    foreach (i : EUDLoopRange(0, ARMY))
+        send(foe[i], ORD_MOVE, ARMY_X + (i % COLS) * STEP_X + far, ARMY_Y + (i / COLS) * STEP_Y);
+}
+
+function digIn() {
+    foreach (n : EUDLoopRange(0, RESERVE))
+        line[FRONT + n] = spawnU(UID_SIEGE, P1, 1396 + 40 * (n % 3), 866 + 48 * (n / 3));
+}
+
+function charge() {
+    redFights(Enemy);
+    foreach (i : EUDLoopRange(0, ALL_FOES))
+        send(foe[i], ORD_ATTACK_MOVE, 1290, 880 + (i % 8) * 26);
+}
+
+// Nobody sees them: the survivors walk up to the line and new ones come in from the north.
+function sneak() {
+    redFights(Ally);
+    foreach (n : EUDLoopRange(0, MORE)) {
+        if (isAlive(foe[ARMY + n]) != 0) continue;
+        var uid = UID_ZEALOT;
+        if (n % 2 == 1) uid = UID_DRAGOON;
+        foe[ARMY + n] = recruit(uid, 960 + 34 * (n % 8), 730 + 34 * (n / 8));
+    }
+    foreach (i : EUDLoopRange(0, ALL_FOES))
+        send(foe[i], ORD_MOVE, 1070 + (i % 6) * 32, ARMY_Y + (i / 6 % 8) * STEP_Y);
+}
+
+function initStage() {
+    bwrite(TECH_DONE + 1, 1);                // Lockdown is researched: the Ghost can be used by hand
+    foreach (k : EUDLoopRange(0, 3)) {
+        boxLoc(LOC_WORK, 720 + 320 * k, 608, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+        boxLoc(LOC_WORK, 720 + 320 * k, 1248, 8);
+        CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    }
+    var d = spawnU(UID_DEPOT, P1, 128, 128);
+    if (d != 0) dwwrite(d + 0xDC, dwread(d + 0xDC) | INVINCIBLE);
+    var p = spawnU(UID_PYLON, P2, 288, 128);
+    if (p != 0) dwwrite(p + 0xDC, dwread(p + 0xDC) | INVINCIBLE);
+    beginRun();
+}
+
+// In sight of player 1: not cloaked, or cloaked and detected.
+function inSight(u) {
+    if ((dwread(u + 0xDC) & CLOAKED) == 0) return 1;
+    return dwread(u + 0xE4) & 1;
+}
+
+function watch() {
+    alive = 0; seen = 0; lineAlive = 0; strength = 0; strays = 0;
+    foreach (i : EUDLoopRange(0, ALL_FOES)) {
+        var u = foe[i];
+        if (isAlive(u) == 0) { foe[i] = 0; continue; }
+        alive += 1;
+        seen += inSight(u);
+        if (wread(u + 0x28) < 900) strays += 1;
+        strength += (dwread(u + 0x08) + dwread(u + 0x60)) / 256;
+    }
+    if (seen == 0) hiddenFor += 1; else hiddenFor = 0;   // a shot that has begun is still finished
+    foreach (k : EUDLoopRange(0, LINE)) {
+        var w = line[k];
+        if (isAlive(w) == 0) { line[k] = 0; continue; }
+        lineAlive += 1;
+        if (k < TANKS + GOLIATHS || k >= FRONT) { w = dwread(w + 0x70); if (w == 0) continue; }
+        var c = bread(w + 0x55);
+        if (c > cool[k]) { shots += 1; if (hiddenFor > 12) shotsHidden += 1; }
+        cool[k] = c;
+    }
+    if (isAlive(medic) == 0) medic = 0;
+    if (isAlive(ghost) == 0) ghost = 0;
+    if (isAlive(arbiter) != 0) {
+        if (bread(arbiter + 0x55) != 0 || bread(arbiter + 0x56) != 0) arbShots += 1;
+        drift = wread(arbiter + 0x28) + 1000 - ARBITER_X;
+    } else arbiter = 0;
+}
+
+// The Medic and the Ghost do nothing until they are told to.
+function keepCalm() {
+    if (isAlive(medic) != 0 && bread(medic + 0x4D) != ORD_RESTORE) bwrite(medic + 0x4D, ORD_NOTHING);
+    if (isAlive(ghost) != 0 && bread(ghost + 0x4D) == ORD_GUARD) bwrite(ghost + 0x4D, ORD_NOTHING);
+}
+
+function watchLock() {
+    var now = 0;
+    if (arbiter != 0 && bread(arbiter + 0x117) != 0) now = 1;
+    if (now == 1 && locked == 0) { locks += 1; lockAt = sTick; shotsAtLock = shots; charge(); }
+    if (now == 0 && locked == 1) { frees += 1; freeAt = sTick; sneak(); }
+    locked = now;
+}
+
+function pressed(key) {
+    if (bread(VK_ARRAY + key) != 0) return 1;
+    return 0;
+}
+
+function readKeys() {
+    if (getuserplayerid() != 0) return;
+    var j = pressed(KEY_J);
+    var k = pressed(KEY_K);
+    var l = pressed(KEY_L);
+    if (l != 0 && prevL == 0) beginRun();
+    else if (sTick > HIDE_AT) {
+        if (j != 0 && prevJ == 0 && locked == 0) cast(ghost, ORD_LOCKDOWN, arbiter);
+        if (k != 0 && prevK == 0 && locked != 0) cast(medic, ORD_RESTORE, arbiter);
+    }
+    prevJ = j; prevK = k; prevL = l;
+}
+
+function stepStage() {
+    tick  += 1;
+    sTick += 1;
+    readKeys();
+    if (camLeft > 0) { camLeft -= 1; aimCamera(); }
+    if (sTick < SPAWN_AT) return;
+    if (sTick == SPAWN_AT) { spawnAll(); return; }
+    watch();
+    watchLock();
+    if (sTick == SETTLE_AT) send(arbiter, ORD_HOLD, ARBITER_X, ARBITER_Y);
+    if (sTick == SETTLE_AT && isAlive(ghost) != 0) { dwwrite(ghost + 0x5C, 0); bwrite(ghost + 0x4D, ORD_NOTHING); }
+    if (sTick > SETTLE_AT) keepCalm();
+    if (sTick == SPAWN_AT + 1) placed = alive;
+    if (sTick == MARCH_AT) march(MARCH);
+    if (sTick == HIDE_AT) { T.enable(); wide = 1; march(MARCH); }
+    if (sTick == HIDE_AT + 24) digIn();
+    if (sTick == SHOT_1) cast(ghost, ORD_LOCKDOWN, arbiter);
+    if (locks == 1 && frees == 0 && sTick == lockAt + FIGHT) cast(medic, ORD_RESTORE, arbiter);
+    if (locks == 1 && frees == 1 && sTick == freeAt + SNEAK) cast(ghost, ORD_LOCKDOWN, arbiter);
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,        200);
+    SetDeaths(P8, SetTo, runs,        201);
+    SetDeaths(P8, SetTo, sTick,       202);
+    SetDeaths(P8, SetTo, alive,       203);
+    SetDeaths(P8, SetTo, seen,        204);
+    SetDeaths(P8, SetTo, lineAlive,   205);
+    SetDeaths(P8, SetTo, shots,       206);
+    SetDeaths(P8, SetTo, shotsHidden, 207);
+    SetDeaths(P8, SetTo, strength,    208);
+    SetDeaths(P8, SetTo, locked,      209);
+    SetDeaths(P8, SetTo, locks,       210);
+    SetDeaths(P8, SetTo, frees,       211);
+    SetDeaths(P8, SetTo, lockAt,      212);
+    SetDeaths(P8, SetTo, freeAt,      213);
+    SetDeaths(P8, SetTo, arbShots,    214);
+    SetDeaths(P8, SetTo, errors,      215);
+    SetDeaths(P8, SetTo, wide,        216);
+    var a = 0;
+    var g = 0;
+    var m = 0;
+    if (arbiter != 0) a = inSight(arbiter);
+    if (isAlive(ghost) != 0) g = dwread(ghost + 0x08) / 256;
+    if (isAlive(medic) != 0) m = dwread(medic + 0x08) / 256;
+    SetDeaths(P8, SetTo, a, 217);
+    SetDeaths(P8, SetTo, g, 218);
+    SetDeaths(P8, SetTo, m, 219);
+    var f = 0;
+    if (locked != 0) f = shots - shotsAtLock;
+    SetDeaths(P8, SetTo, f, 223);
+    SetDeaths(P8, SetTo, strays, 220);
+    SetDeaths(P8, SetTo, drift, 221);
+    SetDeaths(P8, SetTo, placed, 222);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 12) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (wide == 0)        hud.printfAt(9, "\x03Arbiter: \x04normal cloaking field   \x03Red army in sight: \x04{} of {}", seen, alive);
+    else if (locked == 0) hud.printfAt(9, "\x03Arbiter: \x07hides the whole map   \x03Red army in sight: \x07{} of {}", seen, alive);
+    else                  hud.printfAt(9, "\x03Arbiter: \x04LOCKED DOWN, no field   \x03Red army in sight: \x04{} of {}", seen, alive);
+    hud.printAt(10, "\x04[J] Lockdown   [K] Restoration   [L] Restart");
+    setcurpl(cp);
+}

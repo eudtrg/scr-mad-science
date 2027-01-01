@@ -1,0 +1,498 @@
+// Shared flight simulation. Each arena fighter owns one slot for its entire lifetime.
+const PLAYERS = 4;
+const MAX_FLYER = 44;
+const NONE = 0xFFFFFFFF;
+
+const ALLIES   = 0x58D634;             // 12 cells per player, 2 bits used
+const MOUSE_B  = 0x6CDDC0;             // this window only: 2 left, 8 right
+const MOUSE_X  = 0x6CDDC4;
+const MOUSE_Y  = 0x6CDDC8;
+const SCREEN_X = 0x628448;
+const SCREEN_Y = 0x628470;
+const RIGHT_BUTTON = 8;
+
+const UNIT_TRAITS = 0x664080;          // units.dat special ability flags
+const UNIT_LAYER  = 0x663150;          // units.dat elevation level
+const CAN_LIFT    = 0x20;
+
+const F_GROUNDED = 0x00000002;
+const F_COLLIDE  = 0x00100000;
+const F_KEEP     = 0x00030006;         // bits the lift-off order changes
+const ORDER_LAND  = 70;
+const ORDER_LIFT  = 72;
+const ORDER_HOLD  = 107;
+const ORDER_RESET = 150;
+
+const AIR_LAYER = 17;                  // drawn above buildings while in the air
+const FLIGHT = 16;                    // flight duration, in game ticks
+const GLIDE_SPEED = 0x1000;
+
+const ST_FREE  = 0;
+const ST_LIFT  = 1;                    // lift-off order runs this frame
+const ST_RESET = 2;                    // only the frozen shadow is kept
+const ST_HELD  = 3;
+const ST_FLY   = 4;
+const ST_TOUCH = 5;                    // on the ground line, waiting for the landing order
+const ST_LAND  = 6;                    // landing order runs, shadow lets go
+
+const fU  = EUDArray(MAX_FLYER);
+const fId = EUDArray(MAX_FLYER);
+const fSt = EUDArray(MAX_FLYER);
+const fT  = EUDArray(MAX_FLYER);
+const fG  = EUDArray(MAX_FLYER);       // moving ground y, 1/256 px
+const fX  = EUDArray(MAX_FLYER);       // where the body must be next frame, 1/256 px
+const fY  = EUDArray(MAX_FLYER);
+const fVX = EUDArray(MAX_FLYER);
+const fVY = EUDArray(MAX_FLYER);
+const fFace = EUDArray(MAX_FLYER);
+const fSpin = EUDArray(MAX_FLYER);
+const fHurt = EUDArray(MAX_FLYER);     // damage taken on touchdown
+const s34 = EUDArray(MAX_FLYER);
+const s48 = EUDArray(MAX_FLYER);
+const s27 = EUDArray(MAX_FLYER);
+const s22 = EUDArray(MAX_FLYER);
+const sDC = EUDArray(MAX_FLYER);
+
+const ST_QUEUE = 7;
+const ST_SPILL = 8;
+const ST_DEAD = 9;
+const GRAB = 1;
+const KNOCK = 2;
+const fOwnerHand = EUDArray(MAX_FLYER);
+const fMode = EUDArray(MAX_FLYER);
+const fZ = EUDArray(MAX_FLYER);
+const fStartZ = EUDArray(MAX_FLYER);
+const fEndX = EUDArray(MAX_FLYER);
+const fEndY = EUDArray(MAX_FLYER);
+const landSlots = EUDArray(MAX_FLYER);
+var landCount = 0;
+var fighters = 0;
+var peak = 0;
+var topHeight = 0;
+
+const packet = Db(8);
+const lastSent = EUDArray(PLAYERS);
+const sendWait = EUDArray(PLAYERS);
+const handX = EUDArray(PLAYERS);
+const handY = EUDArray(PLAYERS);
+const handGoX = EUDArray(PLAYERS);
+const handGoY = EUDArray(PLAYERS);
+const handDown = EUDArray(PLAYERS);
+const handSeen = EUDArray(PLAYERS);
+const histX = EUDArray(PLAYERS * 4);
+const histY = EUDArray(PLAYERS * 4);
+const held = EUDArray(PLAYERS);
+const grabs = EUDArray(PLAYERS);
+const lastThrowX = EUDArray(PLAYERS);
+const lastThrowY = EUDArray(PLAYERS);
+var totalGrabs = 0;
+var totalThrows = 0;
+var knocked = 0;
+var cursorsSyncedMask = 0;
+
+const Q_SIZE = 8;
+const qU = EUDArray(Q_SIZE);
+const qSlot = EUDArray(Q_SIZE);
+const qP = EUDArray(Q_SIZE);
+const qMode = EUDArray(Q_SIZE);
+const qVX = EUDArray(Q_SIZE);
+const qVY = EUDArray(Q_SIZE);
+const qHurt = EUDArray(Q_SIZE);
+var queueDrainedCount = 0;
+var liftedKind = NONE;
+var traitsOld = 0;
+var layerKind = NONE;
+var layerOld = 0;
+
+function sar1(v) { return ((v + 0x80000000) >> 1) - 0x40000000; }
+function sar4(v) { return ((v + 0x80000000) >> 4) - 0x08000000; }
+function bound(v, lo, hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+function inPit(x, y) {
+    if (x >= 976 && x < 1072 && y >= 808 && y < 888) return 1;
+    return 0;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+function initHands() {
+    for (var p = 0; p < PLAYERS; p++) {
+        held[p] = NONE;
+        // Unused columns must not look like a first packet on a vacant seat.
+        for (var q = 4; q < 12; q++) bwrite(ALLIES + p * 12 + q, 0);
+    }
+}
+
+// This is the only local input path. The simulation reads only delivered commands.
+function sendHand(player) {
+    if (getuserplayerid() != player) return;
+    const mx = bound(dwread(SCREEN_X) + (dwread(MOUSE_X) & 0x3FFF), 720, 1327);
+    const my = bound(dwread(SCREEN_Y) + (dwread(MOUSE_Y) & 0x1FFF), 736, 951);
+    var v = (mx >> 4) | ((my >> 4) << 7) | 0x8000;
+    if ((dwread(MOUSE_B) & RIGHT_BUTTON) != 0) v |= 0x4000;
+    sendWait[player] += 1;
+    if (v == lastSent[player] && sendWait[player] < 12) return;
+    lastSent[player] = v;
+    sendWait[player] = 0;
+    var links = v << 8;
+    for (var p = 0; p < PLAYERS; p++) {
+        links |= (bread(ALLIES + player * 12 + p) & 3) << (p * 2);
+    }
+    bwrite(packet, 0x0E);
+    dwwrite(packet + 1, links);
+    QueueGameCommand(packet, 5);
+}
+
+function readHand(p) {
+    var v = 0;
+    const row = ALLIES + p * 12 + 4;
+    for (var c = 0; c < 8; c++) v |= (bread(row + c) & 3) << (c * 2);
+    if ((v & 0x8000) == 0) return;
+    const x = ((v & 127) * 16 + 8) * 256;
+    const y = (((v >> 7) & 127) * 16 + 8) * 256;
+    if (x < 720*256 || x > 1328*256 || y < 736*256 || y > 952*256) return;
+    handGoX[p] = x;
+    handGoY[p] = y;
+    handDown[p] = (v >> 14) & 1;
+    const base = p * 4;
+    if (handSeen[p] == 0) {
+        handSeen[p] = 1;
+        cursorsSyncedMask |= 1 << p;
+        handX[p] = x; handY[p] = y;
+        for (var j = 0; j < 4; j++) { histX[base+j] = x; histY[base+j] = y; }
+    }
+    for (var k = 3; k > 0; k--) {
+        histX[base+k] = histX[base+k-1];
+        histY[base+k] = histY[base+k-1];
+    }
+    histX[base] = handX[p];
+    histY[base] = handY[p];
+    handX[p] += sar1(x - handX[p]);
+    handY[p] += sar1(y - handY[p]);
+}
+
+// Puts the exact distance to the wanted place into the speed cells, so the unit is there next frame
+function glideTo(e, x, y, face) {
+    const px = dwread_epd(e + 0x2C / 4);
+    const py = dwread_epd(e + 0x30 / 4);
+    var far = 16 | (16 << 16);
+    if (px < 512 * 256) far = 1900 | (16 << 16);
+    dwwrite_epd(e + 0x10 / 4, far);
+    dwwrite_epd(e + 0x18 / 4, far);
+    maskwrite_epd(e + 0x20 / 4, 0x00010006 | (face << 8), 0xFFFFFFF7);
+    maskwrite_epd(e + 0x24 / 4, 3 << 24, 0xFF000000);
+    dwwrite_epd(e + 0x34 / 4, 0x4000);
+    dwwrite_epd(e + 0x38 / 4, GLIDE_SPEED);
+    dwwrite_epd(e + 0x3C / 4, GLIDE_SPEED);
+    dwwrite_epd(e + 0x40 / 4, x - px);
+    dwwrite_epd(e + 0x44 / 4, y - py);
+    dwwrite_epd(e + 0x48 / 4, 0);
+    maskwrite_epd(e + 0x94 / 4, 9 << 24, 0xFF000000);
+    // Order state 9 checks only map bounds with collision clear.
+    // ORDER_RESET sets it again. Clear it on every glide, including touchdown.
+    // InAir (0x04) is separate from both this check and the shadow image flag.
+    maskwrite_epd(e + 0xDC / 4, 0, F_COLLIDE);
+    maskwrite_epd(e + 0x54 / 4, 30 << 8, 0xFF00);      // no attack from the air
+}
+
+function glide(i) { glideTo(EPD(fU[i]), fX[i], fY[i], fFace[i]); }
+
+function giveOrder(u, order, state) {
+    bwrite(u + 0x4E, state);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, order);
+}
+
+// Buildings, turret carriers, loaded, burrowed and frozen units cannot be taken
+function canGrab(u) {
+    if (isAlive(u) == 0) return 0;
+    const flags = dwread(u + 0xDC);
+    if ((flags & 0x00000076) != 0) return 0;           // building, air, burrowed, inside
+    if ((flags & 0x00000001) == 0) return 0;
+    if (dwread(u + 0x70) != 0 || dwread(u + 0xC0) != 0) return 0;
+    if (bread(u + 0x119) != 0 || bread(u + 0x117) != 0 || bread(u + 0x124) != 0) return 0;
+    return 1;
+}
+
+// The previous type's reset uses UNIT_LAYER. A different type can enter
+// ORDER_LIFT on this tick because its flag lives in UNIT_TRAITS.
+function beginLift(p, i, mode, vx, vy, hurt) {
+    const uid = fId[i];
+    const u = fU[i];
+    if (liftedKind != NONE && liftedKind != uid) return 0;
+    if (liftedKind == NONE) {
+        liftedKind = uid;
+        traitsOld = dwread(UNIT_TRAITS + uid * 4);
+        dwwrite(UNIT_TRAITS + uid * 4, traitsOld | CAN_LIFT);
+    }
+    fOwnerHand[i] = p;
+    fMode[i] = mode;
+    fSt[i] = ST_LIFT;
+    fT[i] = 0;
+    fG[i] = dwread(u + 0x30);
+    fX[i] = dwread(u + 0x2C);
+    fY[i] = fG[i];
+    fZ[i] = 0;
+    fVX[i] = vx; fVY[i] = vy; fHurt[i] = hurt;
+    fFace[i] = bread(u + 0x21);
+    s34[i] = dwread(u + 0x34);
+    s48[i] = wread(u + 0x48);
+    s27[i] = bread(u + 0x27);
+    s22[i] = bread(u + 0x22);
+    sDC[i] = dwread(u + 0xDC) & F_KEEP;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | F_GROUNDED);
+    bwrite(u + 0x55, 30);
+    giveOrder(u, ORDER_LIFT, 0);
+    if (mode == GRAB) {
+        grabs[p] += 1;
+        totalGrabs += 1;
+    } else knocked += 1;
+    return 1;
+}
+
+function requestLift(p, i, mode, vx, vy, hurt) {
+    if (fSt[i] != ST_FREE || canGrab(fU[i]) == 0) return 0;
+    if (beginLift(p, i, mode, vx, vy, hurt)) return 1;
+    // A queued grip owns its slot even if the mouse is released before reset.
+    for (var j = 0; j < Q_SIZE; j++) {
+        if (qU[j] != 0) continue;
+        qU[j] = fU[i]; qSlot[j] = i; qP[j] = p; qMode[j] = mode;
+        qVX[j] = vx; qVY[j] = vy; qHurt[j] = hurt;
+        fSt[i] = ST_QUEUE;
+        return 1;
+    }
+    // Four overlapping shockwaves can hit more than eight mixed-type pins.
+    // Keep those requests on the fighter itself until its type can lift.
+    fOwnerHand[i] = p; fMode[i] = mode;
+    fVX[i] = vx; fVY[i] = vy; fHurt[i] = hurt;
+    fSt[i] = ST_SPILL;
+    return 1;
+}
+
+function grab(p, u) {
+    if (held[p] != NONE) return 0;
+    for (var i = 0; i < fighters; i++) {
+        if (fU[i] != u) continue;
+        if (requestLift(p, i, GRAB, 0, 0, 0) == 0) return 0;
+        held[p] = i;
+        return 1;
+    }
+    return 0;
+}
+
+function knock(p, i, vx, vy, hurt) {
+    return requestLift(p, i, KNOCK, vx, vy, hurt);
+}
+
+function drainQueue() {
+    for (var j = 0; j < Q_SIZE; j++) {
+        const u = qU[j];
+        if (u == 0) continue;
+        const i = qSlot[j];
+        const p = qP[j];
+        if (fU[i] != u || fSt[i] != ST_QUEUE || isAlive(u) == 0) {
+            if (held[p] == i) held[p] = NONE;
+            if (fSt[i] == ST_QUEUE) fSt[i] = ST_FREE;
+            qU[j] = 0;
+            continue;
+        }
+        if (beginLift(p, i, qMode[j], qVX[j], qVY[j], qHurt[j])) {
+            queueDrainedCount += 1;
+            qU[j] = 0;
+        }
+    }
+    for (var s = 0; s < fighters; s++) {
+        if (fSt[s] != ST_SPILL) continue;
+        if (beginLift(fOwnerHand[s], s, fMode[s], fVX[s], fVY[s], fHurt[s])) {
+            queueDrainedCount += 1;
+        }
+    }
+}
+
+// Ground travel is independent of the vertical arc. This also permits
+// southbound throws and diagonal releases into the basin from any quadrant.
+function launch(i, x, y, spin) {
+    const tx = bound(x, 728*256, 1320*256);
+    const ty = bound(y, 744*256, 944*256);
+    fEndX[i] = tx; fEndY[i] = ty;
+    fVX[i] = sar4(tx - fX[i]);
+    fVY[i] = sar4(ty - fG[i]);
+    fSpin[i] = spin;
+    fStartZ[i] = fZ[i];
+    fSt[i] = ST_FLY;
+    fT[i] = 0;
+}
+
+function momentum(delta) {
+    return bound(sar1(delta) + 512*256, 480*256, 544*256) - 512*256;
+}
+
+function throwIt(p) {
+    const i = held[p];
+    if (i == NONE) return 0;
+    if (fSt[i] != ST_HELD) return 0;
+    var x = handGoX[p];
+    var y = handGoY[p];
+    if (inPit(x >> 8, y >> 8) == 0) {
+        x += momentum(handX[p] - histX[p*4+2]);
+        y += momentum(handY[p] - histY[p*4+2]);
+    }
+    launch(i, x, y, 22);
+    // Snapshot the second successful grip's final target before slot reuse.
+    if (grabs[p] == 2) {
+        lastThrowX[p] = fEndX[i] >> 8;
+        lastThrowY[p] = fEndY[i] >> 8;
+    }
+    held[p] = NONE;
+    totalThrows += 1;
+    return 1;
+}
+
+// Back to a normal walking soldier
+function release(i) {
+    const u = fU[i];
+    fSt[i] = ST_FREE;
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x20, 0);
+    bwrite(u + 0x22, s22[i]);
+    bwrite(u + 0x27, s27[i]);
+    dwwrite(u + 0x34, s34[i]);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    wwrite(u + 0x48, s48[i]);
+    const pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x18, pos);
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) & (0xFFFFFFFF - F_KEEP)) | sDC[i] | F_COLLIDE);
+    bwrite(u + 0x55, 30);
+    giveOrder(u, ORDER_HOLD, 0);
+    bwrite(u + 0x97, 0x0B);
+}
+
+function land(i) {
+    const u = fU[i];
+    const pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x18, pos);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    bwrite(u + 0x20, 0);
+    bwrite(u + 0x97, 0);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFF7FFFF);
+    giveOrder(u, ORDER_LAND, 2);
+    fSt[i] = ST_LAND;
+    fT[i] = 0;
+}
+
+function drawFlight(i) {
+    // Keep the body visible even at the north rim of the arena.
+    fY[i] = bound(fG[i] - fZ[i], 732*256, 957*256);
+    glide(i);
+}
+
+// A fast sweep pulls the ring ahead of the body. Letting go sends the
+// projectile across the remaining distance, even after a short aim pause.
+function pull(delta) {
+    const offset = 1024 * 256;
+    const speed = 7 * 256;
+    const easing = bound(sar1(delta) + offset, offset - speed, offset + speed);
+    return bound(easing, offset + delta - 152*256, offset + delta + 152*256) - offset;
+}
+
+function stepFlyers() {
+    landCount = 0;
+    if (layerKind != NONE) {
+        bwrite(UNIT_LAYER + layerKind, layerOld);
+        layerKind = NONE;
+    }
+    if (liftedKind != NONE) {
+        dwwrite(UNIT_TRAITS + liftedKind * 4, traitsOld);
+        layerKind = liftedKind;
+        layerOld = bread(UNIT_LAYER + layerKind);
+        bwrite(UNIT_LAYER + layerKind, AIR_LAYER);
+        liftedKind = NONE;
+    }
+    var active = 0;
+    for (var i = 0; i < fighters; i++) {
+        const st = fSt[i];
+        if (st == ST_FREE || st == ST_DEAD || st == ST_QUEUE) continue;
+        const u = fU[i];
+        const p = fOwnerHand[i];
+        if (isAlive(u) == 0) {
+            if (held[p] == i) held[p] = NONE;
+            fSt[i] = ST_FREE;
+            continue;
+        }
+        if (st == ST_SPILL) continue;
+        active += 1;
+        const previousGround = fG[i] >> 8;
+        fT[i] += 1;
+        if (st == ST_LIFT) {
+            dwwrite(u + 0xDC, (dwread(u + 0xDC) & (0xFFFFFFFF - F_KEEP)) | sDC[i]);
+            giveOrder(u, ORDER_RESET, 0);
+            fSt[i] = ST_RESET;
+        } else if (st == ST_RESET) {
+            fX[i] = dwread(u + 0x2C);
+            fG[i] = dwread(u + 0x30);
+            fY[i] = fG[i];
+            giveOrder(u, ORDER_HOLD, 0);
+            if (fMode[i] == GRAB) fSt[i] = ST_HELD;
+            else launch(i, fX[i] + fVX[i]*FLIGHT, fG[i] + fVY[i]*FLIGHT, 26);
+            glide(i);
+        } else if (st == ST_HELD) {
+            fX[i] += pull(handX[p] - fX[i]);
+            fG[i] += pull(handY[p] - fG[i]);
+            fZ[i] += sar1(52*256 - fZ[i]);
+            drawFlight(i);
+        } else if (st == ST_FLY) {
+            const t = fT[i];
+            fFace[i] = (fFace[i] + fSpin[i]) & 255;
+            if (t >= FLIGHT) {
+                fX[i] = fEndX[i]; fG[i] = fEndY[i];
+                fZ[i] = 0;
+                fSt[i] = ST_TOUCH;
+            } else {
+                fX[i] += fVX[i]; fG[i] += fVY[i];
+                const left = FLIGHT - t;
+                const arc = fMode[i] == GRAB ? 128 : 176 + (i & 3)*32;
+                fZ[i] = ((fStartZ[i] * left) >> 4) + t * left * arc;
+            }
+            drawFlight(i);
+        } else if (st == ST_TOUCH) {
+            landSlots[landCount] = i;
+            landCount += 1;
+        } else if (st == ST_LAND) {
+            const od = bread(u + 0x4D);
+            if (fT[i] < 16 && (od == ORDER_LAND || od == ORDER_RESET)) {
+                bwrite(u + 0x85, 0);
+                continue;
+            }
+            release(i);
+        }
+        if (st == ST_HELD || st == ST_FLY) {
+            // Compare the previous ground position with the body's actual
+            // location before the engine applies this tick's velocity.
+            const bodyY = wread(u + 0x2A);
+            if (previousGround > bodyY && previousGround - bodyY > topHeight) {
+                topHeight = previousGround - bodyY;
+            }
+        }
+    }
+    if (active > peak) peak = active;
+    // Start the next type after advancing the current frame's lift orders.
+    drainQueue();
+}

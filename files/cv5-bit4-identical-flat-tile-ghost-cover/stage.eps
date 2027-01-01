@@ -1,0 +1,671 @@
+// Side-by-side comparison of pixel-identical flat grass (0x0083) vs CV5 bit 4 ghost-cover grass (0x5580):
+//   - Both Blue squads (Left 6 + Right 6 = 12 units) belong to P1 so one box drag selects all 12 simultaneously,
+//     displaying every unit's live shield/HP bars overhead and all 12 wireframe slots side-by-side.
+//   - Left Arena  (P1 Blue 6 vs P2 Red 6): Straight 1-line mirror on normal flat grass (0x0083) ->
+//     6 parallel 1v1 duels trade symmetrically down to mutual annihilation (0-1 vs 0-1) as Left HP bars melt away.
+//   - Right Arena (P1 Blue 6 vs P3 Red 6): Identical straight 1-line mirror where Blue stands on 0x5580 ghost-cover ->
+//     Red shots miss ~46.5% into empty grass -> all 6 Red die while 5-6 Blue survive with healthy shield/HP bars!
+//   - Act 2 (5.5s Air Barrage + Flat Grass March): 2 Red Battlecruisers (P3) pursue and fire bright red lasers
+//     continuously while surviving selected Blue Dragoons march visibly back and forth across the 0x5580 flat grass.
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+// Camera and safe playfield bounds (world_y in [884, 1061] -> video_y in [45, 375] inside 42..380 safe crop).
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Arena centers separated by a wide 256px empty-grass corridor (> 128px Dragoon Guard range -> zero cross-pull).
+const LEFT_CX  = 836;
+const RIGHT_CX = 1204;
+
+// Clean straight 1-line 6v6 mirror (35px vertical spacing > 32px Dragoon box -> zero overlap, crisp HP-bar column):
+//   - Direct opposite distance = 112px (81px open-grass firing lane for crystal-clear 30px miss explosions!)
+//   - Diagonal neighbor distance = 117.3px > 112px -> every row pairs cleanly 1-on-1 with zero focus-fire bias!
+const SQUAD_N = 6;
+const BLUE_DX = -56;
+const RED_DX  =  56;
+const ROW_Y   = [886, 921, 956, 991, 1026, 1061];
+
+// Act 2 Battlecruisers (right flank of Right Arena, swooping west over surviving Blue Dragoons).
+const BC_SPAWN_X = [1272, 1272];
+const BC_SPAWN_Y = [914, 1030];
+const BC_MOVE_X  = [1204, 1204];
+const BC_MOVE_Y  = [924, 1020];
+
+// Unit IDs
+const BC_UID       = 12;
+const DRAGOON_UID  = 66;
+const REVEALER_UID = 101;
+const DEPOT_UID    = 109;
+
+// Flags & logical addresses
+const INVINCIBLE  = 0x04000000;
+const NEXT_UNIT   = 0x628438;
+const SEL_GROUP   = 0x6284B8; // Current player local selection (12 CUnit* slots)
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8; // Player struct +0x08 (stride 36): 1=Computer, 2=Human
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT      = 0;
+const PHASE_SETUP     = 1;
+const PHASE_STANDBY   = 2;
+const PHASE_ACT1      = 3;
+const PHASE_ACT2_AIR  = 4;
+const PHASE_ACT2_WALK = 5;
+const PHASE_DONE      = 6;
+
+// Timing (Fastest 24fps: ~15.0-15.8s total showcase)
+const STANDBY_FRAMES   = 24;   // 1.00s peaceful standby (box-select all 12 P1 Blue Dragoons)
+const ACT1_HOLD_FRAMES = 14;   // 0.58s aftermath contrast before Battlecruisers enter
+const ACT1_MAX_FRAMES  = 240;  // 10.0s Act 1 cap (normally settles around ~7.8-8.5s)
+const BC_APPROACH_F    = 12;   // 0.50s Battlecruiser fly-in before firing
+const ACT2_AIR_FRAMES  = 48;   // 2.00s standing Battlecruiser laser exchange
+const ACT2_WALK_FRAMES = 84;   // 3.50s wide flat-grass march under continuous Battlecruiser laser pursuit
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Arena unit handle arrays
+const leftBlue  = EUDArray(6);
+const leftRed   = EUDArray(6);
+const rightBlue = EUDArray(6);
+const rightRed  = EUDArray(6);
+const rightBc   = EUDArray(2);
+
+const prevBcCd   = EUDArray(2);
+const walkStartX = EUDArray(6);
+const walkStartY = EUDArray(6);
+
+// State & telemetry
+var tick = 0;
+var phase = 0;
+var phaseAge = 0;
+var age = 0;
+var autoRun = 1;
+var ready = 0;
+var request = 0;
+var pendingSetup = 0;
+var runCount = 0;
+var resetCount = 0;
+
+var eudWriteCount = 0;
+var jungleOk = 0;
+var selectedCount = 0;
+var leftSettled = 0;
+
+var leftBlueAlive = 0;
+var leftRedAlive = 0;
+var rightBlueAlive = 0;
+var rightRedAlive = 0;
+
+var act1Done = 0;
+var act1HoldAge = 0;
+var act1Duration = 0;
+var act1LeftBlue = 0;
+var act1LeftRed = 0;
+var act1RightBlue = 0;
+var act1RightRed = 0;
+var act1LeftTotal = 0;
+var act1Advantage = 0;
+
+var rightBlueOnCoverSpawn = 0;
+var rightRedOnCoverSpawn = 0;
+var rightBlueOutOfCover = 0;
+
+var bcSpawned = 0;
+var bcAttacked = 0;
+var maxWalkDist = 0;
+var walkProven = 0;
+var errors = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function setRect(loc, l, t, r, b) {
+    setloc(loc, l, t, r, b);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function setMutualAlly(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Ally);
+    setcurpl(b); SetAllianceStatus(a, Ally);
+    setcurpl(cp);
+}
+
+function setMutualEnemy(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Enemy);
+    setcurpl(b); SetAllianceStatus(a, Enemy);
+    setcurpl(cp);
+}
+
+function setAllAllied() {
+    setMutualAlly(P1, P2);
+    setMutualAlly(P1, P3);
+    setMutualAlly(P2, P3);
+}
+
+function countSelected() {
+    var c = 0;
+    for (var k = 0; k < 12; k++) {
+        if (dwread(SEL_GROUP + k * 4) != 0) c += 1;
+    }
+    return c;
+}
+
+// Sync key request via unused P7/P8 alliance bits in P1's alliance row.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    setAllAllied();
+
+    RemoveUnit(DRAGOON_UID, P1);
+    RemoveUnit(DRAGOON_UID, P2);
+    RemoveUnit(DRAGOON_UID, P3);
+    RemoveUnit(BC_UID, P3);
+
+    for (var i = 0; i < SQUAD_N; i++) {
+        leftBlue[i]  = 0;
+        leftRed[i]   = 0;
+        rightBlue[i] = 0;
+        rightRed[i]  = 0;
+        walkStartX[i] = 0;
+        walkStartY[i] = 0;
+    }
+    for (var k = 0; k < 2; k++) {
+        rightBc[k]  = 0;
+        prevBcCd[k] = 0;
+    }
+}
+
+function resetMetrics() {
+    ready = 0;
+    age = 0;
+    phaseAge = 0;
+    leftSettled = 0;
+    eudWriteCount = T.getEudWriteCount();
+    jungleOk = T.isJungleTileset();
+    selectedCount = countSelected();
+
+    leftBlueAlive = 0;
+    leftRedAlive = 0;
+    rightBlueAlive = 0;
+    rightRedAlive = 0;
+
+    act1Done = 0;
+    act1HoldAge = 0;
+    act1Duration = 0;
+    act1LeftBlue = 0;
+    act1LeftRed = 0;
+    act1RightBlue = 0;
+    act1RightRed = 0;
+    act1LeftTotal = 0;
+    act1Advantage = 0;
+
+    rightBlueOnCoverSpawn = 0;
+    rightRedOnCoverSpawn = 0;
+    rightBlueOutOfCover = 0;
+
+    bcSpawned = 0;
+    bcAttacked = 0;
+    maxWalkDist = 0;
+    walkProven = 0;
+}
+
+function startScene(runAuto) {
+    autoRun = runAuto;
+    if (runAuto) runCount += 1;
+    else resetCount += 1;
+    clearArena();
+    resetMetrics();
+    phase = PHASE_SETUP;
+    pendingSetup = 3;
+    aimCamera();
+}
+
+function countAlive(arr: EUDArray, n) {
+    var c = 0;
+    for (var i = 0; i < n; i++) {
+        if (T.isAliveUnit(arr[i])) c += 1;
+    }
+    return c;
+}
+
+function refreshCounts() {
+    leftBlueAlive  = countAlive(leftBlue,  SQUAD_N);
+    leftRedAlive   = countAlive(leftRed,   SQUAD_N);
+    rightBlueAlive = countAlive(rightBlue, SQUAD_N);
+    rightRedAlive  = countAlive(rightRed,  SQUAD_N);
+    selectedCount  = countSelected();
+}
+
+function buildScene() {
+    pendingSetup = 0;
+    setAllAllied();
+
+    // Alternate Blue/Red spawn order across rows to eliminate unit-list tie-breaking bias.
+    // Both Blue squads belong to P1 (12 total = 1 full control group for live HP/shield bar comparison).
+    for (var i = 0; i < SQUAD_N; i++) {
+        if ((i & 1) == 0) {
+            leftBlue[i]  = spawn(DRAGOON_UID, P1, LEFT_CX  + BLUE_DX, ROW_Y[i]);
+            leftRed[i]   = spawn(DRAGOON_UID, P2, LEFT_CX  + RED_DX,  ROW_Y[i]);
+            rightBlue[i] = spawn(DRAGOON_UID, P1, RIGHT_CX + BLUE_DX, ROW_Y[i]);
+            rightRed[i]  = spawn(DRAGOON_UID, P3, RIGHT_CX + RED_DX,  ROW_Y[i]);
+        } else {
+            leftRed[i]   = spawn(DRAGOON_UID, P2, LEFT_CX  + RED_DX,  ROW_Y[i]);
+            leftBlue[i]  = spawn(DRAGOON_UID, P1, LEFT_CX  + BLUE_DX, ROW_Y[i]);
+            rightRed[i]  = spawn(DRAGOON_UID, P3, RIGHT_CX + RED_DX,  ROW_Y[i]);
+            rightBlue[i] = spawn(DRAGOON_UID, P1, RIGHT_CX + BLUE_DX, ROW_Y[i]);
+        }
+    }
+
+    refreshCounts();
+    rightBlueOnCoverSpawn = T.countUnitsOnCover(rightBlue, SQUAD_N);
+    rightRedOnCoverSpawn  = T.countUnitsOnCover(rightRed,  SQUAD_N);
+
+    ready = 1;
+    phase = PHASE_STANDBY;
+    phaseAge = 0;
+}
+
+function getSquadAvgY(arr: EUDArray, n) {
+    var sumY = 0;
+    var cnt = 0;
+    for (var i = 0; i < n; i++) {
+        var u = arr[i];
+        if (T.isAliveUnit(u)) {
+            sumY += wread(u + 0x2A);
+            cnt += 1;
+        }
+    }
+    if (cnt == 0) return 972;
+    return sumY / cnt;
+}
+
+// Nudge only truly idle Dragoons (order==Guard, no target, cooldown==0) so actively firing units are never interrupted.
+function nudgeIdleSquad(arr: EUDArray, n, owner, dstX, dstY) {
+    for (var i = 0; i < n; i++) {
+        var u = arr[i];
+        if (T.isAliveUnit(u)) {
+            if (bread(u + 0x4D) == 2 && dwread(u + 0x5C) == 0 && bread(u + 0x55) == 0) {
+                var ux = wread(u + 0x28);
+                var uy = wread(u + 0x2A);
+                setBox(LOC_SRC, ux, uy, 8);
+                setBox(LOC_DST, dstX, dstY, 16);
+                Order(DRAGOON_UID, owner, LOC_SRC, Attack, LOC_DST);
+            }
+        }
+    }
+}
+
+function launchAct1() {
+    // Enable hostilities simultaneously: P1 vs P2 (Left) and P1 vs P3 (Right); P2 and P3 stay allied.
+    setMutualEnemy(P1, P2);
+    setMutualEnemy(P1, P3);
+
+    phase = PHASE_ACT1;
+    phaseAge = 0;
+    act1HoldAge = 0;
+    leftSettled = 0;
+}
+
+function orderBattlecruisersToRightBlue() {
+    // Compute live centroid of surviving Right Blue Dragoons so Battlecruisers actively pursue them.
+    var sumX = 0;
+    var sumY = 0;
+    var cnt = 0;
+    for (var i = 0; i < SQUAD_N; i++) {
+        var u = rightBlue[i];
+        if (T.isAliveUnit(u)) {
+            sumX += wread(u + 0x28);
+            sumY += wread(u + 0x2A);
+            cnt += 1;
+        }
+    }
+    var tx = 1148;
+    var ty = 972;
+    if (cnt > 0) {
+        tx = sumX / cnt;
+        ty = sumY / cnt;
+    }
+    setRect(LOC_SRC, 992, 800, 1344, 1152);
+    setBox(LOC_DST, tx, ty, 24);
+    Order(BC_UID, P3, LOC_SRC, Attack, LOC_DST);
+}
+
+function snapshotAct1AndStartAir() {
+    refreshCounts();
+    // Ensure Left Red (P2) stays completely isolated during Act 2.
+    setMutualAlly(P1, P2);
+
+    act1Duration  = phaseAge;
+    act1LeftBlue  = leftBlueAlive;
+    act1LeftRed   = leftRedAlive;
+    act1RightBlue = rightBlueAlive;
+    act1RightRed  = rightRedAlive;
+    act1LeftTotal = leftBlueAlive + leftRedAlive;
+    if (rightBlueAlive > leftBlueAlive) act1Advantage = rightBlueAlive - leftBlueAlive;
+    else act1Advantage = 0;
+    act1Done = 1;
+
+    // Spawn 2 Red Battlecruisers (P3) on the right flank of the Right Arena and glide them west.
+    bcSpawned = 0;
+    for (var k = 0; k < 2; k++) {
+        var bc = spawn(BC_UID, P3, BC_SPAWN_X[k], BC_SPAWN_Y[k]);
+        rightBc[k] = bc;
+        prevBcCd[k] = 0;
+        if (T.isAliveUnit(bc)) {
+            bcSpawned += 1;
+            setBox(LOC_SRC, BC_SPAWN_X[k], BC_SPAWN_Y[k], 24);
+            setBox(LOC_DST, BC_MOVE_X[k], BC_MOVE_Y[k], 16);
+            Order(BC_UID, P3, LOC_SRC, Move, LOC_DST);
+        }
+    }
+
+    phase = PHASE_ACT2_AIR;
+    phaseAge = 0;
+}
+
+function trackBattlecruiserShots() {
+    for (var k = 0; k < 2; k++) {
+        var bc = rightBc[k];
+        if (T.isAliveUnit(bc)) {
+            var cd = bread(bc + 0x55);
+            if (cd > prevBcCd[k] + 15) bcAttacked += 1;
+            prevBcCd[k] = cd;
+        }
+    }
+}
+
+function startAct2Walk() {
+    for (var i = 0; i < SQUAD_N; i++) {
+        var u = rightBlue[i];
+        if (T.isAliveUnit(u)) {
+            walkStartX[i] = wread(u + 0x28);
+            walkStartY[i] = wread(u + 0x2A);
+        } else {
+            walkStartX[i] = 0;
+            walkStartY[i] = 0;
+        }
+    }
+
+    // Wide march across the 0x5580 flat grass (Waypoint 1: west-north inside tx=32..37, ty=25..35).
+    // Trigger Order preserves P1's unit selection so overhead HP/shield bars stay visible during the entire march.
+    setRect(LOC_SRC, 1024, 800, 1344, 1152);
+    setBox(LOC_DST, 1068, 920, 16);
+    Order(DRAGOON_UID, P1, LOC_SRC, Move, LOC_DST);
+
+    phase = PHASE_ACT2_WALK;
+    phaseAge = 0;
+}
+
+function trackWalkProgress() {
+    for (var i = 0; i < SQUAD_N; i++) {
+        var u = rightBlue[i];
+        if (T.isAliveUnit(u) && walkStartX[i] != 0) {
+            var d = absDiff(wread(u + 0x28), walkStartX[i]) + absDiff(wread(u + 0x2A), walkStartY[i]);
+            if (d > maxWalkDist) maxWalkDist = d;
+        }
+    }
+    if (maxWalkDist >= 48) walkProven = 1;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 6 && phase == PHASE_BOOT) {
+        startScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1);
+        else startScene(0);
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) buildScene();
+        return;
+    }
+
+    age += 1;
+    phaseAge += 1;
+    refreshCounts();
+
+    if (phase == PHASE_STANDBY) {
+        if (autoRun != 0 && phaseAge >= STANDBY_FRAMES) {
+            launchAct1();
+        }
+        return;
+    }
+
+    if (phase == PHASE_ACT1) {
+        // Lock Left Arena immediately once one side falls so Left Red (P2) can never wander east toward Right Blue (P1).
+        if (leftSettled == 0 && (leftBlueAlive == 0 || leftRedAlive == 0)) {
+            setMutualAlly(P1, P2);
+            leftSettled = 1;
+        }
+
+        // Every 10 frames after t=30f, nudge ONLY idle stragglers toward live enemy Y centroid.
+        if (phaseAge >= 30 && (phaseAge % 10) == 0) {
+            if (leftSettled == 0) {
+                if (leftRedAlive > 0)  nudgeIdleSquad(leftBlue,  SQUAD_N, P1, LEFT_CX  - 56, getSquadAvgY(leftRed,   SQUAD_N));
+                if (leftBlueAlive > 0) nudgeIdleSquad(leftRed,   SQUAD_N, P2, LEFT_CX  + 56, getSquadAvgY(leftBlue,  SQUAD_N));
+            }
+            if (rightRedAlive > 0)  nudgeIdleSquad(rightBlue, SQUAD_N, P1, RIGHT_CX - 56, getSquadAvgY(rightRed,  SQUAD_N));
+            if (rightBlueAlive > 0) nudgeIdleSquad(rightRed,  SQUAD_N, P3, RIGHT_CX + 56, getSquadAvgY(rightBlue, SQUAD_N));
+        }
+
+        // Verify all alive Right Blue Dragoons remain on 0x5580 cover tiles during Act 1.
+        var onCover = T.countUnitsOnCover(rightBlue, SQUAD_N);
+        if (onCover < rightBlueAlive) rightBlueOutOfCover += (rightBlueAlive - onCover);
+
+        // Wait until Right Red is wiped AND Left Arena has settled (or cap reached).
+        if (rightRedAlive == 0 && (leftBlueAlive == 0 || leftRedAlive == 0 || leftBlueAlive + leftRedAlive <= 2 || phaseAge >= 210)) {
+            act1HoldAge += 1;
+            if (act1HoldAge >= ACT1_HOLD_FRAMES) {
+                snapshotAct1AndStartAir();
+            }
+        } else if (phaseAge >= ACT1_MAX_FRAMES) {
+            snapshotAct1AndStartAir();
+        }
+        return;
+    }
+
+    if (phase == PHASE_ACT2_AIR) {
+        if (phaseAge == BC_APPROACH_F) {
+            orderBattlecruisersToRightBlue();
+        }
+        trackBattlecruiserShots();
+        if (phaseAge >= ACT2_AIR_FRAMES) {
+            startAct2Walk();
+        }
+        return;
+    }
+
+    if (phase == PHASE_ACT2_WALK) {
+        if (phaseAge == 42) {
+            // Waypoint 2: diagonal south-east sweep back across the exact 0x5580 flat grass (tx=36, ty=32).
+            setRect(LOC_SRC, 1024, 800, 1344, 1152);
+            setBox(LOC_DST, 1176, 1028, 16);
+            Order(DRAGOON_UID, P1, LOC_SRC, Move, LOC_DST);
+        }
+        // Keep Battlecruisers pursuing and firing red lasers down on the marching Blue Dragoons.
+        if (phaseAge == 18 || phaseAge == 48 || phaseAge == 72) {
+            orderBattlecruisersToRightBlue();
+        }
+        trackBattlecruiserShots();
+        trackWalkProgress();
+        if (phaseAge >= ACT2_WALK_FRAMES) {
+            phase = PHASE_DONE;
+            phaseAge = 0;
+        }
+        return;
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    // Set P2..P3 player type to Human (2) so all armies use identical non-AI unit behavior.
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+    bwrite(PLAYER_TYPE + 2 * 36, 2);
+
+    setAllAllied();
+    wwrite(ALLIES + 6, 0);
+
+    // Vision isolation:
+    //   P1 sees both arenas fully; P2 sees only Left Arena; P3 sees only Right Arena.
+    setBox(LOC_SRC, LEFT_CX,  816, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P1);
+    setBox(LOC_SRC, LEFT_CX, 1136, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P1);
+    setBox(LOC_SRC, RIGHT_CX, 816, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P1);
+    setBox(LOC_SRC, RIGHT_CX,1136, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P1);
+
+    setBox(LOC_SRC, LEFT_CX,  816, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P2);
+    setBox(LOC_SRC, LEFT_CX, 1136, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P2);
+
+    setBox(LOC_SRC, RIGHT_CX, 816, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P3);
+    setBox(LOC_SRC, RIGHT_CX,1136, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, P3);
+
+    // Off-screen invincible depots on buildable 0x0083 grass prevent victory/defeat across resets.
+    for (var k = 0; k < 3; k++) {
+        var anchor = make(DEPOT_UID, k, 160 + k * 128, 160);
+        if (anchor != 0) dwwrite(anchor + 0xDC, dwread(anchor + 0xDC) | INVINCIBLE);
+    }
+
+    eudWriteCount = T.getEudWriteCount();
+    jungleOk = T.isJungleTileset();
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                  200);
+    SetDeaths(P8, SetTo, phase,                 201);
+    SetDeaths(P8, SetTo, ready,                 202);
+    SetDeaths(P8, SetTo, runCount,              203);
+    SetDeaths(P8, SetTo, resetCount,            204);
+    SetDeaths(P8, SetTo, eudWriteCount,         205);
+    SetDeaths(P8, SetTo, jungleOk,              206);
+    SetDeaths(P8, SetTo, leftBlueAlive,         207);
+    SetDeaths(P8, SetTo, leftRedAlive,          208);
+    SetDeaths(P8, SetTo, rightBlueAlive,        209);
+    SetDeaths(P8, SetTo, rightRedAlive,         210);
+    SetDeaths(P8, SetTo, act1Done,              211);
+    SetDeaths(P8, SetTo, act1LeftBlue,          212);
+    SetDeaths(P8, SetTo, act1LeftRed,           213);
+    SetDeaths(P8, SetTo, act1RightBlue,         214);
+    SetDeaths(P8, SetTo, act1RightRed,          215);
+    SetDeaths(P8, SetTo, act1LeftTotal,         216);
+    SetDeaths(P8, SetTo, act1Advantage,         217);
+    SetDeaths(P8, SetTo, rightBlueOnCoverSpawn, 218);
+    SetDeaths(P8, SetTo, rightBlueOutOfCover,   219);
+    SetDeaths(P8, SetTo, bcSpawned,             220);
+    SetDeaths(P8, SetTo, bcAttacked,            221);
+    SetDeaths(P8, SetTo, maxWalkDist,           222);
+    SetDeaths(P8, SetTo, walkProven,            223);
+    SetDeaths(P8, SetTo, errors,                224);
+    SetDeaths(P8, SetTo, age,                   225);
+    SetDeaths(P8, SetTo, act1Duration,          226);
+    SetDeaths(P8, SetTo, selectedCount,         227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_SETUP || phase == PHASE_STANDBY) {
+        hud.printAt(9, "\x03Standby: \x04Left Flat Grass vs Right Hidden Cover Grass | Identical 6v6");
+    } else if (phase == PHASE_ACT1) {
+        hud.printfAt(9, "\x036v6 Mirror: \x04Left \x07{}\x04 vs \x07{}\x04  |  Right \x07{}\x04 vs \x07{}",
+            leftBlueAlive, leftRedAlive, rightBlueAlive, rightRedAlive);
+    } else if (phase == PHASE_ACT2_AIR) {
+        hud.printfAt(9, "\x03Air Strike: \x04Right Blue \x07{}\x04 survive | Battlecruiser lasers miss on flat grass",
+            rightBlueAlive);
+    } else {
+        hud.printfAt(9, "\x03Flat Cover Proof: \x04Left \x07{}\x04 vs \x07{}\x04 | Right \x07{}\x04 vs \x07{}\x04 | Walkable 100%",
+            act1LeftBlue, act1LeftRed, act1RightBlue, act1RightRed);
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Run   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Run   \x07[L] Reset");
+    setcurpl(cp);
+}

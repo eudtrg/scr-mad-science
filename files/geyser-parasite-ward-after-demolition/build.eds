@@ -1,0 +1,8 @@
+[main]
+input: geyser-parasite-ward-after-demolition-base.scx
+output: geyser-parasite-ward-after-demolition.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

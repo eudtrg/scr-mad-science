@@ -1,0 +1,8 @@
+[main]
+input: portrait61-1997-beta-nbiker-debug-f00-t00-and-orphan-casc-voice-vault-base.scx
+output: portrait61-1997-beta-nbiker-debug-f00-t00-and-orphan-casc-voice-vault.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

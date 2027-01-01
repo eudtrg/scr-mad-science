@@ -1,0 +1,8 @@
+[main]
+input: liftoff-button-feral-junkyard-dog-stampede-base.scx
+output: liftoff-button-feral-junkyard-dog-stampede.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

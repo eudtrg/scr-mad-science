@@ -1,0 +1,8 @@
+[main]
+input: order133-live-fog-eye-sensor-base.scx
+output: order133-live-fog-eye-sensor.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

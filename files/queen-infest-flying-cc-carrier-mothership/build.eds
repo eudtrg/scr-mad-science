@@ -1,0 +1,8 @@
+[main]
+input: queen-infest-flying-cc-carrier-mothership-base.scx
+output: queen-infest-flying-cc-carrier-mothership.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

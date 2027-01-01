@@ -1,0 +1,8 @@
+[main]
+input: midair-passenger-rescue-transfer-base.scx
+output: midair-passenger-rescue-transfer.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

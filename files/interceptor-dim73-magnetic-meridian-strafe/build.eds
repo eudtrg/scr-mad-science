@@ -1,0 +1,8 @@
+[main]
+input: interceptor-dim73-magnetic-meridian-strafe-base.scx
+output: interceptor-dim73-magnetic-meridian-strafe.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

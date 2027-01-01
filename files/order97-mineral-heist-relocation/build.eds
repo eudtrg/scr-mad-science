@@ -1,0 +1,8 @@
+[main]
+input: order97-mineral-heist-relocation-base.scx
+output: order97-mineral-heist-relocation.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

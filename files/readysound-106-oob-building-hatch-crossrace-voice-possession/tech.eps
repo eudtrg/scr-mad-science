@@ -1,0 +1,137 @@
+// Out-of-bounds ready-sound cross-race building hatch via Zerg UnitMorph (Order 42).
+//
+// Zero bytes are ever written to units.dat, sfxdata.dat, or portdata.dat.
+// In engine memory, units.dat ready_sound (106 x 2B for unit IDs 0..105) sits
+// immediately before units.dat what_sound_start (228 x 2B) at a 108-entry stride.
+// When a Zerg Larva morphs via Order 42 into a building with unit ID >= 108 and
+// construction_image == 0, the hatching routine skips the construction overlay,
+// completes the real structure, and plays ready_sound[unit_id] without a < 106
+// bounds check -- stealing what_sound_start[unit_id - 108] while displaying the
+// hatched building's own 4K talking portrait and green minimap ping.
+
+const CUNIT_BASE        = 0x59CCA8;
+const CUNIT_STRIDE      = 336;
+const CUNIT_END         = CUNIT_BASE + 1700 * CUNIT_STRIDE;
+
+// Read-only logical addresses for units.dat verification (never written)
+const U_READY_SOUND     = 0x661FC0; // 2B x 106
+const U_WHAT_START      = 0x65FFB0; // 2B x 228
+const U_CONSTR_IMAGE    = 0x6610B0; // 4B x 228
+const U_PORTRAIT        = 0x662F88; // 2B x 228
+const U_BUILD_TIME      = 0x660428; // 2B x 228
+const U_STAREDIT_AVAIL  = 0x661518; // 2B x 228
+
+const UID_LARVA         = 35;
+const UID_EGG           = 36;
+const ORDER_UNIT_MORPH  = 42;
+const OOB_STRIDE        = 108;
+
+const FLAG_COMPLETED    = 0x00000001;
+const FLAG_UNPOWERED    = 0x00000400;
+
+var datWriteCount       = 0;
+var baselineChecksum    = 0;
+var checksumCaptured    = 0;
+
+function isAlive(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isSafeBuildingTarget(bid) {
+    if (bid < OOB_STRIDE || bid >= 228) return 0;
+    if (dwread(U_CONSTR_IMAGE + bid * 4) != 0) return 0;
+    return 1;
+}
+
+// Read-only inspection of the vanilla what_sound_start entry reached by OOB lookup.
+function getOobSoundId(bid) {
+    if (bid < OOB_STRIDE || bid >= 228) return 0;
+    return wread(U_WHAT_START + (bid - OOB_STRIDE) * 2);
+}
+
+function getUnitPortrait(bid) {
+    if (bid >= 228) return 0;
+    return wread(U_PORTRAIT + bid * 2);
+}
+
+function getConstructionImage(bid) {
+    if (bid >= 228) return 0;
+    return dwread(U_CONSTR_IMAGE + bid * 4);
+}
+
+// Runtime CUnit-only trigger: queue a building ID on a live Larva and enter Order 41.
+function morphLarvaToBuilding(u, bid) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x64) != UID_LARVA) return 0;
+    if (!isSafeBuildingTarget(bid)) return 0;
+    wwrite(u + 0x98, bid);
+    bwrite(u + 0xA4, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_UNIT_MORPH);
+    return 1;
+}
+
+// Shorten an active Egg's remaining build timer for rhythmic showcase pacing.
+function setEggBuildTimer(u, ticks) {
+    if (!isAlive(u)) return 0;
+    if (wread(u + 0x64) != UID_EGG) return 0;
+    if (bread(u + 0x4D) != ORDER_UNIT_MORPH) return 0;
+    if (bread(u + 0x4E) != 1) return 0;
+    wwrite(u + 0xAC, ticks);
+    return 1;
+}
+
+// Complete Order 42 in one tick on an off-screen dummy to warm up cold audio buffers.
+function triggerInstantMorphWarmup(u, bid) {
+    if (!isAlive(u)) return 0;
+    if (!isSafeBuildingTarget(bid)) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFFFFFFE);
+    wwrite(u + 0x98, bid);
+    bwrite(u + 0xA4, 0);
+    bwrite(u + 0x4E, 2);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+    bwrite(u + 0x4D, ORDER_UNIT_MORPH);
+    return 1;
+}
+
+function computeTableChecksum() {
+    var h = 1315423911;
+    // Sample ready_sound, what_sound_start, portrait, construction_image, build_time, avail
+    const sampleBids = [35, 36, 156, 159, 162, 166, 173, 190, 194, 201];
+    for (var i = 0; i < 10; i++) {
+        var bid = sampleBids[i];
+        h = (h * 33) ^ dwread(U_CONSTR_IMAGE + bid * 4);
+        h = (h * 33) ^ wread(U_PORTRAIT + bid * 2);
+        h = (h * 33) ^ wread(U_BUILD_TIME + bid * 2);
+        h = (h * 33) ^ wread(U_STAREDIT_AVAIL + bid * 2);
+        if (bid >= OOB_STRIDE) {
+            h = (h * 33) ^ wread(U_WHAT_START + (bid - OOB_STRIDE) * 2);
+        } else {
+            h = (h * 33) ^ wread(U_READY_SOUND + bid * 2);
+        }
+    }
+    return h;
+}
+
+function captureBaseline() {
+    if (checksumCaptured == 0) {
+        baselineChecksum = computeTableChecksum();
+        checksumCaptured = 1;
+    }
+}
+
+function isTablesUntouched() {
+    if (checksumCaptured == 0) return 0;
+    if (datWriteCount != 0) return 0;
+    if (computeTableChecksum() != baselineChecksum) return 0;
+    return 1;
+}
+
+function getDatWriteCount() {
+    return datWriteCount;
+}

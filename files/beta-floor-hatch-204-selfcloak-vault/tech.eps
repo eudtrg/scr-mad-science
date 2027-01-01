@@ -1,0 +1,100 @@
+// Pure vanilla trigger & read-only observer for unused Floor Hatch (unit 204).
+//
+// Zero bytes of game rules, unit memory, or sprite tables are modified.
+// All behavior runs purely under stock engine logic and standard CHK triggers:
+//   1) Pre-placed Floor Hatch (unit 204, 8x4 tiles) starts closed (frame 0) and solid.
+//   2) Standard Set Doodad State (Disable) plays the 10-frame iris opening animation
+//      (frames 0 -> 9, 18 ticks, ending with sigorder 1), then misses the vertical door
+//      early-return check (units 205..208 only) and stamps permanent cloak (0x300).
+//   3) Standard Set Doodad State (Enable) clears the disabled state bit (0x400) and plays
+//      the 10-frame iris closing animation (frames 9 -> 0, 18 ticks), but never clears
+//      the 0x300 cloak flags, locking both hatches in permanent cloak even after closing.
+
+const UID_VESSEL   = 9;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_BEACON   = 195;
+const UID_HATCH    = 204;
+
+const FLAG_CLOAKED         = 0x100;
+const FLAG_REQ_DETECT      = 0x200;
+const FLAG_CLOAK_MASK      = 0x300;
+const FLAG_DOODAD_DISABLED = 0x400;
+
+const CUNIT_BASE   = 0x59CCA8;
+const CUNIT_STRIDE = 336;
+const CUNIT_SLOTS  = 1700;
+
+function openHatch(owner, loc) {
+    SetDoodadState(Disable, UID_HATCH, owner, loc);
+}
+
+function closeHatch(owner, loc) {
+    SetDoodadState(Enable, UID_HATCH, owner, loc);
+}
+
+function isUnitPresent(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function findHatchInBox(owner, x0, y0, x1, y1) {
+    var ptr = CUNIT_BASE;
+    for (var i = 0; i < CUNIT_SLOTS; i++) {
+        if (dwread(ptr + 0x0C) != 0 && wread(ptr + 0x64) == UID_HATCH && bread(ptr + 0x4C) == owner) {
+            var ux = wread(ptr + 0x28);
+            var uy = wread(ptr + 0x2A);
+            if (ux >= x0 && ux <= x1 && uy >= y0 && uy <= y1) {
+                return ptr;
+            }
+        }
+        ptr += CUNIT_STRIDE;
+    }
+    return 0;
+}
+
+function getCloakBits(u) {
+    if (!isUnitPresent(u)) return 0;
+    return (dwread(u + 0xDC) >> 8) & 3;
+}
+
+function isDoodadDisabled(u) {
+    if (!isUnitPresent(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_DOODAD_DISABLED) != 0) return 1;
+    return 0;
+}
+
+function isVisibleToP1(u) {
+    if (!isUnitPresent(u)) return 0;
+    if ((dwread(u + 0xE4) & 1) != 0) return 1;
+    return 0;
+}
+
+function getOrder(u) {
+    if (!isUnitPresent(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getOrderSignal(u) {
+    if (!isUnitPresent(u)) return 0;
+    return bread(u + 0x4F);
+}
+
+function getX(u) {
+    if (!isUnitPresent(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isUnitPresent(u)) return 0;
+    return wread(u + 0x2A);
+}

@@ -1,0 +1,784 @@
+// Paid Announcer 5-Cast Live Unit Lip-Sync Booth Stage (Zero-Overlap Facility Relay):
+//   - Space Platform dark metal deck with 5 real production facilities:
+//       1) Starport + Control Tower -> Battlecruiser (UmJeonKim 3-Cast: 1412 -> Finale GG 1415/1416)
+//       2) Barracks                 -> Marine        (Yongjun: 1238 -> Finale 1299)
+//       3) Stargate (+ Pylon)       -> Carrier       (HeyJini Zerg Growl: 1638 -> Finale 1645, +6 Interceptors!)
+//       4) Gateway  (+ Pylon)       -> Zealot        (Jaekyung: 1167 -> Finale 1167)
+//       5) Hatchery Larva           -> Ultralisk     (Jungmin: 1347)
+//   - [H] Train all five during a ceasefire. The last voice belongs to the Ultralisk.
+//   - [K] Open combat, issue Yamato and train the second Battlecruiser for the GG line.
+//
+// Controls ([H]/[J]/[K]/[L] synchronized via QueueGameCommand 0x0E):
+//   [H] 5-Cast Booth     : Quiet studio relay with all 5 paid announcers (Ready + What/Yes)
+//   [J] Vanilla    : Restore all 5 units cleanly to original Brood War sound bank
+//   [K] Finals Attack & GG: Open combat + switch to Grand Finals GG & Growl shout pack
+//   [L] Reset Stage       : Restore & respawn the complete arena
+import tech as T;
+
+const WORK           = $L("Location 1");
+const LOC_ARENA      = $L("Location 2");
+const LOC_NURSERY    = $L("Location 3");
+
+// The 640x256 showcase crop starts at world (692, 752).
+const CAM_X          = 1012;
+const CAM_Y          = 944;
+
+// Stock footprints, inclusive tiles. The Pylon fits between the docked
+// Control Tower and Barracks. Row 30 stays open for the ground units.
+const STARPORT_X     = 768;   const STARPORT_Y = 816;  // x 22..25, y 24..26
+const CTOWER_X       = 864;   const CTOWER_Y   = 832;  // x 26..27, y 25..26 (+96,+16)
+const PYLON_X        = 928;   const PYLON_Y    = 832;  // x 28..29, y 25..26
+const BARRACKS_X     = 1024;  const BARRACKS_Y = 816;  // x 30..33, y 24..26
+const HATCHERY_X     = 768;   const HATCHERY_Y = 912;  // x 22..25, y 27..29
+const STARGATE_X     = 896;   const STARGATE_Y = 912;  // x 26..29, y 27..29
+const GATEWAY_X      = 1024;  const GATEWAY_Y  = 912;  // x 30..33, y 27..29
+
+// Screen positions in the crop. Aircraft rally east of the buildings.
+const RALLY_BC_X     = 1144;  const RALLY_BC_Y  = 804;  // (452, 52)
+const RALLY_CAR_X    = 1152;  const RALLY_CAR_Y = 866;  // (460,114)
+const RALLY_ULT_X    = 1156;  const RALLY_ULT_Y = 948;  // (464,196)
+const RALLY_ZEA_X    = 1038;  const RALLY_ZEA_Y = 966;  // (346,214)
+const RALLY_MAR_X    = 950;   const RALLY_MAR_Y = 966;  // (258,214)
+
+// P2 Red Enemy Defense Line (9 units, Hold Position facing West = 192)
+const ENEMY_COUNT    = 9;
+const ENEMY_UIDS     = [37, 37, 37, 37, 66, 66, 66, 5, 5];
+// Front and rear ranks at screen x=580 and x=612.
+const ENEMY_X        = [1272, 1272, 1272, 1304, 1304, 1304, 1304, 1272, 1272];
+const ENEMY_Y        = [ 848,  904,  960,  928,  848,  904,  960,  878,  938];
+const ASSAULT_X      = 1280;
+const ASSAULT_Y      = 904;
+
+// Unit IDs
+const UID_MARINE        = 0;
+const UID_TANK          = 5;
+const UID_BATTLECRUISER = 12;
+const UID_LARVA         = 35;
+const UID_EGG           = 36;
+const UID_ZERGLING      = 37;
+const UID_ULTRALISK     = 39;
+const UID_OVERLORD      = 42;
+const UID_SCOURGE       = 47;
+const UID_ZEALOT        = 65;
+const UID_DRAGOON       = 66;
+const UID_CARRIER       = 72;
+const UID_REVEALER      = 101;
+const UID_DEPOT         = 109;
+const UID_BARRACKS      = 111;
+const UID_STARPORT      = 114;
+const UID_CTOWER        = 115;
+const UID_SCIFAC        = 116;
+const UID_PHYSLAB       = 118;
+const UID_HATCHERY      = 131;
+const UID_ULTRACAV      = 140;
+const UID_PYLON         = 156;
+const UID_GATEWAY       = 160;
+const UID_STARGATE      = 167;
+const UID_FLEETBEACON   = 169;
+
+// Orders & flags
+const ORD_MOVE          = 6;
+const ORD_ATK_MOVE      = 14;
+const ORD_ZERG_BIRTH    = 41;
+const ORD_MORPH         = 42;
+const ORD_HOLD          = 107;
+const ORD_YAMATO        = 113;
+const SEC_TRAIN         = 38;
+const STATUS_COMPLETED  = 0x00000001;
+const STATUS_INVINC     = 0x04000000;
+
+// Logical addresses (read-only stage observation & synchronized input bridge)
+const FIRST_EMPTY       = 0x628438;
+const P1_UNIT_HEAD      = 0x6283F8;
+const ALLIES            = 0x58D634;
+const KEYS              = 0x596A18;
+const GROUP_FLAGS       = 0x6637A0; // units.dat[44], one byte per unit type
+
+// 16 Remastered paid announcer IDs prewarmed at game start.
+// Index 0 is shortest WAV (1147, 0.977s) to absorb cold CASC archive open before recording starts;
+// indices 1..15 load in <80ms silently and play at 100% volume on first live facility completion!
+const PREWARM_TOTAL     = 16;
+const PREWARM_IDS       = [
+    1147,
+    1412, 1484, 1415, 1416,
+    1238, 1293, 1299, 1241,
+    1159, 1167,
+    1347, 1355, 1329,
+    1638, 1645
+];
+
+// Modes
+const MODE_BOOTH        = 1;
+const MODE_VANILLA      = 2;
+const MODE_FINALE       = 3;
+
+const VK_KEYS           = [0x48, 0x4A, 0x4B, 0x4C]; // [H], [J], [K], [L]
+const INPUT             = Db(8);
+const keyDown           = EUDArray(4);
+const hud               = StringBuffer(1024);
+
+// Arena buildings & actors
+var starport            = 0;
+var ctower              = 0;
+var barracks            = 0;
+var gateway             = 0;
+var pylon               = 0;
+var stargate            = 0;
+var hatchery            = 0;
+var morphLarva          = 0;
+var prewarmUnit         = 0;
+
+const enemies           = EUDArray(9);
+const seenUnits         = EUDArray(32);
+var seenUnitCount       = 0;
+var firstBc             = 0;
+
+// Stage state & telemetry
+var tick                = 0;
+var mode                = 1;
+var ready               = 0;
+var prewarmDone         = 0;
+var prewarmStep         = 0;
+var prewarmCount        = 0;
+var boothAge            = 0;
+var formationAge        = 0;
+var finaleAge           = 0;
+var request             = 0;
+var resetCount          = 0;
+var errors              = 0;
+
+var seenProdMask        = 0;
+var relayCount          = 0;
+var totalProduced       = 0;
+var bcDoneCount         = 0;
+var marDoneCount        = 0;
+var zeaDoneCount        = 0;
+var carDoneCount        = 0;
+var ultDoneCount        = 0;
+var lastVoiceSlot       = 0; // 1=UmJeonKim, 2=Yongjun, 3=Jaekyung, 4=HeyJini, 5=Jungmin
+
+var yamatoFired         = 0;
+var enemyAlive          = 9;
+var enemyKills          = 0;
+var carrierInterceptors = 0;
+var finaleActivated     = 0;
+var vanillaChecked      = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function spawnRaw(uid, owner, x, y) {
+    setBox(WORK, x, y, 8);
+    var u = dwread(FIRST_EMPTY);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(FIRST_EMPTY) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = spawnRaw(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function spawnInvincBldg(uid, owner, x, y) {
+    var u = spawnChecked(uid, owner, x, y);
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INVINC);
+    return u;
+}
+
+function setHoldFacing(u, dir256) {
+    if (T.isAlive(u) == 0) return;
+    bwrite(u + 0x21, dir256);
+    bwrite(u + 0x23, dir256);
+    bwrite(u + 0x4A, dir256);
+    bwrite(u + 0x4B, dir256);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function setRally(bldg, rx, ry) {
+    if (T.isAlive(bldg) == 0) return;
+    wwrite(bldg + 0xF8, rx);
+    wwrite(bldg + 0xFA, ry);
+    dwwrite(bldg + 0xFC, 0);
+}
+
+function setCombatAlliance(isEnemy) {
+    const cp = getcurpl();
+    if (isEnemy != 0) {
+        setcurpl(P1); SetAllianceStatus(P2, Enemy);
+        setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    } else {
+        setcurpl(P1); SetAllianceStatus(P2, Ally);
+        setcurpl(P2); SetAllianceStatus(P1, Ally);
+    }
+    setcurpl(cp);
+}
+
+// Start authentic engine training on Starport/Barracks/Gateway/Stargate via Secondary Order 38
+function startFacilityTrain(bldg, uid) {
+    if (T.isAlive(bldg) == 0) return 0;
+    wwrite(bldg + 0x98, uid);
+    wwrite(bldg + 0x9A, 228);
+    wwrite(bldg + 0x9C, 228);
+    wwrite(bldg + 0x9E, 228);
+    wwrite(bldg + 0xA0, 228);
+    bwrite(bldg + 0xA4, 0);
+    bwrite(bldg + 0xE2, 0);
+    bwrite(bldg + 0xA6, SEC_TRAIN);
+    return 1;
+}
+
+function atBoothHatchery(u) {
+    const x = wread(u + 0x28);
+    const y = wread(u + 0x2A);
+    if (x >= HATCHERY_X - 112 && x <= HATCHERY_X + 112 &&
+        y >= HATCHERY_Y - 96 && y <= HATCHERY_Y + 112) return 1;
+    return 0;
+}
+
+// Prefer a live booth larva. The two nursery Hatcheries supply a fallback.
+// Return the actual unit handle so retries can observe the same morph.
+function startLarvaMorphUltra() {
+    var u = dwread(P1_UNIT_HEAD);
+    var best = 0;
+    var guard = 0;
+    while (u != 0 && guard < 96) {
+        guard += 1;
+        if (T.isAlive(u) == 1 && wread(u + 0x64) == UID_LARVA &&
+            (dwread(u + 0xDC) & STATUS_COMPLETED) != 0 && bread(u + 0x4D) != ORD_MORPH) {
+            if (atBoothHatchery(u) == 1) {
+                best = u;
+                break;
+            }
+            if (best == 0 && wread(u + 0x28) < 512) best = u;
+        }
+        u = dwread(u + 0x6C);
+    }
+    if (best == 0) return 0;
+    if (atBoothHatchery(best) == 0) {
+        setBox(WORK, wread(best + 0x28), wread(best + 0x2A), 1);
+        setBox(LOC_NURSERY, HATCHERY_X, HATCHERY_Y + 62, 24);
+        MoveUnit(1, UID_LARVA, P1, WORK, LOC_NURSERY);
+        // If another larva moved, rescan next frame instead of morphing off camera.
+        if (atBoothHatchery(best) == 0) return 0;
+    }
+
+    // No selection commands. Set queue slot zero, clear the old order state
+    // and let the native morph, egg and birth orders finish uninterrupted.
+    wwrite(best + 0x98, UID_ULTRALISK);
+    bwrite(best + 0xA4, 0);
+    bwrite(best + 0x4E, 0);
+    bwrite(best + 0x4F, 0);
+    bwrite(best + 0x54, 0);
+    bwrite(best + 0x85, 0);
+    bwrite(best + 0x4D, ORD_MORPH);
+    return best;
+}
+
+// Issue move or attack-move order to a single combat unit
+function issuePosOrder(u, ord, tx, ty) {
+    if (T.isAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+// Order all produced P1 combat units in the arena to charge P2 defense line + fire Yamato!
+function launchAllOutAssault() {
+    var yamatoSent = 0;
+    for (var i = 0; i < seenUnitCount; i++) {
+        var u = seenUnits[i];
+        if (T.isAlive(u) == 0) continue;
+        var uid = wread(u + 0x64);
+        if (uid == UID_BATTLECRUISER && yamatoSent == 0 && T.isAlive(enemies[7]) == 1) {
+            dwwrite(u + 0x5C, enemies[7]);
+            wwrite(u + 0x58, ENEMY_X[7]);
+            wwrite(u + 0x5A, ENEMY_Y[7]);
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, ORD_YAMATO);
+            yamatoSent = 1;
+        } else {
+            issuePosOrder(u, ORD_ATK_MOVE, ASSAULT_X, ASSAULT_Y);
+        }
+    }
+}
+
+// Synchronized key bridge for [H]=1, [J]=2, [K]=3, [L]=4 using unused P6/P7/P8 alliance bits
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 10;
+    links |= ((n >> 1) & 1) << 12;
+    links |= ((n >> 2) & 1) << 14;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 4; k++) {
+            if (bread(KEYS + VK_KEYS[k]) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 5) & 1)
+          + ((bread(ALLIES + 6) & 1) * 2)
+          + ((bread(ALLIES + 7) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 5, 0);
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        request = n;
+    }
+}
+
+function isUnitRecorded(u) {
+    for (var i = 0; i < seenUnitCount; i++) {
+        if (seenUnits[i] == u) return 1;
+    }
+    return 0;
+}
+
+function recordProducedUnit(u, uid) {
+    if (seenUnitCount < 32) {
+        seenUnits[seenUnitCount] = u;
+        seenUnitCount += 1;
+    }
+    totalProduced += 1;
+    var oldMask = seenProdMask;
+
+    if (uid == UID_BATTLECRUISER) {
+        bcDoneCount += 1;
+        seenProdMask |= 1;
+        lastVoiceSlot = 1;
+        if (firstBc == 0) firstBc = u;
+        setBox(WORK, wread(u + 0x28), wread(u + 0x2A), 32);
+        ModifyUnitEnergy(1, UID_BATTLECRUISER, P1, WORK, 100);
+        if (mode == MODE_FINALE) {
+            // Prepare 2nd GG roar (1416) for 3rd Battlecruiser & charge enemy line
+            if (bcDoneCount == 2) T.setBattlecruiserGG2();
+        }
+    } else if (uid == UID_MARINE) {
+        marDoneCount += 1;
+        seenProdMask |= 2;
+        lastVoiceSlot = 2;
+    } else if (uid == UID_ZEALOT) {
+        zeaDoneCount += 1;
+        seenProdMask |= 4;
+        lastVoiceSlot = 3;
+    } else if (uid == UID_CARRIER) {
+        carDoneCount += 1;
+        seenProdMask |= 8;
+        lastVoiceSlot = 4;
+        setBox(WORK, wread(u + 0x28), wread(u + 0x2A), 32);
+        ModifyUnitHangarCount(6, 1, UID_CARRIER, P1, WORK);
+    } else if (uid == UID_ULTRALISK) {
+        ultDoneCount += 1;
+        seenProdMask |= 16;
+        lastVoiceSlot = 5;
+        if (mode != MODE_FINALE) issuePosOrder(u, ORD_MOVE, RALLY_ULT_X, RALLY_ULT_Y);
+    }
+    if (mode == MODE_FINALE) issuePosOrder(u, ORD_ATK_MOVE, ASSAULT_X, ASSAULT_Y);
+    // A second Battlecruiser in the finale adds a unit, never a sixth voice.
+    if (seenProdMask != oldMask) relayCount += 1;
+}
+
+// Leave settled units alone during Jungmin's line.
+function nudgeToRally(u, rx, ry) {
+    const x = wread(u + 0x28);
+    const y = wread(u + 0x2A);
+    if (x < rx - 4 || x > rx + 4 || y < ry - 4 || y > ry + 4) {
+        issuePosOrder(u, ORD_MOVE, rx, ry);
+    }
+}
+
+function stepFormation() {
+    if (mode != MODE_BOOTH || ultDoneCount == 0 || formationAge >= 48) return;
+    formationAge += 1;
+    if (formationAge != 1 && formationAge != 24 && formationAge != 48) return;
+    for (var i = 0; i < seenUnitCount; i++) {
+        const u = seenUnits[i];
+        if (T.isAlive(u) == 0) continue;
+        const uid = wread(u + 0x64);
+        if (formationAge == 1) {
+            if (uid == UID_BATTLECRUISER) nudgeToRally(u, RALLY_BC_X, RALLY_BC_Y);
+            if (uid == UID_CARRIER) nudgeToRally(u, RALLY_CAR_X, RALLY_CAR_Y);
+        } else if (formationAge == 24) {
+            if (uid == UID_MARINE) nudgeToRally(u, RALLY_MAR_X, RALLY_MAR_Y);
+            if (uid == UID_ZEALOT) nudgeToRally(u, RALLY_ZEA_X, RALLY_ZEA_Y);
+        } else if (uid == UID_ULTRALISK) {
+            nudgeToRally(u, RALLY_ULT_X, RALLY_ULT_Y);
+        }
+    }
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 640, 640, 1536, 1216);
+    // Remove the add-on first. Losing its parent can transfer it to P12
+    // and leave the dock occupied after the two player sweeps.
+    RemoveUnitAt(All, UID_CTOWER, LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    RemoveUnitAt(All, UID_CTOWER, LOC_ARENA, P12);
+
+    starport = 0;
+    ctower   = 0;
+    barracks = 0;
+    gateway  = 0;
+    pylon    = 0;
+    stargate = 0;
+    hatchery = 0;
+    firstBc  = 0;
+    seenUnitCount = 0;
+    for (var i = 0; i < 32; i++) seenUnits[i] = 0;
+    for (var j = 0; j < ENEMY_COUNT; j++) enemies[j] = 0;
+}
+
+function resetRoundMetrics() {
+    boothAge            = 0;
+    formationAge        = 0;
+    finaleAge           = 0;
+    seenProdMask        = 0;
+    relayCount          = 0;
+    morphLarva          = 0;
+    totalProduced       = 0;
+    bcDoneCount         = 0;
+    marDoneCount        = 0;
+    zeaDoneCount        = 0;
+    carDoneCount        = 0;
+    ultDoneCount        = 0;
+    lastVoiceSlot       = 0;
+    yamatoFired         = 0;
+    enemyAlive          = ENEMY_COUNT;
+    enemyKills          = 0;
+    carrierInterceptors = 0;
+}
+
+// Only the six non-Zerg buildings need the temporary creep placement flag.
+const CREEP_TYPES = [UID_CTOWER, UID_STARPORT, UID_BARRACKS, UID_PYLON, UID_GATEWAY, UID_STARGATE];
+const savedGroups = EUDArray(6);
+
+function spawnArena() {
+    clearArena();
+    resetRoundMetrics();
+
+    // Ceasefire during studio 5-cast production relay (0% gunfire noise!)
+    setCombatAlliance(0);
+    T.applyAnnouncerBooth();
+    mode = MODE_BOOTH;
+
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // [L] can leave Hatchery creep behind. Set the Zerg bit only for placement.
+    for (var i = 0; i < 6; i++) {
+        const addr = GROUP_FLAGS + CREEP_TYPES[i];
+        const flags = bread(addr);
+        savedGroups[i] = flags;
+        bwrite(addr, flags | 1);
+    }
+    // Spawn addon/pylon BEFORE main buildings so attachments & power engage immediately
+    ctower   = spawnInvincBldg(UID_CTOWER,   P1, CTOWER_X,   CTOWER_Y);
+    starport = spawnInvincBldg(UID_STARPORT, P1, STARPORT_X, STARPORT_Y);
+    barracks = spawnInvincBldg(UID_BARRACKS, P1, BARRACKS_X, BARRACKS_Y);
+
+    pylon    = spawnInvincBldg(UID_PYLON,    P1, PYLON_X,    PYLON_Y);
+    gateway  = spawnInvincBldg(UID_GATEWAY,  P1, GATEWAY_X,  GATEWAY_Y);
+    stargate = spawnInvincBldg(UID_STARGATE, P1, STARGATE_X, STARGATE_Y);
+    for (var k = 0; k < 6; k++) {
+        bwrite(GROUP_FLAGS + CREEP_TYPES[k], savedGroups[k]);
+    }
+
+    hatchery = spawnInvincBldg(UID_HATCHERY, P1, HATCHERY_X, HATCHERY_Y);
+
+    setRally(starport, RALLY_BC_X, RALLY_BC_Y);
+    setRally(barracks, RALLY_MAR_X, RALLY_MAR_Y);
+    setRally(gateway,  RALLY_ZEA_X, RALLY_ZEA_Y);
+    setRally(stargate, RALLY_CAR_X, RALLY_CAR_Y);
+
+    // Spawn P2 Red Enemy Defense Line facing West on Hold Position
+    for (var j = 0; j < ENEMY_COUNT; j++) {
+        var e = spawnChecked(ENEMY_UIDS[j], P2, ENEMY_X[j], ENEMY_Y[j]);
+        enemies[j] = e;
+        setHoldFacing(e, 192);
+    }
+
+    // The expanded reset area includes the three off-screen revealers.
+    setBox(WORK,  768, 704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1024, 704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    setBox(WORK, 1280, 704, 16); CreateUnit(1, UID_REVEALER, WORK, P1);
+    aimCamera();
+}
+
+function scanCompletedUnits() {
+    var u = dwread(P1_UNIT_HEAD);
+    var guard = 0;
+    var bestInt = 0;
+    while (u != 0 && guard < 96) {
+        guard += 1;
+        if (T.isAlive(u) == 1 && (dwread(u + 0xDC) & STATUS_COMPLETED) != 0) {
+            var uid = wread(u + 0x64);
+            // Never issue the rally move during the Ultralisk birth animation.
+            if (uid == UID_BATTLECRUISER || uid == UID_MARINE || uid == UID_ZEALOT
+                || uid == UID_CARRIER || (uid == UID_ULTRALISK &&
+                    bread(u + 0x4D) != ORD_MORPH && bread(u + 0x4D) != ORD_ZERG_BIRTH)) {
+                if (isUnitRecorded(u) == 0) {
+                    recordProducedUnit(u, uid);
+                }
+                if (uid == UID_CARRIER) {
+                    var cnt = bread(u + 0xC8) + bread(u + 0xC9);
+                    if (cnt > bestInt) bestInt = cnt;
+                }
+                if (uid == UID_BATTLECRUISER) {
+                    if (bread(u + 0x4D) == ORD_YAMATO || wread(u + 0xA2) < 120 * 256) {
+                        yamatoFired = 1;
+                    }
+                }
+            }
+        }
+        u = dwread(u + 0x6C);
+    }
+    carrierInterceptors = bestInt;
+}
+
+function updateTelemetry() {
+    scanCompletedUnits();
+
+    var eAlive = 0;
+    for (var j = 0; j < ENEMY_COUNT; j++) {
+        if (T.isAlive(enemies[j]) == 1) eAlive += 1;
+    }
+    enemyAlive = eAlive;
+    enemyKills = ENEMY_COUNT - eAlive;
+
+    // Wait until tick 18 (~0.75s) right after 16-SFX prewarm finishes cleanly
+    if (prewarmDone == 1 && tick >= 18 && errors == 0) {
+        ready = 1;
+    } else {
+        ready = 0;
+    }
+}
+
+function initStage() {
+    T.saveOriginal();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    setCombatAlliance(0);
+    bwrite(ALLIES + 5, 0);
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+
+    // Off-screen Terran/Protoss/Zerg supply & tech prerequisites (all invincible)
+    for (var s = 0; s < 4; s++) spawnInvincBldg(UID_DEPOT, P1, 160 + s * 96, 160);
+    for (var py = 0; py < 2; py++) spawnInvincBldg(UID_PYLON, P1, 160 + py * 96, 256);
+    for (var ov = 0; ov < 3; ov++) {
+        var o = spawnChecked(UID_OVERLORD, P1, 160 + ov * 96, 352);
+        if (o != 0) dwwrite(o + 0xDC, dwread(o + 0xDC) | STATUS_INVINC);
+    }
+
+    // Tech unlocks: Science Facility + Physics Lab, Fleet Beacon, Ultralisk Cavern, Nursery Hatcheries
+    spawnInvincBldg(UID_PHYSLAB,     P1, 256, 464);
+    spawnInvincBldg(UID_SCIFAC,      P1, 160, 448);
+    spawnInvincBldg(UID_FLEETBEACON, P1, 384, 448);
+    spawnInvincBldg(UID_ULTRACAV,    P1, 512, 448);
+    spawnInvincBldg(UID_HATCHERY,    P1, 160, 576);
+    spawnInvincBldg(UID_HATCHERY,    P1, 320, 576);
+
+    // P2 invincible off-screen anchor prevents premature victory
+    spawnInvincBldg(UID_DEPOT, P2, 544, 160);
+
+    // Off-screen Scourge relay for cold-load prewarm
+    prewarmUnit = spawnRaw(UID_SCOURGE, P1, 448, 352);
+    if (prewarmUnit != 0) dwwrite(prewarmUnit + 0xDC, dwread(prewarmUnit + 0xDC) | STATUS_INVINC);
+    else errors += 1;
+
+    spawnArena();
+    updateTelemetry();
+}
+
+function stepPrewarm() {
+    if (prewarmDone != 0) return;
+    if (prewarmStep == 0) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        TalkingPortrait(UID_BATTLECRUISER, 900);
+        setcurpl(cp);
+    }
+    if (prewarmStep < PREWARM_TOTAL) {
+        T.triggerReadyPrewarm(prewarmUnit, PREWARM_IDS[prewarmStep]);
+        prewarmCount += 1;
+        prewarmStep += 1;
+        return;
+    }
+    T.restorePrewarmSlot();
+    RemoveUnit(UID_SCOURGE, P1);
+    prewarmUnit = 0;
+    const cp2 = getcurpl();
+    setcurpl(getuserplayerid());
+    TalkingPortrait(UID_BATTLECRUISER, 1);
+    setcurpl(cp2);
+    prewarmDone = 1;
+}
+
+function stepAutoProduction() {
+    if (ready == 0) return;
+    if (mode == MODE_BOOTH) {
+        boothAge += 1;
+        // Keep the first four facility starts fixed. Jungmin follows Jaekyung.
+        if (boothAge == 1)        startFacilityTrain(starport, UID_BATTLECRUISER);
+        else if (boothAge == 98)  startFacilityTrain(barracks, UID_MARINE);
+        else if (boothAge == 194) startFacilityTrain(stargate, UID_CARRIER);
+        else if (boothAge == 293) startFacilityTrain(gateway,  UID_ZEALOT);
+        else if (boothAge >= 384 && boothAge <= 400 && ultDoneCount == 0) {
+            // Retry a missing larva or a rejected order, never an active morph.
+            if (T.isAlive(morphLarva) == 1) {
+                const uid = wread(morphLarva + 0x64);
+                if (uid == UID_EGG || uid == UID_ULTRALISK) return;
+                if (uid == UID_LARVA && bread(morphLarva + 0x4D) == ORD_MORPH) return;
+            }
+            morphLarva = startLarvaMorphUltra();
+            if (boothAge == 400 && morphLarva == 0) errors += 1;
+        }
+    } else if (mode == MODE_FINALE) {
+        finaleAge += 1;
+        // The second Battlecruiser delivers UmJeonKim GG_1 (1415).
+        if (finaleAge == 1) startFacilityTrain(starport, UID_BATTLECRUISER);
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (prewarmDone == 0) {
+        stepPrewarm();
+        updateTelemetry();
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            // [H] 5-Cast Booth mode (quiet studio ceasefire)
+            setCombatAlliance(0);
+            T.applyAnnouncerBooth();
+            mode = MODE_BOOTH;
+        } else if (r == 2) {
+            // [J] Vanilla Original Sound Bank (clean restore)
+            T.restoreOriginal();
+            mode = MODE_VANILLA;
+            if (T.isRestored() == 1) vanillaChecked = 1;
+        } else if (r == 3) {
+            // [K] Grand Finals Assault + GG Voice Pack!
+            setCombatAlliance(1);
+            T.applyFinaleGGPack();
+            mode = MODE_FINALE;
+            finaleAge = 0;
+            finaleActivated = 1;
+            launchAllOutAssault();
+        } else {
+            // [L] Full arena & sound table reset
+            resetCount += 1;
+            T.restoreOriginal();
+            spawnArena();
+        }
+        updateTelemetry();
+        return;
+    }
+
+    stepAutoProduction();
+    updateTelemetry();
+    stepFormation();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                                200);
+    SetDeaths(P8, SetTo, mode,                                201);
+    SetDeaths(P8, SetTo, ready,                               202);
+    SetDeaths(P8, SetTo, prewarmDone,                         203);
+    SetDeaths(P8, SetTo, T.getReadySound(UID_BATTLECRUISER),  204);
+    SetDeaths(P8, SetTo, T.getReadySound(UID_MARINE),         205);
+    SetDeaths(P8, SetTo, T.getReadySound(UID_ZEALOT),         206);
+    SetDeaths(P8, SetTo, T.getReadySound(UID_CARRIER),        207);
+    SetDeaths(P8, SetTo, T.getReadySound(UID_ULTRALISK),      208);
+    SetDeaths(P8, SetTo, T.getWhatSound(UID_BATTLECRUISER),   209);
+    SetDeaths(P8, SetTo, T.getYesSound(UID_CARRIER),          210);
+    SetDeaths(P8, SetTo, T.isRestored(),                      211);
+    SetDeaths(P8, SetTo, seenProdMask,                        212);
+    SetDeaths(P8, SetTo, totalProduced,                       213);
+    SetDeaths(P8, SetTo, bcDoneCount,                         214);
+    SetDeaths(P8, SetTo, marDoneCount,                        215);
+    SetDeaths(P8, SetTo, zeaDoneCount,                        216);
+    SetDeaths(P8, SetTo, carDoneCount,                        217);
+    SetDeaths(P8, SetTo, ultDoneCount,                        218);
+    SetDeaths(P8, SetTo, yamatoFired,                         219);
+    SetDeaths(P8, SetTo, enemyAlive,                          220);
+    SetDeaths(P8, SetTo, enemyKills,                          221);
+    SetDeaths(P8, SetTo, carrierInterceptors,                 222);
+    SetDeaths(P8, SetTo, finaleActivated,                     223);
+    SetDeaths(P8, SetTo, vanillaChecked,                      224);
+    SetDeaths(P8, SetTo, resetCount,                          225);
+    SetDeaths(P8, SetTo, errors,                              226);
+    SetDeaths(P8, SetTo, prewarmCount,                        227);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode == MODE_VANILLA) {
+        hud.printfAt(9, "\x03Mode: \x07Vanilla Sound Bank\x04 | Original Unit Sounds Restored | Units: \x07{}", totalProduced);
+    } else if (mode == MODE_FINALE) {
+        hud.printfAt(9, "\x03Grand Finals Assault: \x07UmJeonKim 3-Cast GG!\x04 | Units Trained: \x07{}", totalProduced);
+    } else {
+        if (lastVoiceSlot == 1) {
+            hud.printfAt(9, "\x03Live Booth: \x07UmJeonKim 3-Cast [Battlecruiser]\x04 | 5-Cast Relay: \x07{}/5", relayCount);
+        } else if (lastVoiceSlot == 2) {
+            hud.printfAt(9, "\x03Live Booth: \x07Yongjun [Marine]\x04 | 5-Cast Relay: \x07{}/5", relayCount);
+        } else if (lastVoiceSlot == 3) {
+            hud.printfAt(9, "\x03Live Booth: \x07Jaekyung [Zealot]\x04 | 5-Cast Relay: \x07{}/5", relayCount);
+        } else if (lastVoiceSlot == 4) {
+            hud.printfAt(9, "\x03Live Booth: \x07HeyJini Zerg Growl [Carrier]\x04 | 5-Cast Relay: \x07{}/5", relayCount);
+        } else if (lastVoiceSlot == 5) {
+            hud.printfAt(9, "\x03Live Booth: \x07Jungmin [Ultralisk]\x04 | 5-Cast Relay: \x07{}/5", relayCount);
+        } else {
+            hud.printAt(9, "\x03Live Announcer Booth: \x075 Paid Announcers Ready\x04 | Staggered Relay");
+        }
+    }
+
+    if (mode == MODE_BOOTH) {
+        hud.printAt(10, "\x07[H] 5-Cast Booth  \x04[J] Vanilla  \x04[K] Finals Attack & GG  \x04[L] Reset");
+    } else if (mode == MODE_VANILLA) {
+        hud.printAt(10, "\x04[H] 5-Cast Booth  \x07[J] Vanilla  \x04[K] Finals Attack & GG  \x04[L] Reset");
+    } else {
+        hud.printAt(10, "\x04[H] 5-Cast Booth  \x04[J] Vanilla  \x07[K] Finals Attack & GG  \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

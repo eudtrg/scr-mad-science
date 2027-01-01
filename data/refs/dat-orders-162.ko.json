@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-162","table":"orders","index":162,"name":"Idle (Neutral)","does":"자동 표적(자기를 친 다른 소유자 유닛)이 생기면 자기 플레이어를 컴퓨터로 바꾸고 그 유닛의 소유자와 서로 적이 됨. 같은 소유자의 다른 유닛도 함께 바뀜","ends":"칠 수 있으면 그 유닛을 대상으로 units.dat 대상 공격 명령, 아니면 units.dat 복귀 명령으로 넘어감. 벙커에 탄 다른 유닛은 Guard (Bunker)(5)로 넘어감","runs":"9프레임마다"}

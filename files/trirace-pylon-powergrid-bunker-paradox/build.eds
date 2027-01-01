@@ -1,0 +1,8 @@
+[main]
+input: trirace-pylon-powergrid-bunker-paradox-base.scx
+output: trirace-pylon-powergrid-bunker-paradox.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

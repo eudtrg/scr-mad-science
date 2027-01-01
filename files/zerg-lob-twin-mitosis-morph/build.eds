@@ -1,0 +1,8 @@
+[main]
+input: zerg-lob-twin-mitosis-morph-base.scx
+output: zerg-lob-twin-mitosis-morph.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

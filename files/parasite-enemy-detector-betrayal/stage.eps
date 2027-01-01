@@ -1,0 +1,510 @@
+// Symmetrical Ice World Arena for Parasite Enemy Detector Betrayal (100% Pure Vanilla, EUD 0B).
+//
+// Zero gameplay/unit/DAT memory writes. Parasite (P1), Burrowing (P2), and Terran Infantry
+// upgrades (+14 Weapons / +14 Armor so Lurker spines chew through Marines over ~10-12s while
+// revealed Lurkers get shredded decisively) are set in standard map CHK sections. Burrowed
+// Lurkers spawn via standard CreateUnitWithProperties. All player orders (Hold Position &
+// Parasite cast) are real player input.
+//
+// Camera at world (1024, 980) -> screen_x = world_x - 704, screen_y = world_y - 788.
+// Every actor stays strictly inside screen_y [50..224] (video_y [75..336], safely inside 960x384 crop):
+//   Left Arena (Control — Un-Parasited Overlord, center screen_x = 114):
+//     Red P2 Overlord (114, 50), 5 Red P2 Burrowed Lurkers (80..148, 134..168),
+//     10 Blue P1 Marines (28..199, 216..224) on Hold Position (0 friendly detectors)
+//   Right Arena (Experiment — Parasited Overlord, center screen_x = 524):
+//     Red P2 Overlord (524, 50), 5 Red P2 Burrowed Lurkers (490..558, 134..168),
+//     10 Blue P1 Marines (438..609, 216..224) on Hold Position (0 friendly detectors),
+//     Blue P1 Queen (380, 64) in upper center-right sky ready to Parasite the Right Overlord.
+//   Cross-arena isolation: Right Overlord (524, 52) to rightmost Left Lurker (148, 134) = 376 px dx
+//   (> 352 px spatial scan cap and >> 288 px stock Overlord sight radius -> zero cross-reveal).
+import tech as T;
+
+const LOC_WORK = $L("Location 1");
+const LOC_SRC  = $L("Location 2");
+const LOC_DST  = $L("Location 3");
+const LOC_AREA = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY  = 0x596A18;
+const KEY_L     = 0x4C;
+
+const CAM_X = 1024;
+const CAM_Y = 980;
+
+const MARINE_COUNT = 10;
+const LURKER_COUNT = 5;
+
+const LEFT_OVL_X  = 818;  // screen (114, 50)
+const LEFT_OVL_Y  = 838;
+const RIGHT_OVL_X = 1228; // screen (524, 50)
+const RIGHT_OVL_Y = 838;
+
+const QUEEN_X     = 1074; // spawn screen (370, 64) -> nudge +10px East to (380, 64)
+const QUEEN_Y     = 852;
+
+// 5 Burrowed Lurkers per side (3 back + 2 front, >= 34px pairwise spacing -> zero collision push)
+const LEFT_LRK_X  = [784, 818, 852, 800, 836];     // screen 80, 114, 148, 96, 132
+const LEFT_LRK_Y  = [922, 922, 922, 956, 956];     // screen 134, 134, 134, 168, 168
+const RIGHT_LRK_X = [1194, 1228, 1262, 1210, 1246]; // screen 490, 524, 558, 506, 542
+const RIGHT_LRK_Y = [922, 922, 922, 956, 956];
+
+// 10 Marines per side staggered 19px dx / 8px dy (all <= 119px octile edge to all 5 Lurkers,
+// all >= 133px > 128px from overhead Overlord)
+const LEFT_MAR_X  = [732, 751, 770, 789, 808, 827, 846, 865, 884, 903];        // screen 28..199
+const RIGHT_MAR_X = [1142, 1161, 1180, 1199, 1218, 1237, 1256, 1275, 1294, 1313]; // screen 438..609
+const MAR_Y       = [1004, 1012, 1004, 1012, 1004, 1012, 1004, 1012, 1004, 1012]; // screen 216..224
+
+const leftMarines  = EUDArray(10);
+const rightMarines = EUDArray(10);
+const leftLurkers  = EUDArray(5);
+const rightLurkers = EUDArray(5);
+
+const prevLeftGcd  = EUDArray(10);
+const prevRightGcd = EUDArray(10);
+
+var leftOverlord  = 0;
+var rightOverlord = 0;
+var rightQueen    = 0;
+
+const hud = StringBuffer(1024);
+
+const MANUAL_HOLD_FALLBACK = 72;
+
+var tick         = 0;
+var phase        = 0;
+var roundAge     = 0;
+var roundNum     = 0;
+var pendingReset = 0;
+var keyLPrev     = 0;
+var errors       = 0;
+
+// Telemetry exported to P8 Deaths 200..227
+var leftMarinesAlive        = 0;
+var rightMarinesAlive       = 0;
+var leftLurkersAlive        = 0;
+var rightLurkersAlive       = 0;
+var leftLurkersDetected     = 0;
+var rightLurkersDetected    = 0;
+var leftLurkersPeakDetected = 0;
+var rightLurkersPeakDetected = 0;
+var leftOvlParasite         = 0;
+var rightOvlParasite        = 0;
+var rightLurkersParasite    = 0;
+var leftMarinesHpSum        = 0;
+var rightMarinesHpSum       = 0;
+var leftLurkersHpSum        = 0;
+var rightLurkersHpSum       = 0;
+var leftMarineShots         = 0;
+var rightMarineShotsBefore  = 0;
+var rightMarineShotsAfter   = 0;
+var ovlDriftMax             = 0;
+var ovlHpSum                = 0;
+var parasiteHitTick         = 0;
+var firstRevealTick         = 0;
+var allRevealTick           = 0;
+var holdCount               = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function setMutualAlliance(status) {
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, status);
+    setcurpl(P2); SetAllianceStatus(P1, status);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, radius) {
+    boxLoc(LOC_WORK, x, y, radius);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    if (wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnBurrowedLurker(owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnitWithProperties(1, "Zerg Lurker", LOC_WORK, owner, UnitProperty(burrowed=True));
+    if (dwread(NEXT_UNIT) == u) {
+        errors += 1;
+        return 0;
+    }
+    if (wread(u + 0x64) != T.UID_LURKER) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function resetMetrics() {
+    phase                    = 0;
+    roundAge                 = 0;
+    leftMarinesAlive         = 0;
+    rightMarinesAlive        = 0;
+    leftLurkersAlive         = 0;
+    rightLurkersAlive        = 0;
+    leftLurkersDetected      = 0;
+    rightLurkersDetected     = 0;
+    leftLurkersPeakDetected  = 0;
+    rightLurkersPeakDetected = 0;
+    leftOvlParasite          = 0;
+    rightOvlParasite         = 0;
+    rightLurkersParasite     = 0;
+    leftMarinesHpSum         = 0;
+    rightMarinesHpSum        = 0;
+    leftLurkersHpSum         = 0;
+    rightLurkersHpSum        = 0;
+    leftMarineShots          = 0;
+    rightMarineShotsBefore   = 0;
+    rightMarineShotsAfter    = 0;
+    ovlDriftMax              = 0;
+    ovlHpSum                 = 0;
+    parasiteHitTick          = 0;
+    firstRevealTick          = 0;
+    allRevealTick            = 0;
+    holdCount                = 0;
+
+    for (var i = 0; i < MARINE_COUNT; i++) {
+        prevLeftGcd[i]  = 0;
+        prevRightGcd[i] = 0;
+    }
+}
+
+function clearArenaUnits() {
+    RemoveUnit(T.UID_MARINE,   P1);
+    RemoveUnit(T.UID_QUEEN,    P1);
+    RemoveUnit(T.UID_LURKER,   P2);
+    RemoveUnit(T.UID_OVERLORD, P2);
+
+    for (var i = 0; i < MARINE_COUNT; i++) {
+        leftMarines[i]  = 0;
+        rightMarines[i] = 0;
+    }
+    for (var j = 0; j < LURKER_COUNT; j++) {
+        leftLurkers[j]  = 0;
+        rightLurkers[j] = 0;
+    }
+    leftOverlord  = 0;
+    rightOverlord = 0;
+    rightQueen    = 0;
+}
+
+function populateArena() {
+    resetMetrics();
+    // Brief Allied grace so Hold Position locks cleanly before combat opens
+    setMutualAlliance(Ally);
+
+    leftOverlord  = spawnUnit(T.UID_OVERLORD, P2, LEFT_OVL_X,  LEFT_OVL_Y,  4);
+    rightOverlord = spawnUnit(T.UID_OVERLORD, P2, RIGHT_OVL_X, RIGHT_OVL_Y, 4);
+
+    // Park both Overlords on PickUpIdle so they hover rock-steady over their Lurkers
+    boxLoc(LOC_SRC, LEFT_OVL_X, LEFT_OVL_Y, 16);
+    boxLoc(LOC_DST, LEFT_OVL_X, LEFT_OVL_Y, 4);
+    Order(T.UID_OVERLORD, P2, LOC_SRC, Move, LOC_DST);
+    boxLoc(LOC_SRC, RIGHT_OVL_X, RIGHT_OVL_Y, 16);
+    boxLoc(LOC_DST, RIGHT_OVL_X, RIGHT_OVL_Y, 4);
+    Order(T.UID_OVERLORD, P2, LOC_SRC, Move, LOC_DST);
+
+    for (var j = 0; j < LURKER_COUNT; j++) {
+        leftLurkers[j]  = spawnBurrowedLurker(P2, LEFT_LRK_X[j],  LEFT_LRK_Y[j]);
+        rightLurkers[j] = spawnBurrowedLurker(P2, RIGHT_LRK_X[j], RIGHT_LRK_Y[j]);
+    }
+
+    for (var i = 0; i < MARINE_COUNT; i++) {
+        leftMarines[i]  = spawnUnit(T.UID_MARINE, P1, LEFT_MAR_X[i],  MAR_Y[i], 4);
+        rightMarines[i] = spawnUnit(T.UID_MARINE, P1, RIGHT_MAR_X[i], MAR_Y[i], 4);
+    }
+
+    rightQueen = spawnUnit(T.UID_QUEEN, P1, QUEEN_X, QUEEN_Y, 4);
+    if (rightQueen != 0) {
+        boxLoc(LOC_SRC, QUEEN_X, QUEEN_Y, 12);
+        boxLoc(LOC_DST, QUEEN_X + 10, QUEEN_Y, 4);
+        Order(T.UID_QUEEN, P1, LOC_SRC, Move, LOC_DST);
+    }
+
+    setloc(LOC_AREA, 640, 760, 1408, 1120);
+    ModifyUnitEnergy(All, T.UID_QUEEN, P1, LOC_AREA, 100);
+
+    aimCamera();
+}
+
+function pollKeyL() {
+    if (bread(VK_ARRAY + KEY_L) != 0) {
+        if (keyLPrev == 0) {
+            keyLPrev = 1;
+            return 1;
+        }
+        return 0;
+    }
+    keyLPrev = 0;
+    return 0;
+}
+
+function triggerReset() {
+    clearArenaUnits();
+    pendingReset = 4;
+}
+
+function sampleTelemetry() {
+    var lMarAl  = 0;
+    var rMarAl  = 0;
+    var lMarHp  = 0;
+    var rMarHp  = 0;
+    var hCnt    = 0;
+
+    for (var i = 0; i < MARINE_COUNT; i++) {
+        var lm = leftMarines[i];
+        if (T.isAliveOfType(lm, T.UID_MARINE)) {
+            lMarAl += 1;
+            lMarHp += T.getHpWhole(lm);
+            if (T.getOrder(lm) == T.ORD_HOLD) hCnt += 1;
+            var lg = T.getGroundCooldown(lm);
+            if (lg > prevLeftGcd[i]) leftMarineShots += 1;
+            prevLeftGcd[i] = lg;
+        } else {
+            prevLeftGcd[i] = 0;
+        }
+
+        var rm = rightMarines[i];
+        if (T.isAliveOfType(rm, T.UID_MARINE)) {
+            rMarAl += 1;
+            rMarHp += T.getHpWhole(rm);
+            if (T.getOrder(rm) == T.ORD_HOLD) hCnt += 1;
+            var rg = T.getGroundCooldown(rm);
+            if (rg > prevRightGcd[i]) {
+                if (rightLurkersPeakDetected == 0) rightMarineShotsBefore += 1;
+                else rightMarineShotsAfter += 1;
+            }
+            prevRightGcd[i] = rg;
+        } else {
+            prevRightGcd[i] = 0;
+        }
+    }
+
+    var lLrkAl  = 0;
+    var rLrkAl  = 0;
+    var lLrkHp  = 0;
+    var rLrkHp  = 0;
+    var lLrkDet = 0;
+    var rLrkDet = 0;
+    var rLrkPar = 0;
+
+    for (var j = 0; j < LURKER_COUNT; j++) {
+        var ll = leftLurkers[j];
+        if (T.isAliveOfType(ll, T.UID_LURKER)) {
+            lLrkAl += 1;
+            lLrkHp += T.getHpWhole(ll);
+            if (T.isDetectedByPlayerBit(ll, 1)) lLrkDet += 1;
+        }
+
+        var rl = rightLurkers[j];
+        if (T.isAliveOfType(rl, T.UID_LURKER)) {
+            rLrkAl += 1;
+            rLrkHp += T.getHpWhole(rl);
+            if (T.isDetectedByPlayerBit(rl, 1)) rLrkDet += 1;
+            if (T.hasParasiteFromPlayerBit(rl, 1)) rLrkPar += 1;
+        }
+    }
+
+    leftMarinesAlive     = lMarAl;
+    rightMarinesAlive    = rMarAl;
+    leftMarinesHpSum     = lMarHp;
+    rightMarinesHpSum    = rMarHp;
+    leftLurkersAlive     = lLrkAl;
+    rightLurkersAlive    = rLrkAl;
+    leftLurkersHpSum     = lLrkHp;
+    rightLurkersHpSum    = rLrkHp;
+    leftLurkersDetected  = lLrkDet;
+    rightLurkersDetected = rLrkDet;
+    holdCount            = hCnt;
+
+    if (lLrkDet > leftLurkersPeakDetected)  leftLurkersPeakDetected  = lLrkDet;
+    if (rLrkDet > rightLurkersPeakDetected) rightLurkersPeakDetected = rLrkDet;
+    if (rLrkPar > rightLurkersParasite)     rightLurkersParasite     = rLrkPar;
+
+    var lOvlPar = 0;
+    var rOvlPar = 0;
+    var oHp     = 0;
+    if (T.isAliveOfType(leftOverlord, T.UID_OVERLORD)) {
+        oHp += T.getHpWhole(leftOverlord);
+        lOvlPar = T.hasParasiteFromPlayerBit(leftOverlord, 1);
+        var ld = absDiff(T.getX(leftOverlord), LEFT_OVL_X) + absDiff(T.getY(leftOverlord), LEFT_OVL_Y);
+        if (ld > ovlDriftMax) ovlDriftMax = ld;
+    }
+    if (T.isAliveOfType(rightOverlord, T.UID_OVERLORD)) {
+        oHp += T.getHpWhole(rightOverlord);
+        rOvlPar = T.hasParasiteFromPlayerBit(rightOverlord, 1);
+        var rd = absDiff(T.getX(rightOverlord), RIGHT_OVL_X) + absDiff(T.getY(rightOverlord), RIGHT_OVL_Y);
+        if (rd > ovlDriftMax) ovlDriftMax = rd;
+    }
+    leftOvlParasite  = lOvlPar;
+    rightOvlParasite = rOvlPar;
+    ovlHpSum         = oHp;
+
+    if (rOvlPar != 0 && parasiteHitTick == 0) parasiteHitTick = tick;
+    if (rLrkDet >= 1 && firstRevealTick == 0) firstRevealTick = tick;
+    if (rLrkDet == LURKER_COUNT && allRevealTick == 0) allRevealTick = tick;
+
+    if (phase == 1 && rOvlPar != 0) {
+        phase = 2;
+    }
+    if (phase >= 2 && phase < 3 && rightLurkersPeakDetected > 0) {
+        phase = 3;
+    }
+    if (phase >= 3 && phase < 4 && rLrkAl == 0) {
+        phase = 4;
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    setMutualAlliance(Ally);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible anchor depots keep supply positive and prevent win/loss exit
+    spawnUnit(T.UID_DEPOT, P1, 128, 160, 16);
+    spawnUnit(T.UID_DEPOT, P1, 224, 160, 16);
+    spawnUnit(T.UID_DEPOT, P1, 320, 160, 16);
+    spawnUnit(T.UID_DEPOT, P1, 416, 160, 16);
+    setloc(LOC_WORK, 64, 96, 480, 224);
+    SetInvincibility(Enable, T.UID_DEPOT, P1, LOC_WORK);
+
+    spawnUnit(T.UID_DEPOT, P2, 128, 288, 16);
+    spawnUnit(T.UID_DEPOT, P2, 224, 288, 16);
+    setloc(LOC_WORK, 64, 224, 288, 352);
+    SetInvincibility(Enable, T.UID_DEPOT, P2, LOC_WORK);
+
+    // Permanent P1 arena vision outside unit footprint (Map Revealer is NOT a detector)
+    boxLoc(LOC_WORK,  768, 700, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1024, 700, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1280, 700, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK,  768, 1140, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, 1280, 1140, 16); CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+
+    roundNum = 1;
+    pendingReset = 0;
+    populateArena();
+    sampleTelemetry();
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (pollKeyL() == 1) {
+        triggerReset();
+        sampleTelemetry();
+        return;
+    }
+
+    if (pendingReset > 0) {
+        if (pendingReset > 1) {
+            pendingReset -= 1;
+        } else {
+            pendingReset = 0;
+            roundNum += 1;
+            populateArena();
+        }
+        sampleTelemetry();
+        return;
+    }
+
+    sampleTelemetry();
+
+    if (phase == 0) {
+        roundAge += 1;
+        if (holdCount == MARINE_COUNT * 2 || roundAge >= MANUAL_HOLD_FALLBACK) {
+            setMutualAlliance(Enemy);
+            phase = 1;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                     200);
+    SetDeaths(P8, SetTo, phase,                    201);
+    SetDeaths(P8, SetTo, roundNum,                 202);
+    SetDeaths(P8, SetTo, leftMarinesAlive,         203);
+    SetDeaths(P8, SetTo, rightMarinesAlive,        204);
+    SetDeaths(P8, SetTo, leftLurkersAlive,         205);
+    SetDeaths(P8, SetTo, rightLurkersAlive,        206);
+    SetDeaths(P8, SetTo, leftLurkersDetected,      207);
+    SetDeaths(P8, SetTo, rightLurkersDetected,     208);
+    SetDeaths(P8, SetTo, leftLurkersPeakDetected,  209);
+    SetDeaths(P8, SetTo, rightLurkersPeakDetected, 210);
+    SetDeaths(P8, SetTo, leftOvlParasite,          211);
+    SetDeaths(P8, SetTo, rightOvlParasite,         212);
+    SetDeaths(P8, SetTo, rightLurkersParasite,     213);
+    SetDeaths(P8, SetTo, leftMarinesHpSum,         214);
+    SetDeaths(P8, SetTo, rightMarinesHpSum,        215);
+    SetDeaths(P8, SetTo, leftLurkersHpSum,         216);
+    SetDeaths(P8, SetTo, rightLurkersHpSum,        217);
+    SetDeaths(P8, SetTo, leftMarineShots,          218);
+    SetDeaths(P8, SetTo, rightMarineShotsBefore,   219);
+    SetDeaths(P8, SetTo, rightMarineShotsAfter,    220);
+    SetDeaths(P8, SetTo, ovlDriftMax,              221);
+    SetDeaths(P8, SetTo, ovlHpSum,                 222);
+    SetDeaths(P8, SetTo, parasiteHitTick,          223);
+    SetDeaths(P8, SetTo, firstRevealTick,          224);
+    SetDeaths(P8, SetTo, allRevealTick,            225);
+    SetDeaths(P8, SetTo, holdCount,                226);
+    SetDeaths(P8, SetTo, errors,                   227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 2) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == 4) {
+        hud.printfAt(9, "\x03Left (No Parasite): \x04{} Marines vs {} Lurkers | \x03Right (Betrayed!): \x07{} Marines Win \x04(0 Lurkers)",
+            leftMarinesAlive, leftLurkersAlive, rightMarinesAlive);
+    } else if (phase == 3) {
+        hud.printfAt(9, "\x03Left (0 Reveal): \x04{} Marines vs {} Lurkers | \x03Right (\x07{}/{} Revealed\x03): \x07{} Marines \x04vs {} Lurkers",
+            leftMarinesAlive, leftLurkersAlive, rightLurkersDetected, LURKER_COUNT, rightMarinesAlive, rightLurkersAlive);
+    } else if (phase == 2) {
+        hud.printfAt(9, "\x03Left (No Parasite): \x04{} Marines (0 Reveal) | \x03Right (\x07Overlord Parasited\x03): \x07Scanning Allies...",
+            leftMarinesAlive);
+    } else {
+        hud.printfAt(9, "\x03Left (0 Detectors): \x04{} Marines vs {} Lurkers | \x03Right (0 Detectors): \x04{} Marines vs {} Lurkers",
+            leftMarinesAlive, leftLurkersAlive, rightMarinesAlive, rightLurkersAlive);
+    }
+
+    hud.printAt(10, "\x07Parasite Enemy Overlord -> Exposes Ally Lurkers   \x04[L] Reset");
+    setcurpl(cp);
+}

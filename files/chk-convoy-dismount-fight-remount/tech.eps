@@ -1,0 +1,83 @@
+// A computer convoy that fights back. This file writes nothing to memory.
+//
+// The whole technique is seven stock triggers of Player 2 (computer), saved in map/base.scx.
+// "Convoy" and "Convoy Ground" are the same square around the ship. "Convoy Ground" has all air levels
+// switched off, so riders inside the ship are not counted there. "Clock" is a death counter of Player 2.
+//
+//   1 Follow : Always
+//                -> Move Location "Convoy" and "Convoy Ground" onto the Dropship, Clock +1
+//   2 Fight  : enemy in "Convoy", Marine in "Convoy Ground", Clock at least 12
+//                -> Order Marines in "Convoy Ground": attack to "Convoy Ground", Clock = 0
+//   3 Halt   : enemy in "Convoy", Marine in "Convoy Ground", Switch 1 cleared
+//                -> Order Dropship: move to "Convoy", set Switch 1
+//   4 Board  : no enemy in "Convoy", Dropship not at "Destination", Marine in "Convoy Ground", Clock at least 24
+//                -> Run AI Script "Enter Transport" at "Convoy Ground", Clock = 0
+//   5 Hold   : no enemy in "Convoy", Dropship not at "Destination", Marine in "Convoy Ground", Clock exactly 12
+//                -> Order Dropship: patrol to "Convoy"
+//   6 Depart : no enemy in "Convoy", Dropship not at "Destination", no Marine in "Convoy Ground", Clock at least 12
+//                -> Order Dropship: move to "Destination", clear Switch 1, Clock = 0
+//   7 Arrive : Dropship at "Destination", Marine in "Convoy Ground", Clock at least 12
+//                -> Order Marines in "Convoy Ground": attack to "Destination", Clock = 0
+//
+// There is no unload trigger. The game does that part:
+//   - A computer transport that is hit while it carries units starts to unload on the spot, whatever it was doing.
+//   - A computer transport that has nothing to do and no own building to fly to lets its riders out.
+//     That is why the ship patrols on the spot while the riders board, and why it unloads at the end.
+//   - Every rider that starts to board calls the ship once, and each call cancels a patrol. That is why
+//     Hold comes 12 frames after Board and not together with it.
+//   - Unloading does not brake the ship. Without Halt it drops its riders one by one all along the road.
+//     Halt interrupts the unloading only for a moment: the next hit, or the end of the short move, starts it again.
+//   - Order also moves the guard post of a computer unit, so nobody walks back to where the convoy started.
+//
+// Use it with
+//   - a computer player without buildings and without an AI script.
+//   - a "Convoy" square wider than the range of the attackers. If it is too small, trigger 6 sends the ship
+//     away while it is unloading.
+//   - a ship with enough hit points to live through the unloading, and ground it can unload on.
+
+const FIRST_UNIT = 0x628430;
+
+// Unit fields used by the read-only helpers below
+const U_NEXT   = 0x04;
+const U_HP     = 0x08;
+const U_SPRITE = 0x0C;
+const U_X      = 0x28;
+const U_Y      = 0x2A;
+const U_OWNER  = 0x4C;
+const U_ORDER  = 0x4D;
+const U_TYPE   = 0x64;
+const U_STATUS = 0xDC;
+
+const RIDING = 0x40;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + U_ORDER) == 0) return 0;
+    if (dwread(u + U_HP) == 0) return 0;
+    if (dwread(u + U_SPRITE) == 0) return 0;
+    return 1;
+}
+
+function isRiding(u) {
+    if (isAlive(u) == 0) return 0;
+    if (dwread(u + U_STATUS) & RIDING) return 1;
+    return 0;
+}
+
+function hpOf(u) {
+    if (isAlive(u) == 0) return 0;
+    return (dwread(u + U_HP) + 255) / 256;
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+// Larger of the horizontal and vertical distance from a unit to a point, in px
+function distTo(u, x, y) {
+    var dx = absDiff(wread(u + U_X), x);
+    var dy = absDiff(wread(u + U_Y), y);
+    if (dx >= dy) return dx;
+    return dy;
+}

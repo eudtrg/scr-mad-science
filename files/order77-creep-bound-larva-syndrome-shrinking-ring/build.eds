@@ -1,0 +1,8 @@
+[main]
+input: order77-creep-bound-larva-syndrome-shrinking-ring-base.scx
+output: order77-creep-bound-larva-syndrome-shrinking-ring.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

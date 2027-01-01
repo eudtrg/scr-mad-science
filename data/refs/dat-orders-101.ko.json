@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-101","table":"orders","index":101,"name":"Script (Starting Creep Growth)","does":"보조 오더를 Script (Spread Creep&Spawn Larva)(102)로 바꿔 크립 퍼뜨리기와 Larva 낳기를 시작시킴","ends":"한 번 돌고 바로 넘어감(AI 유닛은 Script (Computer)(156), 그 밖은 units.dat 복귀 명령)","runs":"9프레임마다"}

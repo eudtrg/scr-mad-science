@@ -1,0 +1,613 @@
+// 3-Act Interceptor Meridian & Singularity Showcase (Flat Jungle Meadow):
+//   [J] Act 1 (Standard Swarm)        : Stock collision box [8, 8, 7, 7].
+//       32 Interceptors from 4 Carriers scatter widely over both enemy flanks.
+//   [K] Act 2 (1px Vertical Meridian) : 4B clamp (L = 1024, R = 1023).
+//       All 32 Interceptors lock onto the dead-center 1px vertical line X = 1024,
+//       streaking up and down while firing horizontal long-range lasers into both
+//       left and right ground armies simultaneously.
+//   [L] Act 3 (1px Golden Singularity): 8B clamp (L = 1024, R = 1023, U = 900, D = 1115).
+//       All 32 Interceptors collapse into a single 1px aerial golden point (1024, 900),
+//       radiating 360-degree omnidirectional laser beams into a 12-unit surrounding ring.
+import tech as T;
+
+const LOC_WORK  = $L("Location 1");
+const LOC_ARENA = $L("Location 2");
+
+// Camera centered at (1024, 964):
+//   screen_x = world_x - 704  (safe x: 40..600 -> world_x 744..1304)
+//   screen_y = world_y - 772  (safe y: 28..248 -> world_y 800..1020)
+const CAM_X = 1024;
+const CAM_Y =  964;
+
+const MERIDIAN_X = 1024; // exact screen center X (screen_x = 320)
+const SING_X     = 1024; // exact screen center X (screen_x = 320)
+const SING_Y     =  902; // upper-mid battleground center (screen_y = 130)
+
+// Arena cleanup rectangle (strictly inside revealer perimeter & excluding off-screen anchors)
+const ARENA_L =  640;
+const ARENA_T =  704;
+const ARENA_R = 1440;
+const ARENA_B = 1184;
+
+const MODE_VANILLA     = 1; // [J]
+const MODE_MERIDIAN    = 2; // [K]
+const MODE_SINGULARITY = 3; // [L]
+
+// Unit & Order IDs (enemy targets are strictly ground-only, zero anti-air!)
+const UID_SIEGED_TANK =  30;
+const UID_TANK_TURRET =  31;
+const UID_CARRIER     =  72;
+const UID_INTERCEPTOR =  73;
+const UID_REVEALER    = 101;
+const UID_DEPOT       = 109;
+const UID_PYLON       = 156;
+
+const ORD_CARRIER_ATK =  53;
+const ORD_INTERCEPTOR =  64;
+const ORD_HOLD        = 107;
+
+const UPG_AIR_WEAPONS =  14; // Protoss Air Weapons (+1 dmg/level, +3 -> 9 dmg)
+const UPG_CARRIER_CAP =  43; // Carrier Capacity (4 -> 8 Interceptors)
+const STATUS_INV      = 0x04000000;
+
+// Logical engine addresses
+const FIRST_UNIT  = 0x628430;
+const FIRST_EMPTY = 0x628438;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const UPG_LEVEL   = 0x58D2B0;
+
+// Acts 1 & 2 symmetrical layout (all sprites 100% inside safe video_y 48..351, zero HUD/meridian overlap):
+//   4 Carriers parked in clean lower-left (sx=128/200) & lower-right (sx=440/512) pairs at sy=204,
+//   leaving a 172px-wide unobstructed central corridor for the 1px vertical meridian X = 1024 (sx = 320).
+const FLANK_CAR_X = [832, 904, 1144, 1216];
+const FLANK_CAR_Y = [976, 976,  976,  976];
+
+//   12 red ground-only enemies: 4 Sieged Tanks + 2 Supply Depots on each flank
+//   Left column x = 828 / 752 (196..272px west of X0=1024), Right column x = 1220 / 1296 (196..272px east)
+//   Tanks at sy = 52..148 (top sprite edge sy = 34, bottom = 164 -> clear of top bar & Carriers at sy = 204)
+//   Supply Depots (3x2) exact tile-aligned: X = 752 / 1296, Y = 864 / 928 (sy = 92 / 156, span 60..188)
+const FLANK_ENEMY_CNT = 12;
+const FLANK_ENEMY_UID = [
+     30,  30,  30,  30, 109, 109,
+     30,  30,  30,  30, 109, 109
+];
+const FLANK_ENEMY_X = [
+    828, 828, 828, 828, 752, 752,
+   1220,1220,1220,1220,1296,1296
+];
+const FLANK_ENEMY_Y = [
+    824, 856, 888, 920, 864, 928,
+    824, 856, 888, 920, 864, 928
+];
+// Sector target sweep orders per Carrier (re-targets next live enemy via Order 53 on kill)
+// Acts 1 & 2: Carriers 0,1 sweep Left flank (0..5), Carriers 2,3 sweep Right flank (6..11)
+const FLANK_SWEEP_0 = [0, 1, 2, 3, 4, 5];
+const FLANK_SWEEP_1 = [2, 3, 1, 0, 5, 4];
+const FLANK_SWEEP_2 = [8, 9, 7, 6, 11, 10];
+const FLANK_SWEEP_3 = [6, 7, 8, 9, 10, 11];
+
+// Act 3 360-degree ring layout around Singularity (1024, 902) (all sprites strictly inside sy = 32..230):
+//   4 Carriers symmetrically at the 4 outer corners (sx = 72 / 568, sy = 62 / 200)
+const RING_CAR_X = [776, 1272, 776, 1272];
+const RING_CAR_Y = [834,  834, 972,  972];
+
+//   12 Sieged Tanks at all 12 clock positions (rx = 180, ry = 76 around (1024, 902) -> sy = 54..206)
+const RING_ENEMY_CNT = 12;
+const RING_ENEMY_X = [
+   1024, 1114, 1180, 1204, 1180, 1114,
+   1024,  934,  868,  844,  868,  934
+];
+const RING_ENEMY_Y = [
+    826,  836,  864,  902,  940,  968,
+    978,  968,  940,  902,  864,  836
+];
+// Quadrant sweep per corner Carrier (NW, NE, SW, SE -> 360-deg coverage)
+const RING_SWEEP_0 = [10, 11, 9, 0, 8, 1, 7, 2, 6, 3, 5, 4];
+const RING_SWEEP_1 = [2, 1, 3, 0, 4, 11, 5, 10, 6, 9, 7, 8];
+const RING_SWEEP_2 = [8, 7, 9, 6, 10, 5, 11, 4, 0, 3, 1, 2];
+const RING_SWEEP_3 = [4, 5, 3, 6, 2, 7, 1, 8, 0, 9, 11, 10];
+
+const VK_KEYS = [0x4A, 0x4B, 0x4C]; // [J], [K], [L]
+const INPUT   = Db(8);
+const keyDown = EUDArray(3);
+const hud     = StringBuffer(1024);
+
+// Active actor pools
+const carriers  = EUDArray(4);
+const carTarget = EUDArray(4);
+const enemies   = EUDArray(16);
+var enemyCount    = 0;
+var initialTotHp  = 0;
+
+// Stage state machine
+var tick         = 0;
+var mode         = MODE_VANILLA;
+var sceneAge     = 0;
+var ready        = 0;
+var request      = 0;
+var pendingSetup = 0;
+var loadDelay    = 0;
+var launchDelay  = 0;
+var errors       = 0;
+
+// Live per-frame metrics
+var airborneCount = 0;
+var curSpanX      = 0;
+var curSpanY      = 0;
+var curKills      = 0;
+var curDmg        = 0;
+
+// Act 1 ([J] Vanilla) latched verification metrics
+var a1MaxAirborne = 0;
+var a1PeakSpanX   = 0;
+var a1Kills       = 0;
+var a1Dmg         = 0;
+
+// Act 2 ([K] Meridian) latched verification metrics
+var a2MaxAirborne    = 0;
+var a2MinSpanX       = 9999;
+var a2SettledMaxSpanX = 0;
+var a2PeakSpanY      = 0;
+var a2Kills          = 0;
+var a2Dmg            = 0;
+
+// Act 3 ([L] Singularity) latched verification metrics
+var a3MaxAirborne     = 0;
+var a3SettledMaxSpanX = 0;
+var a3SettledMaxSpanY = 0;
+var a3Kills           = 0;
+var a3Dmg             = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_WORK, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_WORK);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    setBox(LOC_WORK, x, y, 8);
+    var u = dwread(FIRST_EMPTY);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(FIRST_EMPTY) == u) {
+        errors += 1;
+        return 0;
+    }
+    var curUid = wread(u + 0x64);
+    if (uid == UID_SIEGED_TANK && curUid == UID_TANK_TURRET) {
+        u = dwread(u + 0x70);
+    }
+    if (u == 0 || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function spawnInv(uid, owner, x, y) {
+    var u = spawnUnit(uid, owner, x, y);
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INV);
+    return u;
+}
+
+function issueAttackUnit(u, tgt) {
+    if (T.isAlive(u) == 0 || T.isAlive(tgt) == 0) return;
+    wwrite(u + 0x58, T.getX(tgt));
+    wwrite(u + 0x5A, T.getY(tgt));
+    dwwrite(u + 0x5C, tgt);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x4D, ORD_CARRIER_ATK);
+}
+
+// Synchronized key bridge via unused P6/P7/P8 alliance bits (values 1..3).
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 10;
+    links |= ((n >> 1) & 1) << 12;
+    links |= ((n >> 2) & 1) << 14;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 3; k++) {
+            if (bread(KEYS + VK_KEYS[k]) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 5) & 1)
+          + ((bread(ALLIES + 6) & 1) * 2)
+          + ((bread(ALLIES + 7) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 5, 0);
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        request = n;
+    }
+}
+
+function pickSectorTarget(c) {
+    if (mode == MODE_SINGULARITY) {
+        for (var i = 0; i < 12; i++) {
+            var idx = 0;
+            if (c == 0)      idx = RING_SWEEP_0[i];
+            else if (c == 1) idx = RING_SWEEP_1[i];
+            else if (c == 2) idx = RING_SWEEP_2[i];
+            else             idx = RING_SWEEP_3[i];
+            var eu = enemies[idx];
+            if (T.isAlive(eu) != 0) return eu;
+        }
+        return 0;
+    }
+    for (var j = 0; j < 6; j++) {
+        var fidx = 0;
+        if (c == 0)      fidx = FLANK_SWEEP_0[j];
+        else if (c == 1) fidx = FLANK_SWEEP_1[j];
+        else if (c == 2) fidx = FLANK_SWEEP_2[j];
+        else             fidx = FLANK_SWEEP_3[j];
+        var feu = enemies[fidx];
+        if (T.isAlive(feu) != 0) return feu;
+    }
+    return 0;
+}
+
+function retargetCarriers() {
+    for (var c = 0; c < 4; c++) {
+        var car = carriers[c];
+        if (T.isAlive(car) == 0) continue;
+        var tgt = carTarget[c];
+        if (T.isAlive(tgt) == 0) {
+            var nxt = pickSectorTarget(c);
+            carTarget[c] = nxt;
+            if (nxt != 0) issueAttackUnit(car, nxt);
+        }
+    }
+}
+
+function clearArena() {
+    // Always restore stock dim73 before cleanup/spawning
+    T.restoreStock();
+    // Remove all Interceptors map-wide (meridian strafers can travel far north/south)
+    RemoveUnit(UID_INTERCEPTOR, P1);
+    setloc(LOC_ARENA, ARENA_L, ARENA_T, ARENA_R, ARENA_B);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_ARENA, P2);
+    for (var i = 0; i < 4; i++) {
+        carriers[i]  = 0;
+        carTarget[i] = 0;
+    }
+    for (var j = 0; j < 16; j++) enemies[j] = 0;
+    enemyCount   = 0;
+    initialTotHp = 0;
+}
+
+function beginScene(nextMode) {
+    mode          = nextMode;
+    ready         = 0;
+    sceneAge      = 0;
+    airborneCount = 0;
+    curSpanX      = 0;
+    curSpanY      = 0;
+    curKills      = 0;
+    curDmg        = 0;
+    loadDelay     = 0;
+    launchDelay   = 0;
+
+    clearArena();
+    pendingSetup = 2;
+    aimCamera();
+}
+
+function spawnCarriers() {
+    // Spawn Carriers under stock dim73 before enemies exist
+    for (var i = 0; i < 4; i++) {
+        if (mode == MODE_SINGULARITY) {
+            carriers[i] = spawnUnit(UID_CARRIER, P1, RING_CAR_X[i], RING_CAR_Y[i]);
+        } else {
+            carriers[i] = spawnUnit(UID_CARRIER, P1, FLANK_CAR_X[i], FLANK_CAR_Y[i]);
+        }
+        if (carriers[i] != 0) {
+            dwwrite(carriers[i] + 0xDC, dwread(carriers[i] + 0xDC) | STATUS_INV);
+        }
+    }
+    loadDelay = 1;
+    aimCamera();
+}
+
+function loadHangars() {
+    // Stock dim73 MUST still be active so all 32 Interceptors create cleanly in hangars
+    setloc(LOC_ARENA, ARENA_L, ARENA_T, ARENA_R, ARENA_B);
+    ModifyUnitHangarCount(8, All, UID_CARRIER, P1, LOC_ARENA);
+    launchDelay = 1;
+}
+
+function armAndSpawnEnemies() {
+    // Apply dim73 BEFORE any Carrier launches so state 0 snaps straight to meridian/singularity!
+    if (mode == MODE_VANILLA) {
+        T.restoreStock();
+    } else if (mode == MODE_MERIDIAN) {
+        T.applyMeridian(MERIDIAN_X);
+    } else {
+        T.applySingularity(SING_X, SING_Y);
+    }
+
+    var totHp = 0;
+    if (mode == MODE_SINGULARITY) {
+        enemyCount = RING_ENEMY_CNT;
+        for (var i = 0; i < RING_ENEMY_CNT; i++) {
+            var u = spawnUnit(UID_SIEGED_TANK, P2, RING_ENEMY_X[i], RING_ENEMY_Y[i]);
+            enemies[i] = u;
+            if (u != 0) {
+                dwwrite(u + 0x08, 64 * 256);
+                totHp += 64;
+            }
+        }
+    } else {
+        enemyCount = FLANK_ENEMY_CNT;
+        for (var j = 0; j < FLANK_ENEMY_CNT; j++) {
+            var uid = FLANK_ENEMY_UID[j];
+            var eu  = spawnUnit(uid, P2, FLANK_ENEMY_X[j], FLANK_ENEMY_Y[j]);
+            enemies[j] = eu;
+            if (eu != 0) {
+                if (uid == UID_SIEGED_TANK) {
+                    dwwrite(eu + 0x08, 40 * 256);
+                    totHp += 40;
+                } else {
+                    dwwrite(eu + 0x08, 360 * 256);
+                    totHp += 360;
+                }
+            }
+        }
+    }
+    for (var c = 0; c < 4; c++) {
+        var initTgt = pickSectorTarget(c);
+        carTarget[c] = initTgt;
+        if (initTgt != 0) issueAttackUnit(carriers[c], initTgt);
+    }
+
+    initialTotHp = totHp;
+    sceneAge     = 0;
+    ready        = 1;
+    aimCamera();
+}
+
+function sampleTelemetry() {
+    // Scan all airborne P1 Interceptors across active unit list
+    var cnt  = 0;
+    var minX = 9999;
+    var maxX = 0;
+    var minY = 9999;
+    var maxY = 0;
+
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == UID_INTERCEPTOR && bread(u + 0x4C) == 0) {
+            if (T.isAlive(u) != 0 && T.isHidden(u) == 0) {
+                var ix = T.getX(u);
+                var iy = T.getY(u);
+                cnt += 1;
+                if (ix < minX) minX = ix;
+                if (ix > maxX) maxX = ix;
+                if (iy < minY) minY = iy;
+                if (iy > maxY) maxY = iy;
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+
+    airborneCount = cnt;
+    if (cnt >= 2) {
+        curSpanX = maxX - minX;
+        curSpanY = maxY - minY;
+    } else {
+        curSpanX = 0;
+        curSpanY = 0;
+    }
+
+    // Count enemy kills and cumulative damage
+    var aliveCnt = 0;
+    var curHpSum = 0;
+    for (var i = 0; i < enemyCount; i++) {
+        var e = enemies[i];
+        if (T.isAlive(e) != 0) {
+            aliveCnt += 1;
+            curHpSum += T.getHp(e);
+        }
+    }
+    if (enemyCount >= aliveCnt) curKills = enemyCount - aliveCnt;
+    else                        curKills = 0;
+    if (initialTotHp >= curHpSum) curDmg = initialTotHp - curHpSum;
+    else                          curDmg = 0;
+
+    // Latch per-act proof metrics
+    if (mode == MODE_VANILLA) {
+        if (cnt > a1MaxAirborne) a1MaxAirborne = cnt;
+        if (cnt >= 12 && curSpanX > a1PeakSpanX) a1PeakSpanX = curSpanX;
+        if (curKills > a1Kills) a1Kills = curKills;
+        if (curDmg > a1Dmg)     a1Dmg   = curDmg;
+    } else if (mode == MODE_MERIDIAN) {
+        if (cnt > a2MaxAirborne) a2MaxAirborne = cnt;
+        if (cnt >= 16) {
+            if (curSpanX < a2MinSpanX) a2MinSpanX = curSpanX;
+            if (curSpanY > a2PeakSpanY) a2PeakSpanY = curSpanY;
+        }
+        if (cnt >= 24 && sceneAge >= 55) {
+            if (curSpanX > a2SettledMaxSpanX) a2SettledMaxSpanX = curSpanX;
+        }
+        if (curKills > a2Kills) a2Kills = curKills;
+        if (curDmg > a2Dmg)     a2Dmg   = curDmg;
+    } else {
+        if (cnt > a3MaxAirborne) a3MaxAirborne = cnt;
+        if (cnt >= 24 && sceneAge >= 65) {
+            if (curSpanX > a3SettledMaxSpanX) a3SettledMaxSpanX = curSpanX;
+            if (curSpanY > a3SettledMaxSpanY) a3SettledMaxSpanY = curSpanY;
+        }
+        if (curKills > a3Kills) a3Kills = curKills;
+        if (curDmg > a3Dmg)     a3Dmg   = curDmg;
+    }
+}
+
+function initStage() {
+    T.saveStock();
+    T.restoreStock();
+
+    for (var p = 0; p < 6; p++) {
+        RemoveUnit("(any unit)", p);
+    }
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    bwrite(ALLIES + 5, 0);
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+
+    // Enable Carrier Capacity (8 Interceptors per Carrier x 4 = 32) & Protoss Air Weapons +3
+    bwrite(UPG_LEVEL + UPG_CARRIER_CAP, 1);
+    bwrite(UPG_LEVEL + UPG_AIR_WEAPONS, 3);
+
+    // Off-screen invincible supply & keep-alive anchors
+    for (var d = 0; d < 6; d++) {
+        spawnInv(UID_DEPOT, P1, 128 + d * 96, 160);
+    }
+    spawnInv(UID_PYLON, P2, 768, 160);
+
+    // Off-stage Map Revealers strictly outside arena cleanup rectangle
+    for (var vp = 0; vp < 2; vp++) {
+        setBox(LOC_WORK,  768,  664, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, vp);
+        setBox(LOC_WORK, 1024,  664, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, vp);
+        setBox(LOC_WORK, 1280,  664, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, vp);
+        setBox(LOC_WORK,  768, 1256, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, vp);
+        setBox(LOC_WORK, 1024, 1256, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, vp);
+        setBox(LOC_WORK, 1280, 1256, 16); CreateUnit(1, UID_REVEALER, LOC_WORK, vp);
+    }
+
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 4) {
+        beginScene(MODE_VANILLA);
+        return;
+    }
+
+    if (request != 0) {
+        var cmd = request;
+        request = 0;
+        if (cmd == MODE_VANILLA) {
+            beginScene(MODE_VANILLA);
+            return;
+        } else if (cmd == MODE_MERIDIAN) {
+            beginScene(MODE_MERIDIAN);
+            return;
+        } else if (cmd == MODE_SINGULARITY) {
+            beginScene(MODE_SINGULARITY);
+            return;
+        }
+    }
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) spawnCarriers();
+        return;
+    }
+
+    if (loadDelay > 0) {
+        loadDelay -= 1;
+        if (loadDelay == 0) loadHangars();
+        return;
+    }
+
+    if (launchDelay > 0) {
+        launchDelay -= 1;
+        if (launchDelay == 0) armAndSpawnEnemies();
+        return;
+    }
+
+    if (ready != 0) {
+        sceneAge += 1;
+        retargetCarriers();
+        sampleTelemetry();
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,              200);
+    SetDeaths(P8, SetTo, mode,              201);
+    SetDeaths(P8, SetTo, ready,             202);
+    SetDeaths(P8, SetTo, airborneCount,     203);
+    SetDeaths(P8, SetTo, curSpanX,          204);
+    SetDeaths(P8, SetTo, curSpanY,          205);
+    SetDeaths(P8, SetTo, curKills,          206);
+    SetDeaths(P8, SetTo, curDmg,            207);
+    SetDeaths(P8, SetTo, T.getDimL(),       208);
+    SetDeaths(P8, SetTo, T.getDimU(),       209);
+    SetDeaths(P8, SetTo, T.getDimR(),       210);
+    SetDeaths(P8, SetTo, T.getDimD(),       211);
+    SetDeaths(P8, SetTo, a1MaxAirborne,     212);
+    SetDeaths(P8, SetTo, a1PeakSpanX,       213);
+    SetDeaths(P8, SetTo, a1Kills,           214);
+    SetDeaths(P8, SetTo, a1Dmg,             215);
+    SetDeaths(P8, SetTo, a2MaxAirborne,     216);
+    SetDeaths(P8, SetTo, a2MinSpanX,        217);
+    SetDeaths(P8, SetTo, a2SettledMaxSpanX, 218);
+    SetDeaths(P8, SetTo, a2PeakSpanY,       219);
+    SetDeaths(P8, SetTo, a2Kills,           220);
+    SetDeaths(P8, SetTo, a2Dmg,             221);
+    SetDeaths(P8, SetTo, a3MaxAirborne,     222);
+    SetDeaths(P8, SetTo, a3SettledMaxSpanX, 223);
+    SetDeaths(P8, SetTo, a3SettledMaxSpanY, 224);
+    SetDeaths(P8, SetTo, a3Kills,           225);
+    SetDeaths(P8, SetTo, a3Dmg,             226);
+    SetDeaths(P8, SetTo, errors,            227);
+}
+
+function drawHud() {
+    observe();
+    if (tick < 4) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (mode == MODE_VANILLA) {
+        hud.printfAt(9, "\x03Interceptor Strafe: \x07Standard Swarm\x04 | Spread: {}x{}px | Kills: {}",
+            curSpanX, curSpanY, curKills);
+        hud.printAt(10, "\x07[J] Standard Swarm   \x04[K] 1px Vertical Meridian   \x04[L] 1px Golden Singularity");
+    } else if (mode == MODE_MERIDIAN) {
+        hud.printfAt(9, "\x03Interceptor Strafe: \x071px Vertical Meridian\x04 | Spread: {}x{}px | Kills: {}",
+            curSpanX, curSpanY, curKills);
+        hud.printAt(10, "\x04[J] Standard Swarm   \x07[K] 1px Vertical Meridian   \x04[L] 1px Golden Singularity");
+    } else {
+        hud.printfAt(9, "\x03Interceptor Strafe: \x071px Golden Singularity\x04 | Spread: {}x{}px | Kills: {}",
+            curSpanX, curSpanY, curKills);
+        hud.printAt(10, "\x04[J] Standard Swarm   \x04[K] 1px Vertical Meridian   \x07[L] 1px Golden Singularity");
+    }
+
+    setcurpl(cp);
+}

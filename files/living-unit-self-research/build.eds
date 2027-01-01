@@ -1,0 +1,8 @@
+[main]
+input: living-unit-self-research-base.scx
+output: living-unit-self-research.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

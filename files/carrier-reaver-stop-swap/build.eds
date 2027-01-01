@@ -1,0 +1,8 @@
+[main]
+input: carrier-reaver-stop-swap-base.scx
+output: carrier-reaver-stop-swap.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

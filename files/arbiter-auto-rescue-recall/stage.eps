@@ -1,0 +1,213 @@
+import tech as T;
+
+const OPEN = 36;
+const READY = 14;
+var second;
+var finished;
+var viewX;
+var viewY;
+var maxCY;
+var maxRY;
+var t;
+var a;
+var c;
+var r;
+var cs;
+var rs;
+var lostC;
+var lostR;
+var cast;
+var saved;
+var paid;
+
+function spawn(id, p, x, y) {
+    setloc(1,x,y,x,y);
+    const u = dwread(0x628438);
+    CreateUnit(1,id,1,p);
+    return u;
+}
+
+function guard(state) {
+    SetInvincibility(state,72,P1,64);
+    SetInvincibility(state,83,P1,64);
+    SetInvincibility(state,124,P2,64);
+    SetInvincibility(state,146,P2,64);
+}
+
+function deploy() {
+    c = spawn(72,P1,1152,960);
+    r = spawn(83,P1,1152,1016);
+    ModifyUnitHitPoints(All,72,P1,64,65);
+    ModifyUnitHitPoints(All,83,P1,64,75);
+    ModifyUnitHangarCount(2,All,83,P1,64);
+    guard(Enable);
+}
+
+function arena() {
+    setloc(1,1024,992,1024,992);
+    CenterView(1);
+    spawn(156,P1,160,160);
+    spawn(156,P1,256,160);
+    spawn(156,P1,352,160);
+    // 전선이 비는 동안에도 포대에 시야를 유지한다.
+    spawn(101,P1,1280,992);
+    a = spawn(71,P1,816,896);
+    ModifyUnitEnergy(All,71,P1,64,100);
+    spawn(124,P2,1280,896);
+    spawn(124,P2,1280,960);
+    spawn(124,P2,1280,1120);
+    spawn(146,P2,1296,1040);
+    deploy();
+}
+
+function alive(u, id) {
+    if (u == 0 || wread(u+0x64) != id || bread(u+0x4C) != 0) return 0;
+    if (dwread(u+8) == 0 || dwread(u+12) == 0 || bread(u+0x4D) == 0) return 0;
+    return 1;
+}
+
+function observe() {
+    const ord = bread(a+0x4D);
+    const energy = wread(a+0xA2)/256;
+    const ca = alive(c,72);
+    const ra = alive(r,83);
+    cs = ca ? dwread(c+0x60)/256 : 0;
+    rs = ra ? dwread(r+0x60)/256 : 0;
+    if (!second) {
+        if (ord == 137 || energy < 250) SetDeaths(P8,SetTo,1,203);
+        if (!ca && !lostC && Deaths(P1,AtLeast,1,72)) {
+            lostC = t;
+            SetDeaths(P8,SetTo,t,201);
+        }
+        if (!ra && !lostR && Deaths(P1,AtLeast,1,83)) {
+            lostR = t;
+            SetDeaths(P8,SetTo,t,202);
+        }
+        return;
+    }
+    if (ca && ra && cs > 10 && rs > 10) SetDeaths(P8,SetTo,1,224);
+    if (ca && ra && cs <= 10 && rs <= 10 && dwread(c+0x5C) && dwread(r+0x5C)) {
+        SetDeaths(P8,SetTo,1,225);
+    }
+    if (ord == 160) SetDeaths(P8,SetTo,1,204);
+    if (ord == 137 && cast == 0) {
+        cast = t;
+        SetDeaths(P8,SetTo,t,205);
+        SetDeaths(P8,SetTo,cs,206);
+        SetDeaths(P8,SetTo,rs,207);
+        SetDeaths(P8,SetTo,wread(c+0x28),208);
+        SetDeaths(P8,SetTo,wread(r+0x28),209);
+    }
+    if (energy < 250 && paid == 0) {
+        paid = energy;
+        SetDeaths(P8,SetTo,energy,210);
+    }
+    if (cast && ca && ra && wread(c+0x28) < 960 && wread(r+0x28) < 960) {
+        if (saved == 0) {
+            saved = t;
+            SetDeaths(P8,SetTo,wread(a+0x2A)-viewY,180);
+            SetDeaths(P8,SetTo,wread(c+0x2A)-viewY,181);
+            SetDeaths(P8,SetTo,wread(r+0x2A)-viewY,182);
+            SetDeaths(P8,SetTo,t,211);
+            SetDeaths(P8,SetTo,t-cast,226);
+            SetDeaths(P8,SetTo,wread(a+0x28),227);
+            SetDeaths(P8,SetTo,wread(c+0x28),212);
+            SetDeaths(P8,SetTo,wread(r+0x28),213);
+        }
+    }
+}
+
+function hud() {
+    const mana = wread(a+0xA2)/256;
+    if (!second) {
+        printAt(9, "\x03[1/2] \x04원판  |  조작 0회    \x03아비터 {} / 250", mana);
+        if (lostC && lostR) {
+            printAt(10, "\x03캐리어와 리버 모두 파괴    \x04같은 전투를 다시 봅니다");
+        } else {
+            printAt(10, "\x04실드   캐리어 \x03{}   \x04리버 \x03{}    \x04자동 리콜 꺼짐", cs, rs);
+        }
+    } else {
+        printAt(9, "\x07[2/2] \x042바이트 자동 리콜  |  조작 0회    \x03아비터 {} / 250", mana);
+        if (saved) {
+            printAt(10, "\x07후방 구출 2/2   \x04남은 체력   캐리어 \x03{}   \x04리버 \x03{}", dwread(c+8)/256, dwread(r+8)/256);
+        } else if (cast) {
+            printAt(10, "\x07리콜 시전 중    \x04실드   캐리어 \x03{}   \x04리버 \x03{}", cs, rs);
+        } else {
+            printAt(10, "\x04실드   캐리어 \x03{}   \x04리버 \x03{}    \x0710 이하가 되면 자동 리콜", cs, rs);
+        }
+    }
+}
+
+function step() {
+    if (finished) return;
+    t++;
+    if (t == 1) arena();
+    // 화면 원점은 검증에만 사용한다.
+    if (t == 2) {
+        viewX = dwread(0x62848C);
+        viewY = dwread(0x6284A8);
+        SetDeaths(P8,SetTo,viewX,183);
+        SetDeaths(P8,SetTo,viewY,184);
+    }
+    if (t > 2 && (viewX != dwread(0x62848C) || viewY != dwread(0x6284A8))) {
+        SetDeaths(P8,SetTo,t,185);
+    }
+    ModifyUnitHitPoints(All,124,P2,64,100);
+    ModifyUnitHitPoints(All,146,P2,64,100);
+    if (!(Command(P2,Exactly,3,124) && Command(P2,Exactly,1,146) && Command(P1,Exactly,3,156))) {
+        SetDeaths(P8,Add,1,186);
+    }
+    if (!second && lostC && lostR && t >= lostC+28 && t >= lostR+28) {
+        second = t;
+        const lastLoss = lostC > lostR ? lostC : lostR;
+        SetDeaths(P8,SetTo,t-lastLoss,193);
+        SetDeaths(P8,SetTo,t,187);
+        T.enable();
+        // 같은 틱에 소유권을 돌려 기존 아비터가 새 대기 명령을 읽게 한다.
+        GiveUnits(All,71,P1,64,P8);
+        GiveUnits(All,71,P8,64,P1);
+        deploy();
+        SetDeaths(P8,SetTo,bread(0x57EEE8),214);
+        SetDeaths(P8,SetTo,wread(a+0xA2)/256,215);
+        SetDeaths(P8,SetTo,bread(0x662EE7),216);
+        SetDeaths(P8,SetTo,bread(0x6648DF),217);
+        SetDeaths(P8,SetTo,bread(0x58CF44+21),218);
+    }
+    if (t == OPEN || (second && t == second+READY)) guard(Disable);
+    // 포대가 캐리어를 먼저 조준한 뒤 두 막에서 같은 시점에 인터셉터를 보충한다.
+    if (t == OPEN+28 || (second && t == second+READY+28)) {
+        ModifyUnitHangarCount(1,All,72,P1,64);
+    }
+    observe();
+    if (t == OPEN) {
+        SetDeaths(P8,SetTo,cs,188);
+        SetDeaths(P8,SetTo,rs,189);
+    }
+    if (second && t == second+READY) {
+        SetDeaths(P8,SetTo,cs,190);
+        SetDeaths(P8,SetTo,rs,191);
+    }
+    if (saved) {
+        const cy = wread(c+0x2A)-viewY;
+        const ry = wread(r+0x2A)-viewY;
+        if (cy > maxCY) maxCY = cy;
+        if (ry > maxRY) maxRY = ry;
+        SetDeaths(P8,SetTo,maxCY,194);
+        SetDeaths(P8,SetTo,maxRY,195);
+        SetDeaths(P8,SetTo,cy,196);
+        SetDeaths(P8,SetTo,ry,197);
+    }
+    hud();
+    // 예외 경로에서도 두 바이트를 복원한다. 정상 종료 신호는 구출 후에만 보낸다.
+    if ((saved && t == saved+48) || t == 480) {
+        finished = 1;
+        SetDeaths(P8,SetTo,t-saved,192);
+        if (second) SetDeaths(P8,SetTo,T.restore(),219);
+        SetDeaths(P8,SetTo,alive(c,72),220);
+        SetDeaths(P8,SetTo,alive(r,83),221);
+        SetDeaths(P8,SetTo,wread(c+0x28),222);
+        SetDeaths(P8,SetTo,wread(r+0x28),223);
+    }
+    SetDeaths(P8,SetTo,t,200);
+    if (finished && saved) SetDeaths(P8,SetTo,t,199);
+}

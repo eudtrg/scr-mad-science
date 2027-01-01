@@ -1,0 +1,115 @@
+// Mortal Nuclear Missile: 1-byte unit trait patch, zero per-frame writes.
+//
+// In stock StarCraft: Remastered, Nuclear Missile (unit 14) carries the unit-type
+// Invincible trait bit (0x20000000) in the top byte of its trait flags (0x38).
+// Clearing that single bit once at startup (0x38 -> 0x18) before any silo trains
+// a warhead causes every launched Nuclear Missile to spawn completely mortal
+// (runtime status bit 0x04000000 clear) with 100 HP and air-targetable flyer flags.
+//
+// The stage sets up four encounters. Each spell still has its own target requirements.
+//   1. The combined air defense (Missile Turrets, Goliaths, Marines) intercepts a
+//      descending missile. The stage separately checks base and defender health.
+//   2. Arbiter Stasis Field freezes a descending missile. Manual verification waits
+//      for natural thaw and records the delayed airburst position and inclusive
+//      tick count. It does not measure damage to nearby ground units.
+//   3. Arbiter Recall captures the player's own rising missile. The stage checks
+//      its return to order 188, survival, two Hallucinations and Defensive Matrix.
+//   4. Dark Archon Mind Control transfers the descending enemy missile to the player.
+//      Its launch order (125) ends and the missile returns to order 188 in this scene.
+
+const UID_NUKE          = 14;
+const NUKE_TRAIT_TOP    = 0x6640BB;   // Top byte of units.dat[22][14] (0x664080 + 14*4 + 3)
+const STOCK_TRAIT_TOP   = 0x38;       // Stock flags with Invincible bit (0x20) set
+const MORTAL_MASK_BYTE  = 0xDF;       // 0x38 -> 0x18 (clear 0x20 bit)
+
+const STATUS_INVINCIBLE = 0x04000000;
+const STATUS_HALLUC     = 0x40000000;
+
+var savedTopByte = STOCK_TRAIT_TOP;
+var patched      = 0;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Clear the single Invincible trait bit on Nuclear Missile (0x38 -> 0x18).
+function enableMortalNuke() {
+    if (patched == 0) {
+        savedTopByte = bread(NUKE_TRAIT_TOP);
+    }
+    bwrite(NUKE_TRAIT_TOP, savedTopByte & MORTAL_MASK_BYTE);
+    patched = 1;
+    return 1;
+}
+
+// Restore the original stock byte (0x38) cleanly.
+function restoreMortalNuke() {
+    bwrite(NUKE_TRAIT_TOP, savedTopByte);
+    patched = 0;
+    return 1;
+}
+
+function getTraitTopByte() {
+    return bread(NUKE_TRAIT_TOP);
+}
+
+function isMortalNukeEnabled() {
+    if ((bread(NUKE_TRAIT_TOP) & 0x20) == 0) return 1;
+    return 0;
+}
+
+function isUnitMortal(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_INVINCIBLE) == 0) return 1;
+    return 0;
+}
+
+function isHallucination(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & STATUS_HALLUC) != 0) return 1;
+    return 0;
+}
+
+function getOrder(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x4D);
+}
+
+function getOrderState(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x4E);
+}
+
+function getOwner(u) {
+    if (!isAliveUnit(u)) return 255;
+    return bread(u + 0x4C);
+}
+
+function getStasisTimer(u) {
+    if (!isAliveUnit(u)) return 0;
+    return bread(u + 0x119);
+}
+
+function getDMatrixHp(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x112) >> 8;
+}
+
+function getHp(u) {
+    if (!isAliveUnit(u)) return 0;
+    return dwread(u + 0x08) >> 8;
+}
+
+function getX(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x28);
+}
+
+function getY(u) {
+    if (!isAliveUnit(u)) return 0;
+    return wread(u + 0x2A);
+}

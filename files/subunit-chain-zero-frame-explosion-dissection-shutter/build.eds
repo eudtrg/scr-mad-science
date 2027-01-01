@@ -1,0 +1,8 @@
+[main]
+input: subunit-chain-zero-frame-explosion-dissection-shutter-base.scx
+output: subunit-chain-zero-frame-explosion-dissection-shutter.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

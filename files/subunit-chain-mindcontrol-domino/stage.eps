@@ -1,0 +1,842 @@
+// Twin Red Fortress Showcase: Subunit-Chain Recursive Deletion vs Mind Control Mutiny
+//
+// Layout (Ashworld dark volcanic flat ground, exact left/right mirror across x = 1024):
+//   - Left Red Fortress  : 1 lone front Siege Tank (U0_L) linked via turret +0x70 to
+//                          16 Red Dragoons in two staggered concentric octagons -> off-screen P2 Pylon.
+//                          Center holds a giant unlinked Red Torrasque Boss.
+//   - Right Red Fortress : Exact mirror (U0_R -> 16 Red Dragoons -> off-screen P2 Pylon)
+//                          surrounding a giant unlinked Red Torrasque Boss.
+//   - Center Blue Force  : 5 Blue Marines (lower-left) + 1 Blue Dark Archon (lower-right, 200 energy).
+//
+// Interactive 2-Act Contrast:
+//   - Act 1 (Left)  : Focus-fire Left Front Siege Tank -> 1-tick recursive vanish of all 16 Dragoons;
+//                     Left Boss stands completely alone in the empty volcanic clearing.
+//   - Act 2 (Right) : Cast 1 Mind Control on Right Front Siege Tank -> 1-tick recursive flip of all
+//                     16 Dragoons to bright Blue -> 16-way 360-degree plasma crossfire executes Right Boss!
+//   - [J] Auto Demo : Automated replay of Act 1 + Act 2.
+//   - [L] Reset     : Cleanly unlinks chains, restores unit flags, and rebuilds both fortresses.
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+
+// Camera centered so both fortresses + front tanks + Blue strike force fit inside video_y=[42..380].
+// screen_x = x - 704, screen_y = y - 792
+const CAM_X = 1024;
+const CAM_Y = 984;
+
+// Unit IDs
+const UID_MARINE      = 0;
+const UID_TANK        = 5;
+const UID_TANK_TURRET = 6;
+const UID_OVERLORD    = 42;
+const UID_TORRASQUE   = 48;
+const UID_DARK_ARCHON = 63;
+const UID_DRAGOON     = 66;
+const UID_REVEALER    = 101;
+const UID_DEPOT       = 109;
+const UID_NEXUS       = 154;
+const UID_PYLON       = 156;
+
+// Orders
+const ORD_MOVE         = 6;
+const ORD_ATTACK_UNIT  = 10;
+const ORD_ATTACK_MOVE  = 14;
+const ORD_HOLD         = 107;
+const ORD_MIND_CONTROL = 182;
+
+// Logical engine addresses
+const NEXT_UNIT      = 0x628438;
+const ALLIES         = 0x58D634;
+const KEYS           = 0x596A18;
+const PLAYER_TYPE    = 0x57EEE8; // Player struct +0x08 (stride 36B): 2 = Human
+const TECH_BW_AVAIL  = 0x58F050; // 12 x 20B (techs 24..43)
+const TECH_BW_DONE   = 0x58F140; // 12 x 20B (techs 24..43)
+const UPG_SC_LEVEL   = 0x58D2B0; // 12 x 46B (upgrades 0..45)
+
+const TECH_MC_IDX     = 3;  // Tech 27 (Mind Control) = 27 - 24
+const UPG_SINGULARITY = 33; // Singularity Charge (+2 Dragoon range)
+
+const FLAG_INVINCIBLE = 0x04000000;
+const FLAG_CAN_MOVE   = 0x00020000;
+const FULL_ENERGY     = 200 * 256;
+const FRONT_TANK_HP   = 140 * 256; // crisp ~2.8s focus-fire kill by 5 Blue Marines
+const DRAGOON_HP      = 100 * 256;
+const BOSS_HP         = 850 * 256; // ~4.2s (4 full 16-way plasma volleys) blazing crossfire execution!
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT           = 0;
+const PHASE_SETUP          = 1;
+const PHASE_READY          = 2;
+const PHASE_ACT1_DONE      = 3;
+const PHASE_ACT2_CROSSFIRE = 4;
+const PHASE_DONE           = 5;
+
+const CHAIN_LEN = 16; // 8 inner + 8 outer staggered Dragoons
+
+// Left Star Fortress around Left Boss (816, 928) -> screen (112, 136)
+//   Indices 0..7  : Inner octagon (rx=66, ry=60, 0..315 deg — safely outside Torrasque melee range)
+//   Indices 8..15 : Outer staggered octagon (rx=94, ry=81, 22.5..337.5 deg -> video_y in [82..326])
+const L_UNIT_X = [
+    882, 863, 816, 769, 750, 769, 816, 863,
+    910, 855, 777, 722, 722, 777, 855, 910
+];
+const L_UNIT_Y = [
+    928, 886, 868, 886, 928, 970, 988, 970,
+    894, 847, 847, 894, 962, 1009, 1009, 962
+];
+
+// Right Star Fortress exact mirror across x = 1024 around Right Boss (1232, 928) -> screen (528, 136)
+const R_UNIT_X = [
+    1166, 1185, 1232, 1279, 1298, 1279, 1232, 1185,
+    1138, 1193, 1271, 1326, 1326, 1271, 1193, 1138
+];
+const R_UNIT_Y = [
+    928, 886, 868, 886, 928, 970, 988, 970,
+    894, 847, 847, 894, 962, 1009, 1009, 962
+];
+
+// Front lone Siege Tanks (mirror spearheads at screen (252, 136) and (388, 136))
+const L_TANK_X = 956;
+const L_TANK_Y = 928;
+const R_TANK_X = 1092;
+const R_TANK_Y = 928;
+
+// Center Bosses (screen (112, 136) and (528, 136))
+const L_BOSS_X = 816;
+const L_BOSS_Y = 928;
+const R_BOSS_X = 1232;
+const R_BOSS_Y = 928;
+
+// Off-screen non-subunit terminator Pylons (P2 Red, invincible, within 144px of Boss)
+const L_END_X = 672;
+const L_END_Y = 928;
+const R_END_X = 1376;
+const R_END_Y = 928;
+
+// Center Blue Strike Force: 5 Marines (screen 263..299, 212..228) + 1 Dark Archon (screen 352, 220)
+const MARINE_X = [976, 994, 967, 985, 1003];
+const MARINE_Y = [1004, 1004, 1020, 1020, 1020];
+const MARINE_PARK_X = 890;
+const MARINE_PARK_Y = 1018;
+
+const DA_X = 1056;
+const DA_Y = 1012;
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Arena unit handles
+const leftChain    = EUDArray(16);
+const rightChain   = EUDArray(16);
+const leftTickers  = EUDArray(16);
+const rightTickers = EUDArray(16);
+const rightFired   = EUDArray(16);
+const marines      = EUDArray(5);
+
+var anchorHead    = 0;
+var leftTank      = 0;
+var rightTank     = 0;
+var leftEndPylon  = 0;
+var rightEndPylon = 0;
+var leftBoss      = 0;
+var rightBoss     = 0;
+var darkArchon    = 0;
+
+// State & telemetry
+var tick       = 0;
+var phase      = 0;
+var age        = 0;
+var phaseAge   = 0;
+var ready      = 0;
+var request    = 0;
+var setupStage = 0;
+var setupTimer = 0;
+var autoDemo   = 0;
+var resetCount = 0;
+
+var chainsLinked         = 0;
+var leftAttackStarted    = 0;
+var marinesParked        = 0;
+var prevLeftFortAlive    = 0;
+var prevRightFlipped     = 0;
+
+var leftTankAlive        = 0;
+var leftFortressAlive    = 0;
+var leftVaporizeSameTick = 0;
+var leftBossAlive        = 0;
+var rightTankOwner       = 0; // 2=P2, 1=P1, 0=dead
+var rightFlippedCount    = 0;
+var rightFlipSameTick    = 0;
+var rightInnerShooters   = 0;
+var rightOuterShooters   = 0;
+var rightBossAlive       = 0;
+var rightBossHp          = 0;
+var rightBossMaxHp       = 0;
+var rightBossDamaged     = 0;
+var rightBossKilledTick  = 0;
+var leftVisibleDragoons  = 0;
+var rightVisibleDragoons = 0;
+var leftEndPylonAlive    = 0;
+var rightEndPylonOwner   = 0; // 2=P2, 1=P1, 0=dead
+var errors               = 0;
+var rightFortressAlive   = 0;
+var mcOrderSeen          = 0;
+var rightShootersCount   = 0;
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function makeUnit(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    var curUid = wread(u + 0x64);
+    if (uid == UID_TANK && curUid == UID_TANK_TURRET) {
+        u = dwread(u + 0x70);
+    }
+    if (wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawnChecked(uid, owner, x, y) {
+    var u = makeUnit(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+function issueAttackUnit(u, tgt) {
+    if (!T.isAliveUnit(u) || !T.isAliveUnit(tgt)) return;
+    dwwrite(u + 0x58, dwread(tgt + 0x28));
+    dwwrite(u + 0x5C, tgt);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ATTACK_UNIT);
+}
+
+function issueMove(u, tx, ty) {
+    if (!T.isAliveUnit(u)) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+function issueHold(u) {
+    if (!T.isAliveUnit(u)) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function issueMindControl(caster, tgt) {
+    if (!T.isAliveUnit(caster) || !T.isAliveUnit(tgt)) return;
+    wwrite(caster + 0xA2, FULL_ENERGY);
+    dwwrite(caster + 0x58, dwread(tgt + 0x28));
+    dwwrite(caster + 0x5C, tgt);
+    bwrite(caster + 0x4E, 0);
+    bwrite(caster + 0x85, 0);
+    bwrite(caster + 0x4D, ORD_MIND_CONTROL);
+}
+
+function pauseWeapon(u) {
+    if (!T.isAliveUnit(u)) return;
+    bwrite(u + 0x55, 16);
+    bwrite(u + 0x56, 16);
+}
+
+// Sync key request via unused P7/P8 alliance bits in P1's alliance row.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    // 1) Safely detach tickers & surviving chains, restore active-list links & stock unit flags FIRST!
+    T.unlinkFortressChain(anchorHead, leftTank, leftChain, leftTickers, CHAIN_LEN, leftEndPylon);
+    T.unlinkFortressChain(anchorHead, rightTank, rightChain, rightTickers, CHAIN_LEN, rightEndPylon);
+    T.restoreSubunitFlags();
+
+    // 2) Remove all arena units (preserving off-screen keep-alive anchors).
+    RemoveUnit(UID_MARINE,      P1);
+    RemoveUnit(UID_DARK_ARCHON, P1);
+    RemoveUnit(UID_TANK,        P1);
+    RemoveUnit(UID_DRAGOON,     P1);
+
+    RemoveUnit(UID_TANK,        P2);
+    RemoveUnit(UID_DRAGOON,     P2);
+    RemoveUnit(UID_PYLON,       P2);
+
+    RemoveUnit(UID_TORRASQUE,   P3);
+    RemoveUnit(UID_TORRASQUE,   P4);
+    RemoveUnit(UID_OVERLORD,    P5);
+
+    for (var i = 0; i < CHAIN_LEN; i++) {
+        leftChain[i]    = 0;
+        rightChain[i]   = 0;
+        leftTickers[i]  = 0;
+        rightTickers[i] = 0;
+        rightFired[i]   = 0;
+    }
+    for (var m = 0; m < 5; m++) marines[m] = 0;
+
+    leftTank      = 0;
+    rightTank     = 0;
+    leftEndPylon  = 0;
+    rightEndPylon = 0;
+    leftBoss      = 0;
+    rightBoss     = 0;
+    darkArchon    = 0;
+}
+
+function resetMetrics() {
+    ready                = 0;
+    age                  = 0;
+    phaseAge             = 0;
+    chainsLinked         = 0;
+    leftAttackStarted    = 0;
+    marinesParked        = 0;
+    prevLeftFortAlive    = 0;
+    prevRightFlipped     = 0;
+
+    leftTankAlive        = 0;
+    leftFortressAlive    = 0;
+    leftVaporizeSameTick = 0;
+    leftBossAlive        = 0;
+    rightTankOwner       = 0;
+    rightFlippedCount    = 0;
+    rightFlipSameTick    = 0;
+    rightInnerShooters   = 0;
+    rightOuterShooters   = 0;
+    rightBossAlive       = 0;
+    rightBossHp          = 0;
+    rightBossMaxHp       = 0;
+    rightBossDamaged     = 0;
+    rightBossKilledTick  = 0;
+    leftVisibleDragoons  = 0;
+    rightVisibleDragoons = 0;
+    leftEndPylonAlive    = 0;
+    rightEndPylonOwner   = 0;
+    rightFortressAlive   = 0;
+    mcOrderSeen          = 0;
+    rightShootersCount   = 0;
+}
+
+function startScene(runAuto) {
+    autoDemo = runAuto;
+    if (tick > 10) resetCount += 1;
+    clearArena();
+    resetMetrics();
+    phase = PHASE_SETUP;
+    setupStage = 1;
+    if (tick <= 4) setupTimer = 0;
+    else           setupTimer = 2;
+    aimCamera();
+}
+
+function stepSetup() {
+    if (setupTimer > 0) {
+        setupTimer -= 1;
+        return;
+    }
+
+    if (setupStage == 1) {
+        T.restoreSubunitFlags();
+
+        // Off-screen terminator Pylons (P2 Red, invincible, subunit bit 0x10 == 0, +0x70 == 0)
+        leftEndPylon  = spawnChecked(UID_PYLON, P2, L_END_X, L_END_Y);
+        rightEndPylon = spawnChecked(UID_PYLON, P2, R_END_X, R_END_Y);
+        if (T.isAliveUnit(leftEndPylon))  dwwrite(leftEndPylon  + 0xDC, dwread(leftEndPylon  + 0xDC) | FLAG_INVINCIBLE);
+        if (T.isAliveUnit(rightEndPylon)) dwwrite(rightEndPylon + 0xDC, dwread(rightEndPylon + 0xDC) | FLAG_INVINCIBLE);
+
+        // Set subunit bit 0x10 during Dragoon creation so they stay outside the spatial finder
+        // (zero ghost finder entries on recursive deletion, zero click-select hazard).
+        T.armSubunitFlags();
+
+        // Twin Star Fortresses (16 Red Dragoons per side in staggered concentric octagons)
+        for (var i = 0; i < CHAIN_LEN; i++) {
+            var lu = spawnChecked(UID_DRAGOON, P2, L_UNIT_X[i], L_UNIT_Y[i]);
+            leftChain[i] = lu;
+            if (T.isAliveUnit(lu)) {
+                dwwrite(lu + 0x08, DRAGOON_HP);
+                dwwrite(lu + 0xDC, dwread(lu + 0xDC) & (~FLAG_CAN_MOVE));
+            }
+
+            var ru = spawnChecked(UID_DRAGOON, P2, R_UNIT_X[i], R_UNIT_Y[i]);
+            rightChain[i] = ru;
+            if (T.isAliveUnit(ru)) {
+                dwwrite(ru + 0x08, DRAGOON_HP);
+                dwwrite(ru + 0xDC, dwread(ru + 0xDC) & (~FLAG_CAN_MOVE));
+            }
+        }
+        // Temporarily clear 0x10 during the brief setup settle before +0x70 chains are linked.
+        T.restoreSubunitFlags();
+
+        // Twin Front Lone Siege Tanks (U0_L and U0_R) spawned BEFORE off-screen tickers
+        // so tickers sit earlier in active_list and finish ticking before U0 runs Die order!
+        leftTank  = spawnChecked(UID_TANK, P2, L_TANK_X, L_TANK_Y);
+        rightTank = spawnChecked(UID_TANK, P2, R_TANK_X, R_TANK_Y);
+        if (T.isAliveUnit(leftTank)) {
+            dwwrite(leftTank + 0x08, FRONT_TANK_HP);
+            issueHold(leftTank);
+        }
+        if (T.isAliveUnit(rightTank)) {
+            dwwrite(rightTank + 0x08, FRONT_TANK_HP);
+            issueHold(rightTank);
+        }
+
+        // Off-screen uncompleted tickers (P5 Overlords, non-attacking & invincible) spawned AFTER U0_L/U0_R.
+        // All 32 tickers sit within 94px of P1 Map Revealers (160,352), (320,352), (480,352)
+        // so every chained Dragoon inherits P1 visibility on frame 0 with zero fog popping!
+        for (var t = 0; t < CHAIN_LEN; t++) {
+            var lt = spawnChecked(UID_OVERLORD, P5, 128 + t * 24, 320);
+            if (T.isAliveUnit(lt)) {
+                dwwrite(lt + 0xDC, dwread(lt + 0xDC) | FLAG_INVINCIBLE);
+                bwrite(lt + 0x4D, 23);
+                bwrite(lt + 0xA6, 23);
+            }
+            leftTickers[t] = lt;
+
+            var rt = spawnChecked(UID_OVERLORD, P5, 128 + t * 24, 384);
+            if (T.isAliveUnit(rt)) {
+                dwwrite(rt + 0xDC, dwread(rt + 0xDC) | FLAG_INVINCIBLE);
+                bwrite(rt + 0x4D, 23);
+                bwrite(rt + 0xA6, 23);
+            }
+            rightTickers[t] = rt;
+        }
+
+        // Giant Unlinked Red Torrasque Bosses inside each 16-Dragoon Star Fortress
+        leftBoss  = spawnChecked(UID_TORRASQUE, P4, L_BOSS_X, L_BOSS_Y);
+        rightBoss = spawnChecked(UID_TORRASQUE, P3, R_BOSS_X, R_BOSS_Y);
+        if (T.isAliveUnit(leftBoss)) {
+            dwwrite(leftBoss + 0x08, BOSS_HP);
+            dwwrite(leftBoss + 0xDC, dwread(leftBoss + 0xDC) & (~FLAG_CAN_MOVE));
+            bwrite(leftBoss + 0x4D, 23);
+            bwrite(leftBoss + 0xA6, 23);
+        }
+        if (T.isAliveUnit(rightBoss)) {
+            dwwrite(rightBoss + 0x08, BOSS_HP);
+            dwwrite(rightBoss + 0xDC, dwread(rightBoss + 0xDC) & (~FLAG_CAN_MOVE));
+            bwrite(rightBoss + 0x4D, 23);
+            bwrite(rightBoss + 0xA6, 23);
+            rightBossMaxHp = dwread(rightBoss + 0x08) / 256;
+        }
+
+        // Center P1 Blue Strike Force (5 Marines + 1 Dark Archon)
+        for (var m = 0; m < 5; m++) {
+            var mu = spawnChecked(UID_MARINE, P1, MARINE_X[m], MARINE_Y[m]);
+            marines[m] = mu;
+            issueHold(mu);
+            pauseWeapon(mu);
+        }
+        darkArchon = spawnChecked(UID_DARK_ARCHON, P1, DA_X, DA_Y);
+        if (T.isAliveUnit(darkArchon)) {
+            wwrite(darkArchon + 0xA2, FULL_ENERGY);
+            issueHold(darkArchon);
+        }
+
+        setupStage = 2;
+        setupTimer = 3;
+        return;
+    }
+
+    if (setupStage == 2) {
+        // Stage 2: Write one-time forward subunit chains and arm 0x10 ONCE on Dragoon (66)!
+        var okL = T.linkFortressChain(leftTank,  leftChain,  leftTickers,  CHAIN_LEN, leftEndPylon);
+        var okR = T.linkFortressChain(rightTank, rightChain, rightTickers, CHAIN_LEN, rightEndPylon);
+        chainsLinked = okL + okR;
+        if (chainsLinked != 2) errors += 1;
+
+        // Reset guard search timer (+0x54) to 0 so all 16 flipped Dragoons immediately acquire the Boss
+        for (var g = 0; g < CHAIN_LEN; g++) {
+            if (T.isAliveUnit(leftChain[g]))  bwrite(leftChain[g]  + 0x54, 0);
+            if (T.isAliveUnit(rightChain[g])) bwrite(rightChain[g] + 0x54, 0);
+        }
+
+        T.armSubunitFlags();
+        setupStage = 3;
+        setupTimer = 2;
+        return;
+    }
+
+    // Stage 3: Visibility propagation settled from P1-revealed tickers to all 32 Dragoons.
+    prevLeftFortAlive = CHAIN_LEN;
+    prevRightFlipped  = 0;
+    ready = 1;
+    age = 0;
+    phaseAge = 0;
+    phase = PHASE_READY;
+}
+
+function isTickerVisibleToP1(tk, subUnit) {
+    if (!T.isAliveUnit(anchorHead)) return 0;
+    if (!Command(P1, AtLeast, 9, UID_REVEALER)) return 0;
+    if (!T.isAliveUnit(tk)) return 0;
+    if (!T.isAliveUnit(subUnit)) return 0;
+    if (dwread(tk + 0x70) != subUnit) return 0;
+    return 1;
+}
+
+function refreshMetrics() {
+    // 1) Left Tank & Left Fortress (16 Dragoons)
+    if (T.isAliveOfType(leftTank, UID_TANK)) {
+        leftTankAlive = 1;
+    } else {
+        leftTankAlive = 0;
+    }
+
+    var lAlive = 0;
+    var lVis   = 0;
+    for (var i = 0; i < CHAIN_LEN; i++) {
+        if (T.isAliveOfType(leftChain[i], UID_DRAGOON)) {
+            lAlive += 1;
+            if (isTickerVisibleToP1(leftTickers[i], leftChain[i])) lVis += 1;
+        }
+    }
+    if (ready != 0 && leftVaporizeSameTick == 0 && prevLeftFortAlive == CHAIN_LEN && lAlive == 0) {
+        leftVaporizeSameTick = 1;
+    }
+    leftFortressAlive   = lAlive;
+    leftVisibleDragoons = lVis;
+    prevLeftFortAlive   = lAlive;
+
+    leftBossAlive     = T.isAliveOfType(leftBoss, UID_TORRASQUE);
+    leftEndPylonAlive = T.isAliveOfType(leftEndPylon, UID_PYLON);
+
+    // 2) Right Tank & Right Fortress (16 Dragoons)
+    if (T.isAliveOfType(rightTank, UID_TANK)) {
+        rightTankOwner = bread(rightTank + 0x4C) + 1; // 2=P2, 1=P1
+    } else {
+        rightTankOwner = 0;
+    }
+
+    var rAlive = 0;
+    var rVis   = 0;
+    var rFlip  = 0;
+    var rIn    = 0;
+    var rOut   = 0;
+    for (var k = 0; k < CHAIN_LEN; k++) {
+        var ru = rightChain[k];
+        if (T.isAliveOfType(ru, UID_DRAGOON)) {
+            rAlive += 1;
+            if (isTickerVisibleToP1(rightTickers[k], ru)) rVis += 1;
+            if (bread(ru + 0x4C) == P1) {
+                rFlip += 1;
+                if (bread(ru + 0x55) > 0) rightFired[k] = 1;
+            }
+        }
+        if (rightFired[k] != 0) {
+            if (k < 8) rIn  += 1;
+            else       rOut += 1;
+        }
+    }
+    if (ready != 0 && rightFlipSameTick == 0 && prevRightFlipped == 0 && rFlip == CHAIN_LEN) {
+        rightFlipSameTick = 1;
+    }
+    rightFortressAlive   = rAlive;
+    rightVisibleDragoons = rVis;
+    rightFlippedCount    = rFlip;
+    rightInnerShooters   = rIn;
+    rightOuterShooters   = rOut;
+    rightShootersCount   = rIn + rOut;
+    prevRightFlipped     = rFlip;
+
+    if (T.isAliveOfType(rightEndPylon, UID_PYLON)) {
+        rightEndPylonOwner = bread(rightEndPylon + 0x4C) + 1;
+    } else {
+        rightEndPylonOwner = 0;
+    }
+
+    if (T.isAliveOfType(darkArchon, UID_DARK_ARCHON)) {
+        if (bread(darkArchon + 0x4D) == ORD_MIND_CONTROL) mcOrderSeen = 1;
+    }
+
+    // 3) Right Boss HP & death tracking
+    if (T.isAliveOfType(rightBoss, UID_TORRASQUE)) {
+        rightBossAlive = 1;
+        rightBossHp = dwread(rightBoss + 0x08) / 256;
+        if (rightBossMaxHp > 0 && rightBossHp < rightBossMaxHp) rightBossDamaged = 1;
+    } else {
+        rightBossAlive = 0;
+        rightBossHp = 0;
+        if (rightBossKilledTick == 0 && ready != 0 && rightFlippedCount > 0) {
+            rightBossKilledTick = age;
+        }
+    }
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    // Forward iscript order signals (+0x4F) and detach any deleted unit's ticker
+    if (ready != 0) {
+        T.syncTickers(leftTickers, leftChain, CHAIN_LEN);
+        T.syncTickers(rightTickers, rightChain, CHAIN_LEN);
+    }
+
+    if (tick == 1 && phase == PHASE_BOOT) {
+        startScene(0);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1); // [J] Auto Demo
+        else        startScene(0); // [L] Reset Interactive
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    if (phase == PHASE_SETUP) {
+        stepSetup();
+        refreshMetrics();
+        return;
+    }
+
+    age += 1;
+    phaseAge += 1;
+
+    // Keep Dark Archon topped up with 200 energy until Mind Control lands
+    if (rightFlippedCount == 0 && T.isAliveOfType(darkArchon, UID_DARK_ARCHON)) {
+        if (wread(darkArchon + 0xA2) < FULL_ENERGY) wwrite(darkArchon + 0xA2, FULL_ENERGY);
+    }
+
+    // Guard Marines before player issues Act 1 attack so they hold cleanly during establish shot
+    if (phase == PHASE_READY) {
+        if (autoDemo != 0 && phaseAge == 16 && leftAttackStarted == 0) {
+            leftAttackStarted = 1;
+            for (var ma = 0; ma < 5; ma++) issueAttackUnit(marines[ma], leftTank);
+        }
+
+        if (leftAttackStarted == 0) {
+            var sawCmd = 0;
+            for (var m1 = 0; m1 < 5; m1++) {
+                var mu = marines[m1];
+                if (T.isAliveUnit(mu)) {
+                    var ord = bread(mu + 0x4D);
+                    if (dwread(mu + 0x5C) == leftTank || ord == ORD_ATTACK_UNIT || ord == ORD_ATTACK_MOVE) {
+                        sawCmd = 1;
+                    }
+                }
+            }
+            if (sawCmd != 0) {
+                leftAttackStarted = 1;
+                for (var m2 = 0; m2 < 5; m2++) {
+                    if (T.isAliveUnit(marines[m2])) {
+                        if (dwread(marines[m2] + 0x5C) != leftTank) {
+                            issueAttackUnit(marines[m2], leftTank);
+                        }
+                    }
+                }
+            } else {
+                for (var m3 = 0; m3 < 5; m3++) {
+                    pauseWeapon(marines[m3]);
+                }
+            }
+        }
+    }
+
+    refreshMetrics();
+
+    // Act 1 completion: Left Front Tank destroyed -> park Marines safely out of range of Right Tank
+    if (phase == PHASE_READY && leftTankAlive == 0 && leftFortressAlive == 0) {
+        if (marinesParked == 0) {
+            marinesParked = 1;
+            for (var mp = 0; mp < 5; mp++) {
+                issueMove(marines[mp], MARINE_PARK_X + (mp - 2) * 14, MARINE_PARK_Y);
+            }
+        }
+        phase = PHASE_ACT1_DONE;
+        phaseAge = 0;
+        return;
+    }
+
+    // Auto Demo Act 2 trigger (~1.5s after Act 1 vanish)
+    if (phase == PHASE_ACT1_DONE) {
+        if (autoDemo != 0 && phaseAge == 36 && rightFlippedCount == 0) {
+            issueMindControl(darkArchon, rightTank);
+        }
+        if (rightFlippedCount == CHAIN_LEN) {
+            phase = PHASE_ACT2_CROSSFIRE;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_READY && rightFlippedCount == CHAIN_LEN) {
+        phase = PHASE_ACT2_CROSSFIRE;
+        phaseAge = 0;
+        return;
+    }
+
+    if (phase == PHASE_ACT2_CROSSFIRE) {
+        if (rightBossAlive == 0) {
+            phase = PHASE_DONE;
+            phaseAge = 0;
+        }
+        return;
+    }
+}
+
+function initStage() {
+    T.saveBaseProps();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+
+    bwrite(PLAYER_TYPE + 1 * 36, 2);
+    bwrite(PLAYER_TYPE + 2 * 36, 2);
+    bwrite(PLAYER_TYPE + 3 * 36, 2);
+    bwrite(PLAYER_TYPE + 4 * 36, 2);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy); SetAllianceStatus(P3, Enemy); SetAllianceStatus(P4, Ally); SetAllianceStatus(P5, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P3, Ally);  SetAllianceStatus(P4, Ally); SetAllianceStatus(P5, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P4, Ally); SetAllianceStatus(P5, Ally);
+    setcurpl(P4); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Ally); SetAllianceStatus(P5, Ally);
+    setcurpl(P5); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(cp);
+
+    // Unlock Mind Control (Tech 27) and Singularity Charge (+2 Dragoon range) for P1
+    bwrite(TECH_BW_AVAIL + 0 * 20 + TECH_MC_IDX, 1);
+    bwrite(TECH_BW_DONE  + 0 * 20 + TECH_MC_IDX, 1);
+    bwrite(UPG_SC_LEVEL  + 0 * 46 + UPG_SINGULARITY, 1);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Full vision over both fortresses, arena center, and the tight off-screen ticker cluster
+    // so every chained Dragoon inherits P1 visibility on frame 0 with zero fog popping.
+    for (var p = 0; p < 4; p++) {
+        setBox(LOC_SRC,  816,  928, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 1024,  928, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 1232,  928, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC,  768,  704, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 1280,  704, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 1024, 1184, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+    }
+    setBox(LOC_SRC, 160, 352, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    setBox(LOC_SRC, 320, 352, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+    setBox(LOC_SRC, 480, 352, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, P1);
+
+    // Off-screen invincible keep-alive anchors prevent victory/defeat during resets.
+    // a1 is created FIRST and stays permanently as the head of active_list (prev == 0).
+    var a1 = makeUnit(UID_NEXUS, P1, 160, 160);
+    if (a1 != 0) dwwrite(a1 + 0xDC, dwread(a1 + 0xDC) | FLAG_INVINCIBLE);
+    anchorHead = a1;
+    var a2 = makeUnit(UID_DEPOT, P2, 288, 160);
+    if (a2 != 0) dwwrite(a2 + 0xDC, dwread(a2 + 0xDC) | FLAG_INVINCIBLE);
+    var a3 = makeUnit(UID_DEPOT, P3, 416, 160);
+    if (a3 != 0) dwwrite(a3 + 0xDC, dwread(a3 + 0xDC) | FLAG_INVINCIBLE);
+    var a4 = makeUnit(UID_DEPOT, P4, 544, 160);
+    if (a4 != 0) dwwrite(a4 + 0xDC, dwread(a4 + 0xDC) | FLAG_INVINCIBLE);
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, phase,                201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, resetCount,           203);
+    SetDeaths(P8, SetTo, chainsLinked,         204);
+    SetDeaths(P8, SetTo, leftTankAlive,        205);
+    SetDeaths(P8, SetTo, leftFortressAlive,    206);
+    SetDeaths(P8, SetTo, leftVaporizeSameTick, 207);
+    SetDeaths(P8, SetTo, leftBossAlive,        208);
+    SetDeaths(P8, SetTo, rightTankOwner,       209);
+    SetDeaths(P8, SetTo, rightFlippedCount,    210);
+    SetDeaths(P8, SetTo, rightFlipSameTick,    211);
+    SetDeaths(P8, SetTo, rightInnerShooters,   212);
+    SetDeaths(P8, SetTo, rightBossAlive,       213);
+    SetDeaths(P8, SetTo, rightBossHp,          214);
+    SetDeaths(P8, SetTo, rightBossMaxHp,       215);
+    SetDeaths(P8, SetTo, rightBossDamaged,     216);
+    SetDeaths(P8, SetTo, rightBossKilledTick,  217);
+    SetDeaths(P8, SetTo, leftVisibleDragoons,  218);
+    SetDeaths(P8, SetTo, rightVisibleDragoons, 219);
+    SetDeaths(P8, SetTo, rightOuterShooters,   220);
+    SetDeaths(P8, SetTo, age,                  221);
+    SetDeaths(P8, SetTo, leftEndPylonAlive,    222);
+    SetDeaths(P8, SetTo, rightEndPylonOwner,   223);
+    SetDeaths(P8, SetTo, errors,               224);
+    SetDeaths(P8, SetTo, rightFortressAlive,   225);
+    SetDeaths(P8, SetTo, mcOrderSeen,          226);
+    SetDeaths(P8, SetTo, rightShootersCount,   227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_SETUP || phase == PHASE_READY) {
+        hud.printfAt(9, "\x03Twin Red Fortresses: \x07{}/16 Left  {}/16 Right\x04 | Kill Left or MC Right Tank",
+            leftFortressAlive, rightFortressAlive);
+    } else if (phase == PHASE_ACT1_DONE) {
+        hud.printfAt(9, "\x03Left Tank Killed: \x0716 Dragoons Vanished!\x04 | Next: Mind Control Right Tank");
+    } else if (phase == PHASE_ACT2_CROSSFIRE) {
+        hud.printfAt(9, "\x03Mind Control Hit: \x07{}/16 Flipped Blue!\x04 | Focus-Fire Boss (HP: \x07{}\x04)",
+            rightFlippedCount, rightBossHp);
+    } else {
+        hud.printfAt(9, "\x03Domino Complete: \x07Left 0/16 Alive\x04 vs \x07Right {}/16 Blue Defeated Boss!",
+            rightFlippedCount);
+    }
+
+    if (autoDemo != 0) {
+        hud.printAt(10, "\x04Click Units to Play   \x07[J] Auto Demo   \x04[L] Reset");
+    } else {
+        hud.printAt(10, "\x07Click Units to Play   \x04[J] Auto Demo   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}

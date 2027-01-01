@@ -1,0 +1,67 @@
+// Gas Heist: your own worker brings home gas from an enemy gas building.
+//
+// A worker may only enter a gas building of its owner, so a direct gather order on an enemy one is
+// refused at the door. But the owner is checked at the door only. While the worker is inside, the
+// engine just waits about 37 frames, and then it asks the order target three things:
+//   - where to step out        -> beside that building, on the side of the worker's own base
+//   - whose gas to take        -> 8 units out of that building
+//   - which gas orb to carry   -> the one of that building's race
+//
+// So the worker enters its own Refinery the regular way, and while it is hidden the target is changed
+// once. It steps out at the enemy building with enemy gas in its hands. The rest is the regular
+// gather loop: it returns the gas to the nearest base, and because it still remembers the Refinery it
+// came from, it walks back there by itself and the next trip starts.
+//
+// One write per trip. No data table is changed, and the waiting line of the Refinery is left alone:
+// the engine lets the next worker in when this one steps out.
+//
+// The enemy building and a base of your own must be connected by land.
+
+const ORD_INSIDE_GAS = 83;    // hidden in a gas building
+const STEP_WAITING   = 5;     // already hidden, waiting for the timer
+
+const MAX_THIEVES = 16;
+const thief = EUDArray(MAX_THIEVES);
+const door  = EUDArray(MAX_THIEVES);     // own gas building it goes in
+const mark  = EUDArray(MAX_THIEVES);     // enemy gas building it comes out of
+var swaps = 0;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// From now on, whenever this worker is inside ownGas it comes out of enemyGas.
+function sendThief(worker, ownGas, enemyGas) {
+    for (var i = 0; i < MAX_THIEVES; i++) {
+        if (thief[i] != 0) continue;
+        thief[i] = worker;
+        door[i]  = ownGas;
+        mark[i]  = enemyGas;
+        return 1;
+    }
+    return 0;
+}
+
+// Back to normal gathering. A trip that has already been redirected still ends the regular way.
+function dismissAll() {
+    for (var i = 0; i < MAX_THIEVES; i++) thief[i] = 0;
+}
+
+// Call once per frame.
+function stepHeist() {
+    for (var i = 0; i < MAX_THIEVES; i++) {
+        var w = thief[i];
+        if (w == 0) continue;
+        if (isAlive(w) == 0) { thief[i] = 0; continue; }
+        if (bread(w + 0x4D) != ORD_INSIDE_GAS) continue;
+        if (bread(w + 0x4E) != STEP_WAITING) continue;
+        if (dwread(w + 0x5C) != door[i]) continue;        // already redirected
+        if (isAlive(mark[i]) == 0) continue;              // nothing left to steal from
+        dwwrite(w + 0x5C, mark[i]);
+        swaps += 1;
+    }
+}

@@ -1,0 +1,668 @@
+// Two-lane horizontal comparison for scapegoat artillery retaliation:
+//   Top lane (Vanilla)   : Red Siege Tank (left) - 6 Blue Zealots (center) - 2 Yellow Ultralisks (right)
+//   Bottom lane (Framed) : Identical formation, with one-time InBuilding + Connected Unit on the Red tank body
+//                          pointing at the right-side Yellow Ultralisk.
+// Both lanes use isolated player triples (P1/P2/P3 top, P4/P5/P6 bottom) with identical Red/Blue/Yellow colors
+// so the two lanes never interfere with each other's retaliation broadcast or auto-acquisition.
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+
+// Camera and safe playfield bounds (world_y in [840, 1015] -> video_y in [78, 340]).
+const CAM_X = 972;
+const CAM_Y = 980;
+
+const TOP_Y = 868;
+const BOT_Y = 992;
+
+const TANK_X = 768;
+
+// 6 Blue Zealots in a non-overlapping 3x2 squad (spacing 26x24px >= 23x19px box, span 52x24px << +/-96px box).
+// Zealot and Ultralisk auto-acquisition range is 3 tiles (96px):
+//   - Left gap  (tank 768+15=783 -> front Zealot 946-11=935) = 152px (> 96px)
+//   - Right gap (back Zealot 998+11=1009 -> Ultralisk 1176-19=1157) = 148px (> 96px)
+//   - Tank to brawl zone (783 -> ~1135) = ~352px (<= 384px Siege Cannon max range for follow-up salvos)
+const SQUAD_X  = [946, 972, 998, 946, 972, 998];
+const SQUAD_DY = [-12, -12, -12,  12,  12,  12];
+
+const ULTRA_X  = [1176, 1176];
+const ULTRA_DY = [-20,   20];
+
+// Unit IDs
+const SIEGE_UID    = 30;
+const ULTRA_UID    = 39;
+const ZEALOT_UID   = 65;
+const REVEALER_UID = 101;
+const DEPOT_UID    = 109;
+
+// Flags & logical addresses
+const INVINCIBLE = 0x04000000;
+const NEXT_UNIT   = 0x628438;
+const ALLIES      = 0x58D634;
+const KEYS        = 0x596A18;
+const PLAYER_TYPE = 0x57EEE8; // Player struct +0x08 (stride 36 bytes): 1=Computer, 2=Human
+
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT    = 0;
+const PHASE_SETUP   = 1;
+const PHASE_STANDBY = 2;
+const PHASE_COMBAT  = 3;
+const PHASE_DONE    = 4;
+
+const STANDBY_FRAMES   = 36;    // 1.5s peaceful standoff before simultaneous opening salvo
+const PEACE_CHECK_TICK = 24;    // telemetry check at t=24f before opening fire
+const COMBAT_MAX_AGE   = 312;   // 13s combat cap -> total showcase ~14.5-15.5s
+const END_HOLD_FRAMES  = 36;    // hold aftermath after both lanes settle
+
+const INPUT   = Db(8);
+const keyDown = EUDArray(2);
+const hud     = StringBuffer(1024);
+
+// Arena unit handles
+var topTank = 0;
+var botTank = 0;
+var botScapegoatIdx = 0;
+
+const topSquad = EUDArray(6);
+const botSquad = EUDArray(6);
+const topUltra = EUDArray(2);
+const botUltra = EUDArray(2);
+
+// Initial snapshots for peace & damage tracking
+const topSquadInitX  = EUDArray(6);
+const topSquadInitY  = EUDArray(6);
+const topSquadInitHp = EUDArray(6);
+const topSquadInitSh = EUDArray(6);
+
+const botSquadInitX  = EUDArray(6);
+const botSquadInitY  = EUDArray(6);
+const botSquadInitHp = EUDArray(6);
+const botSquadInitSh = EUDArray(6);
+
+const topUltraInitHp = EUDArray(2);
+const botUltraInitHp = EUDArray(2);
+
+var topTankInitHp = 0;
+var botTankInitHp = 0;
+var prevTopCd = 0;
+var prevBotCd = 0;
+var settleAge = 0;
+
+// State & telemetry
+var tick = 0;
+var phase = 0;
+var phaseAge = 0;
+var age = 0;
+var autoRun = 1;
+var ready = 0;
+var request = 0;
+var pendingSetup = 0;
+var runCount = 0;
+var resetCount = 0;
+
+var armedOk = 0;
+var peacefulAt24 = 0;
+var peaceCheckDone = 0;
+var peaceFailMask = 0;
+var topAvgX = 0;
+var botAvgX = 0;
+var topMinAvgX = 2048;
+var botMaxAvgX = 0;
+var botTargetedScapegoat = 0;
+var topTankAlive = 0;
+var topTankHp = 0;
+var botTankAlive = 0;
+var botTankHp = 0;
+var botUltraHpLost = 0;
+var topUltraHpLost = 0;
+var topSquadAlive = 0;
+var botSquadAlive = 0;
+var topUltraAlive = 0;
+var botUltraAlive = 0;
+var botTankShots = 0;
+var topTankShots = 0;
+var errors = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// Sync key request via unused P7/P8 alliance bits in P1's alliance row.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function holdTankFire(tankBody) {
+    if (!alive(tankBody)) return;
+    var turret = dwread(tankBody + 0x70);
+    if (turret != 0) bwrite(turret + 0x55, 8);
+}
+
+function releaseTankFire(tankBody) {
+    if (!alive(tankBody)) return;
+    var turret = dwread(tankBody + 0x70);
+    if (turret != 0) {
+        bwrite(turret + 0x55, 0);
+        bwrite(turret + 0x85, 0);
+    }
+}
+
+function clearArena() {
+    // Always clear InBuilding + Connected Unit before removing units.
+    if (botTank != 0) T.disarmScapegoat(botTank);
+
+    RemoveUnit(SIEGE_UID, P1);
+    RemoveUnit(ZEALOT_UID, P2);
+    RemoveUnit(ULTRA_UID, P3);
+    RemoveUnit(SIEGE_UID, P4);
+    RemoveUnit(ZEALOT_UID, P5);
+    RemoveUnit(ULTRA_UID, P6);
+
+    topTank = 0;
+    botTank = 0;
+    botScapegoatIdx = 0;
+    for (var i = 0; i < 6; i++) {
+        topSquad[i] = 0;
+        botSquad[i] = 0;
+    }
+    for (var k = 0; k < 2; k++) {
+        topUltra[k] = 0;
+        botUltra[k] = 0;
+    }
+}
+
+function resetMetrics() {
+    ready = 0;
+    age = 0;
+    phaseAge = 0;
+    settleAge = 0;
+    armedOk = 0;
+    peacefulAt24 = 0;
+    peaceCheckDone = 0;
+    peaceFailMask = 0;
+    topAvgX = 0;
+    botAvgX = 0;
+    topMinAvgX = 2048;
+    botMaxAvgX = 0;
+    botTargetedScapegoat = 0;
+    topTankAlive = 0;
+    topTankHp = 0;
+    botTankAlive = 0;
+    botTankHp = 0;
+    botUltraHpLost = 0;
+    topUltraHpLost = 0;
+    topSquadAlive = 0;
+    botSquadAlive = 0;
+    topUltraAlive = 0;
+    botUltraAlive = 0;
+    botTankShots = 0;
+    topTankShots = 0;
+    prevTopCd = 0;
+    prevBotCd = 0;
+}
+
+function startScene(runAuto) {
+    autoRun = runAuto;
+    if (runAuto) runCount += 1;
+    else resetCount += 1;
+    clearArena();
+    resetMetrics();
+    phase = PHASE_SETUP;
+    pendingSetup = 3;
+    aimCamera();
+}
+
+function buildScene() {
+    pendingSetup = 0;
+
+    // 1) Yellow Ultralisks (right side of both lanes, out of auto-acquisition range).
+    for (var k = 0; k < 2; k++) {
+        var tu = spawn(ULTRA_UID, P3, ULTRA_X[k], TOP_Y + ULTRA_DY[k]);
+        topUltra[k] = tu;
+        if (alive(tu)) topUltraInitHp[k] = dwread(tu + 0x08);
+
+        var bu = spawn(ULTRA_UID, P6, ULTRA_X[k], BOT_Y + ULTRA_DY[k]);
+        botUltra[k] = bu;
+        if (alive(bu)) botUltraInitHp[k] = dwread(bu + 0x08);
+    }
+
+    // 2) Blue Zealots (center of both lanes, standing on stock Guard).
+    for (var i = 0; i < 6; i++) {
+        var td = spawn(ZEALOT_UID, P2, SQUAD_X[i], TOP_Y + SQUAD_DY[i]);
+        topSquad[i] = td;
+        if (alive(td)) {
+            topSquadInitX[i]  = wread(td + 0x28);
+            topSquadInitY[i]  = wread(td + 0x2A);
+            topSquadInitHp[i] = dwread(td + 0x08);
+            topSquadInitSh[i] = dwread(td + 0x60);
+        }
+
+        var bd = spawn(ZEALOT_UID, P5, SQUAD_X[i], BOT_Y + SQUAD_DY[i]);
+        botSquad[i] = bd;
+        if (alive(bd)) {
+            botSquadInitX[i]  = wread(bd + 0x28);
+            botSquadInitY[i]  = wread(bd + 0x2A);
+            botSquadInitHp[i] = dwread(bd + 0x08);
+            botSquadInitSh[i] = dwread(bd + 0x60);
+        }
+    }
+
+    // 3) Red Siege Mode Tanks (left side of both lanes).
+    topTank = spawn(SIEGE_UID, P1, TANK_X, TOP_Y);
+    if (alive(topTank)) {
+        topTankInitHp = dwread(topTank + 0x08);
+        holdTankFire(topTank);
+    }
+
+    botTank = spawn(SIEGE_UID, P4, TANK_X, BOT_Y);
+    if (alive(botTank)) {
+        botTankInitHp = dwread(botTank + 0x08);
+        holdTankFire(botTank);
+        // One-time technique setup: frame bottom-right Yellow Ultralisk as the bunker attacker.
+        botScapegoatIdx = 0;
+        if (!T.armScapegoat(botTank, botUltra[0])) errors += 1;
+        if (T.isScapegoatArmed(botTank, botUltra[0])) armedOk = 1;
+        else errors += 1;
+    }
+
+    ready = 1;
+    phase = PHASE_STANDBY;
+    phaseAge = 0;
+}
+
+// Maintain scapegoat pointer safety: transfer to backup Ultralisk or disarm before dangling.
+function guardScapegoatPointer() {
+    if (!alive(botTank)) return;
+    var cur = dwread(botTank + 0x80);
+    if (cur == 0) return;
+
+    var primary = botUltra[0];
+    var backup  = botUltra[1];
+
+    // If current scapegoat is dead or critically low (< 40 HP), switch to backup or disarm cleanly.
+    if (cur == primary) {
+        if (!alive(primary) || dwread(primary + 0x08) < 10240) {
+            if (alive(backup) && dwread(backup + 0x08) >= 10240) {
+                T.armScapegoat(botTank, backup);
+                botScapegoatIdx = 1;
+            } else {
+                T.disarmScapegoat(botTank);
+            }
+        }
+    } else if (cur == backup) {
+        if (!alive(backup) || dwread(backup + 0x08) < 10240) {
+            T.disarmScapegoat(botTank);
+        }
+    }
+}
+
+function checkPeacefulStandoff() {
+    var mask = 0;
+    for (var i = 0; i < 6; i++) {
+        var td = topSquad[i];
+        if (!alive(td)) mask |= 1;
+        else {
+            if (dwread(td + 0x08) < topSquadInitHp[i] || dwread(td + 0x60) < topSquadInitSh[i]) mask |= 1;
+            if (absDiff(wread(td + 0x28), topSquadInitX[i]) > 4 || absDiff(wread(td + 0x2A), topSquadInitY[i]) > 4) mask |= 2;
+        }
+
+        var bd = botSquad[i];
+        if (!alive(bd)) mask |= 4;
+        else {
+            if (dwread(bd + 0x08) < botSquadInitHp[i] || dwread(bd + 0x60) < botSquadInitSh[i]) mask |= 4;
+            if (absDiff(wread(bd + 0x28), botSquadInitX[i]) > 4 || absDiff(wread(bd + 0x2A), botSquadInitY[i]) > 4) mask |= 8;
+        }
+    }
+    for (var k = 0; k < 2; k++) {
+        var tu = topUltra[k];
+        if (!alive(tu) || dwread(tu + 0x08) < topUltraInitHp[k]) mask |= 16;
+        var bu = botUltra[k];
+        if (!alive(bu) || dwread(bu + 0x08) < botUltraInitHp[k]) mask |= 32;
+    }
+    if (!alive(topTank) || dwread(topTank + 0x08) < topTankInitHp) mask |= 64;
+    if (!alive(botTank) || dwread(botTank + 0x08) < botTankInitHp) mask |= 128;
+
+    peaceFailMask = mask;
+    if (mask == 0) peacefulAt24 = 1;
+    else peacefulAt24 = 0;
+    peaceCheckDone = 1;
+}
+
+function refreshMetrics() {
+    var tAl = 0;
+    var tSumX = 0;
+    var bAl = 0;
+    var bSumX = 0;
+    var bTargNow = 0;
+
+    var bu0 = botUltra[0];
+    var bu1 = botUltra[1];
+
+    for (var i = 0; i < 6; i++) {
+        var td = topSquad[i];
+        if (alive(td)) {
+            tAl += 1;
+            tSumX += wread(td + 0x28);
+        }
+
+        var bd = botSquad[i];
+        if (alive(bd)) {
+            bAl += 1;
+            bSumX += wread(bd + 0x28);
+            var ot = dwread(bd + 0x5C);
+            var at = dwread(bd + 0x7C);
+            if ((bu0 != 0 && (ot == bu0 || at == bu0)) || (bu1 != 0 && (ot == bu1 || at == bu1))) {
+                bTargNow += 1;
+            }
+        }
+    }
+
+    topSquadAlive = tAl;
+    botSquadAlive = bAl;
+    if (bTargNow > botTargetedScapegoat) botTargetedScapegoat = bTargNow;
+
+    if (tAl > 0) {
+        topAvgX = tSumX / tAl;
+        if (phase == PHASE_COMBAT && topAvgX < topMinAvgX) topMinAvgX = topAvgX;
+    }
+    if (bAl > 0) {
+        botAvgX = bSumX / bAl;
+        if (phase == PHASE_COMBAT && botAvgX > botMaxAvgX) botMaxAvgX = botAvgX;
+    }
+
+    if (alive(topTank)) {
+        topTankAlive = 1;
+        topTankHp = dwread(topTank + 0x08) / 256;
+        var tt = dwread(topTank + 0x70);
+        if (tt != 0 && phase == PHASE_COMBAT) {
+            var tcd = bread(tt + 0x55);
+            if (tcd > prevTopCd + 20) topTankShots += 1;
+            prevTopCd = tcd;
+        }
+    } else {
+        topTankAlive = 0;
+        topTankHp = 0;
+    }
+
+    if (alive(botTank)) {
+        botTankAlive = 1;
+        botTankHp = dwread(botTank + 0x08) / 256;
+        var bt = dwread(botTank + 0x70);
+        if (bt != 0 && phase == PHASE_COMBAT) {
+            var bcd = bread(bt + 0x55);
+            if (bcd > prevBotCd + 20) botTankShots += 1;
+            prevBotCd = bcd;
+        }
+    } else {
+        botTankAlive = 0;
+        botTankHp = 0;
+    }
+
+    var tUAl = 0;
+    var bUAl = 0;
+    var tULost = 0;
+    var bULost = 0;
+    for (var k = 0; k < 2; k++) {
+        var tu = topUltra[k];
+        if (alive(tu)) {
+            tUAl += 1;
+            var thp = dwread(tu + 0x08);
+            if (thp < topUltraInitHp[k]) tULost += topUltraInitHp[k] - thp;
+        } else {
+            tULost += topUltraInitHp[k];
+        }
+
+        var bu = botUltra[k];
+        if (alive(bu)) {
+            bUAl += 1;
+            var bhp = dwread(bu + 0x08);
+            if (bhp < botUltraInitHp[k]) bULost += botUltraInitHp[k] - bhp;
+        } else {
+            bULost += botUltraInitHp[k];
+        }
+    }
+
+    topUltraAlive = tUAl;
+    botUltraAlive = bUAl;
+    topUltraHpLost = tULost / 256;
+    botUltraHpLost = bULost / 256;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 6 && phase == PHASE_BOOT) {
+        startScene(1);
+        return;
+    }
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) startScene(1);
+        else startScene(0);
+        return;
+    }
+
+    if (phase == PHASE_BOOT) return;
+
+    if (pendingSetup > 0) {
+        pendingSetup -= 1;
+        if (pendingSetup == 0) buildScene();
+        return;
+    }
+
+    age += 1;
+    phaseAge += 1;
+
+    if (phase == PHASE_STANDBY) {
+        holdTankFire(topTank);
+        holdTankFire(botTank);
+        if (phaseAge == PEACE_CHECK_TICK) checkPeacefulStandoff();
+        if (autoRun != 0 && phaseAge >= STANDBY_FRAMES) {
+            releaseTankFire(topTank);
+            releaseTankFire(botTank);
+            prevTopCd = 0;
+            prevBotCd = 0;
+            phase = PHASE_COMBAT;
+            phaseAge = 0;
+        }
+    } else if (phase == PHASE_COMBAT) {
+        guardScapegoatPointer();
+        refreshMetrics();
+        if (topTankAlive == 0 && (botSquadAlive == 0 || botUltraAlive == 0)) {
+            if (settleAge == 0) settleAge = phaseAge;
+            if (phaseAge - settleAge >= END_HOLD_FRAMES) {
+                T.disarmScapegoat(botTank);
+                phase = PHASE_DONE;
+                phaseAge = 0;
+            }
+        } else if (phaseAge >= COMBAT_MAX_AGE) {
+            T.disarmScapegoat(botTank);
+            phase = PHASE_DONE;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    refreshMetrics();
+}
+
+function setMutualAlly(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Ally);
+    setcurpl(b); SetAllianceStatus(a, Ally);
+    setcurpl(cp);
+}
+
+function setMutualEnemy(a, b) {
+    const cp = getcurpl();
+    setcurpl(a); SetAllianceStatus(b, Enemy);
+    setcurpl(b); SetAllianceStatus(a, Enemy);
+    setcurpl(cp);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    // Switch P2..P6 player type to Human (2) before spawning so units spawn without Computer Guard AI
+    // (which otherwise inflates seek range to full Sight Range and bypasses the InBuilding swap).
+    for (var pt = 1; pt < 6; pt++) {
+        bwrite(PLAYER_TYPE + pt * 36, 2);
+    }
+
+    // Start all P1..P6 mutually allied, then mark exact intra-lane hostilities:
+    //   Top lane   : P1(Red) <-> P2(Blue) Enemy, P2(Blue) <-> P3(Yellow) Enemy, P1 <-> P3 Ally
+    //   Bottom lane: P4(Red) <-> P5(Blue) Enemy, P5(Blue) <-> P6(Yellow) Enemy, P4 <-> P6 Ally
+    //   Cross-lane : all pairs remain Ally (zero cross-lane interference).
+    for (var a = 0; a < 6; a++) {
+        for (var b = a + 1; b < 6; b++) {
+            setMutualAlly(a, b);
+        }
+    }
+    setMutualEnemy(P1, P2);
+    setMutualEnemy(P2, P3);
+    setMutualEnemy(P4, P5);
+    setMutualEnemy(P5, P6);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Full arena vision for all 6 lane players via off-arena revealers so targets are always visible.
+    for (var p = 0; p < 6; p++) {
+        setBox(LOC_SRC, 688,  928, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+        setBox(LOC_SRC, 972,  928, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+        setBox(LOC_SRC, 1264, 928, 16); CreateUnit(1, REVEALER_UID, LOC_SRC, p);
+    }
+
+    // Off-screen invincible depots keep all 6 players alive across arena resets without fighting.
+    for (var k = 0; k < 6; k++) {
+        var anchor = make(DEPOT_UID, k, 160 + k * 128, 160);
+        if (anchor != 0) dwwrite(anchor + 0xDC, dwread(anchor + 0xDC) | INVINCIBLE);
+    }
+
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                 200);
+    SetDeaths(P8, SetTo, phase,                201);
+    SetDeaths(P8, SetTo, ready,                202);
+    SetDeaths(P8, SetTo, runCount,             203);
+    SetDeaths(P8, SetTo, resetCount,           204);
+    SetDeaths(P8, SetTo, armedOk,              205);
+    SetDeaths(P8, SetTo, peacefulAt24,         206);
+    SetDeaths(P8, SetTo, topAvgX,              207);
+    SetDeaths(P8, SetTo, botAvgX,              208);
+    SetDeaths(P8, SetTo, topMinAvgX,           209);
+    SetDeaths(P8, SetTo, botMaxAvgX,           210);
+    SetDeaths(P8, SetTo, botTargetedScapegoat, 211);
+    SetDeaths(P8, SetTo, topTankAlive,         212);
+    SetDeaths(P8, SetTo, topTankHp,            213);
+    SetDeaths(P8, SetTo, botTankAlive,         214);
+    SetDeaths(P8, SetTo, botTankHp,            215);
+    SetDeaths(P8, SetTo, botUltraHpLost,       216);
+    SetDeaths(P8, SetTo, topUltraHpLost,       217);
+    SetDeaths(P8, SetTo, topSquadAlive,        218);
+    SetDeaths(P8, SetTo, botSquadAlive,        219);
+    SetDeaths(P8, SetTo, topUltraAlive,        220);
+    SetDeaths(P8, SetTo, botUltraAlive,        221);
+    SetDeaths(P8, SetTo, botTankShots,         222);
+    SetDeaths(P8, SetTo, topTankShots,         223);
+    SetDeaths(P8, SetTo, errors,               224);
+    SetDeaths(P8, SetTo, age,                  225);
+    SetDeaths(P8, SetTo, peaceCheckDone,       226);
+    SetDeaths(P8, SetTo, peaceFailMask,        227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_SETUP || phase == PHASE_STANDBY) {
+        hud.printAt(9, "\x03Standby: \x04Top Vanilla vs Bottom Scapegoat | Both squads idle out of range");
+    } else if (phase == PHASE_COMBAT) {
+        hud.printfAt(9, "\x03Combat: \x04Top Tank HP \x07{}\x04 | Bottom Tank HP \x07{}\x04 | Scapegoat Dmg \x07{}",
+            topTankHp, botTankHp, botUltraHpLost);
+    } else {
+        hud.printfAt(9, "\x03Result: \x04Top Tank HP \x07{}\x04 | Bottom Tank HP \x07{}\x04 | Scapegoat Dmg \x07{}",
+            topTankHp, botTankHp, botUltraHpLost);
+    }
+
+    if (autoRun != 0) hud.printAt(10, "\x07[J] Run   \x04[L] Reset");
+    else              hud.printAt(10, "\x04[J] Run   \x07[L] Reset");
+    setcurpl(cp);
+}

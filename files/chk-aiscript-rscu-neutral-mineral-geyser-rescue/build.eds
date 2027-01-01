@@ -1,0 +1,8 @@
+[main]
+input: chk-aiscript-rscu-neutral-mineral-geyser-rescue-base.scx
+output: chk-aiscript-rscu-neutral-mineral-geyser-rescue.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

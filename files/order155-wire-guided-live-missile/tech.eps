@@ -1,0 +1,336 @@
+// Wire-guided live missile core mechanism.
+//
+// Three-step chain:
+//   1. Beacon isolation & weapon binding:
+//      Terran Beacon (unit 195) is converted into an airborne non-building guidance beacon with a 0x0
+//      placement box, 1x1 collision box, high elevation (18), and the blinking red target dot image (233).
+//      After creation, a zero-tick MoveUnit with the subunit flag bit (0x10) set removes the beacon from
+//      the spatial lookup index so it cannot block units, be clicked, or draw enemy fire.
+//      The Battlecruiser's air weapon (weapon 20) is patched to launch a slow, agile Yamato projectile
+//      (flingy 158) with Behavior 1 (Fly & Follow Target) and Effect 3 (Enemy Splash).
+//
+//   2. Unbroken real-time steering (Order 155):
+//      While the projectile is airborne, Order 155 teleports the beacon directly to any map coordinate
+//      (0x0 placement box + airborne bit passes placement checks over walls and enemies) without calling
+//      the bullet-target-clearing routine. Keeping the 0x10 flag bit set during Order 155 prevents
+//      re-insertion into the spatial index. On the next tick, Order 153 is overwritten with Order 23.
+//
+//   3. Manual wire-cut airburst (MoveUnit):
+//      When the player triggers a wire-cut, one in-place Order 155 tick with the 0x10 flag cleared
+//      re-registers the beacon in the spatial index without cutting the missile. On the following tick,
+//      a standard MoveUnit with 0x10 re-enabled finds the beacon, clears the projectile's target pointer
+//      (locking its final coordinates in place), moves the beacon off-screen, and leaves it unindexed.
+
+const SHOOTER_UID      = 12;         // Terran Battlecruiser
+const BEACON_UID       = 195;        // Terran Beacon (reconfigured as airborne guidance dot)
+const BEACON_SPRITE    = 284;        // Terran Beacon sprite
+const LASER_DOT_IMAGE  = 233;        // Blinking red nuclear target dot (non-clickable)
+const GUIDED_WEAPON    = 20;         // Battlecruiser air weapon (ATA Laser Battery)
+const GUIDED_FLINGY    = 158;        // Yamato Gun projectile (blazing plasma orb + spark trail + burst)
+
+const ORD_STOP         = 1;
+const ORD_GUARD        = 2;
+const ORD_MOVE         = 6;
+const ORD_ATTACK_UNIT  = 10;
+const ORD_NOTHING      = 23;
+const ORD_HOLD         = 107;
+const ORD_STEER_155    = 155;
+const UNIT_NONE        = 228;
+const WEAPON_NONE      = 130;
+
+// Unit flags and table addresses
+const U_START_DIR      = 0x6605F0;   // units.dat start direction (1B)
+const U_HITBOX         = 0x6617C8;   // units.dat collision box LTRB (8B)
+const U_PLACE_BOX      = 0x662860;   // units.dat building placement box WH (4B)
+const U_ELEVATION      = 0x663150;   // units.dat draw elevation (1B)
+const U_SIGHT          = 0x663238;   // units.dat sight range (1B)
+const U_GROUND_WPN     = 0x6636B8;   // units.dat ground weapon (1B)
+const U_FLAGS          = 0x664080;   // units.dat advanced flags (4B)
+
+const S_IMAGE          = 0x666160;   // sprites.dat primary image (2B)
+
+// Weapons table addresses
+const W_GRAPHICS       = 0x656CA8;   // flingy id (4B)
+const W_TGT_FLAGS      = 0x657998;   // target flags (2B)
+const W_MAX_RANGE      = 0x657470;   // maximum range (4B)
+const W_DMG_TYPE       = 0x657258;   // damage type (1B)
+const W_BEHAVIOR       = 0x656670;   // projectile behavior (1B)
+const W_REMOVE         = 0x657040;   // remove after ticks (1B)
+const W_EFFECT         = 0x6566F8;   // explosion effect (1B)
+const W_INNER          = 0x656888;   // inner splash radius (2B)
+const W_MEDIUM         = 0x6570C8;   // medium splash radius (2B)
+const W_OUTER          = 0x657780;   // outer splash radius (2B)
+const W_DAMAGE         = 0x656EB0;   // damage amount (2B)
+const W_COOLDOWN       = 0x656FB8;   // weapon cooldown (1B)
+const W_FACTOR         = 0x6564E0;   // damage factor (1B)
+const W_ANGLE          = 0x656990;   // attack angle (1B)
+const W_FWD_OFF        = 0x657910;   // forward launch offset (1B)
+
+// Flingy table addresses
+const F_SPEED          = 0x6C9EF8;   // top speed (4B, 1/256 px/frame)
+const F_ACCEL          = 0x6C9C78;   // acceleration (2B)
+const F_HALT           = 0x6C9930;   // halt distance (4B)
+const F_TURN           = 0x6C9E20;   // turn radius (1B)
+const F_CTRL           = 0x6C9858;   // movement control (1B)
+
+// Unit status bitmasks
+const FLAG_FLYER       = 0x00000004;
+const FLAG_SUBUNIT     = 0x00000010;
+const FLAG_FLYER_SUB   = 0x00000014;
+const STATUS_INVINC    = 0x04000000;
+const MASK_NO_INVINC   = 0xFBFFFFFF;
+const MASK_NO_AUTO_TGT = 0xF7FFFFFF;
+
+// Missile tuning: 1280 = 5.0 px/frame (120 px/s), turn radius 20 gives agile 90-degree arcs
+// without signed 8-bit overflow from the per-turn-frame projectile increment.
+const MISSILE_SPEED    = 1280;
+const MISSILE_ACCEL    = 1280;
+const MISSILE_HALT     = 256;
+const MISSILE_TURN     = 20;
+const MISSILE_RANGE    = 1024;
+const MISSILE_DAMAGE   = 300;
+const SPLASH_INNER     = 96;
+const SPLASH_MEDIUM    = 112;
+const SPLASH_OUTER     = 128;
+
+// Saved stock table entries for clean restoration
+var saved = 0;
+var bakBeaconFlags, bakBeaconPlace, bakBeaconHb0, bakBeaconHb1;
+var bakBeaconElev, bakBeaconSight, bakBeaconImg;
+var bakShooterGndWpn, bakShooterDir;
+var bakWGraphics, bakWTgtFlags, bakWMaxRange, bakWDmgType;
+var bakWBehavior, bakWRemove, bakWEffect;
+var bakWInner, bakWMedium, bakWOuter, bakWDamage;
+var bakWCooldown, bakWFactor, bakWAngle, bakWFwdOff;
+var bakFSpeed, bakFAccel, bakFHalt, bakFTurn, bakFCtrl;
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Saves all stock table values touched by the wire-guided missile mechanism.
+function saveStockTables() {
+    if (saved != 0) return 1;
+    bakBeaconFlags   = dwread(U_FLAGS + BEACON_UID * 4);
+    bakBeaconPlace   = dwread(U_PLACE_BOX + BEACON_UID * 4);
+    bakBeaconHb0     = dwread(U_HITBOX + BEACON_UID * 8);
+    bakBeaconHb1     = dwread(U_HITBOX + BEACON_UID * 8 + 4);
+    bakBeaconElev    = bread(U_ELEVATION + BEACON_UID);
+    bakBeaconSight   = bread(U_SIGHT + BEACON_UID);
+    bakBeaconImg     = wread(S_IMAGE + BEACON_SPRITE * 2);
+
+    bakShooterGndWpn = bread(U_GROUND_WPN + SHOOTER_UID);
+    bakShooterDir    = bread(U_START_DIR + SHOOTER_UID);
+
+    bakWGraphics     = dwread(W_GRAPHICS + GUIDED_WEAPON * 4);
+    bakWTgtFlags     = wread(W_TGT_FLAGS + GUIDED_WEAPON * 2);
+    bakWMaxRange     = dwread(W_MAX_RANGE + GUIDED_WEAPON * 4);
+    bakWDmgType      = bread(W_DMG_TYPE + GUIDED_WEAPON);
+    bakWBehavior     = bread(W_BEHAVIOR + GUIDED_WEAPON);
+    bakWRemove       = bread(W_REMOVE + GUIDED_WEAPON);
+    bakWEffect       = bread(W_EFFECT + GUIDED_WEAPON);
+    bakWInner        = wread(W_INNER + GUIDED_WEAPON * 2);
+    bakWMedium       = wread(W_MEDIUM + GUIDED_WEAPON * 2);
+    bakWOuter        = wread(W_OUTER + GUIDED_WEAPON * 2);
+    bakWDamage       = wread(W_DAMAGE + GUIDED_WEAPON * 2);
+    bakWCooldown     = bread(W_COOLDOWN + GUIDED_WEAPON);
+    bakWFactor       = bread(W_FACTOR + GUIDED_WEAPON);
+    bakWAngle        = bread(W_ANGLE + GUIDED_WEAPON);
+    bakWFwdOff       = bread(W_FWD_OFF + GUIDED_WEAPON);
+
+    bakFSpeed        = dwread(F_SPEED + GUIDED_FLINGY * 4);
+    bakFAccel        = wread(F_ACCEL + GUIDED_FLINGY * 2);
+    bakFHalt         = dwread(F_HALT + GUIDED_FLINGY * 4);
+    bakFTurn         = bread(F_TURN + GUIDED_FLINGY);
+    bakFCtrl         = bread(F_CTRL + GUIDED_FLINGY);
+
+    saved = 1;
+    return 1;
+}
+
+// Restores every modified table entry back to stock.
+function restoreStockTables() {
+    if (saved == 0) return 0;
+    dwwrite(U_FLAGS + BEACON_UID * 4, bakBeaconFlags);
+    dwwrite(U_PLACE_BOX + BEACON_UID * 4, bakBeaconPlace);
+    dwwrite(U_HITBOX + BEACON_UID * 8, bakBeaconHb0);
+    dwwrite(U_HITBOX + BEACON_UID * 8 + 4, bakBeaconHb1);
+    bwrite(U_ELEVATION + BEACON_UID, bakBeaconElev);
+    bwrite(U_SIGHT + BEACON_UID, bakBeaconSight);
+    wwrite(S_IMAGE + BEACON_SPRITE * 2, bakBeaconImg);
+
+    bwrite(U_GROUND_WPN + SHOOTER_UID, bakShooterGndWpn);
+    bwrite(U_START_DIR + SHOOTER_UID, bakShooterDir);
+
+    dwwrite(W_GRAPHICS + GUIDED_WEAPON * 4, bakWGraphics);
+    wwrite(W_TGT_FLAGS + GUIDED_WEAPON * 2, bakWTgtFlags);
+    dwwrite(W_MAX_RANGE + GUIDED_WEAPON * 4, bakWMaxRange);
+    bwrite(W_DMG_TYPE + GUIDED_WEAPON, bakWDmgType);
+    bwrite(W_BEHAVIOR + GUIDED_WEAPON, bakWBehavior);
+    bwrite(W_REMOVE + GUIDED_WEAPON, bakWRemove);
+    bwrite(W_EFFECT + GUIDED_WEAPON, bakWEffect);
+    wwrite(W_INNER + GUIDED_WEAPON * 2, bakWInner);
+    wwrite(W_MEDIUM + GUIDED_WEAPON * 2, bakWMedium);
+    wwrite(W_OUTER + GUIDED_WEAPON * 2, bakWOuter);
+    wwrite(W_DAMAGE + GUIDED_WEAPON * 2, bakWDamage);
+    bwrite(W_COOLDOWN + GUIDED_WEAPON, bakWCooldown);
+    bwrite(W_FACTOR + GUIDED_WEAPON, bakWFactor);
+    bwrite(W_ANGLE + GUIDED_WEAPON, bakWAngle);
+    bwrite(W_FWD_OFF + GUIDED_WEAPON, bakWFwdOff);
+
+    dwwrite(F_SPEED + GUIDED_FLINGY * 4, bakFSpeed);
+    wwrite(F_ACCEL + GUIDED_FLINGY * 2, bakFAccel);
+    dwwrite(F_HALT + GUIDED_FLINGY * 4, bakFHalt);
+    bwrite(F_TURN + GUIDED_FLINGY, bakFTurn);
+    bwrite(F_CTRL + GUIDED_FLINGY, bakFCtrl);
+    return 1;
+}
+
+// Configures beacon, shooter, weapon, and projectile flingy tables for wire-guided flight.
+function applyGuidedMissileTables() {
+    saveStockTables();
+
+    // Airborne non-building beacon with 0x0 placement box and blinking red target dot
+    dwwrite(U_FLAGS + BEACON_UID * 4, FLAG_FLYER);
+    dwwrite(U_PLACE_BOX + BEACON_UID * 4, 0);
+    dwwrite(U_HITBOX + BEACON_UID * 8, 0x00010001);
+    dwwrite(U_HITBOX + BEACON_UID * 8 + 4, 0x00010001);
+    bwrite(U_ELEVATION + BEACON_UID, 18);
+    bwrite(U_SIGHT + BEACON_UID, 0);
+    wwrite(S_IMAGE + BEACON_SPRITE * 2, LASER_DOT_IMAGE);
+
+    // Disable ground weapon so right-clicks on ground enemies still issue Move orders
+    bwrite(U_GROUND_WPN + SHOOTER_UID, WEAPON_NONE);
+
+    // Guided Yamato plasma missile: Behavior 1 (follow target), Effect 3 (enemy splash)
+    dwwrite(W_GRAPHICS + GUIDED_WEAPON * 4, GUIDED_FLINGY);
+    wwrite(W_TGT_FLAGS + GUIDED_WEAPON * 2, 3);     // Air + Ground (targets air beacon, splashes ground)
+    dwwrite(W_MAX_RANGE + GUIDED_WEAPON * 4, MISSILE_RANGE);
+    bwrite(W_DMG_TYPE + GUIDED_WEAPON, 3);          // Normal damage (full damage vs Marines & Siege Tanks)
+    bwrite(W_BEHAVIOR + GUIDED_WEAPON, 1);          // Fly & Follow Target
+    bwrite(W_REMOVE + GUIDED_WEAPON, 255);          // Maximum flight lifetime (255 ticks)
+    bwrite(W_EFFECT + GUIDED_WEAPON, 3);            // Enemy Splash
+    wwrite(W_INNER + GUIDED_WEAPON * 2, SPLASH_INNER);
+    wwrite(W_MEDIUM + GUIDED_WEAPON * 2, SPLASH_MEDIUM);
+    wwrite(W_OUTER + GUIDED_WEAPON * 2, SPLASH_OUTER);
+    wwrite(W_DAMAGE + GUIDED_WEAPON * 2, MISSILE_DAMAGE);
+    bwrite(W_COOLDOWN + GUIDED_WEAPON, 120);
+    bwrite(W_FACTOR + GUIDED_WEAPON, 1);
+    bwrite(W_ANGLE + GUIDED_WEAPON, 128);           // Instant fire regardless of facing
+    bwrite(W_FWD_OFF + GUIDED_WEAPON, 40);
+
+    // Projectile speed and turning agility
+    dwwrite(F_SPEED + GUIDED_FLINGY * 4, MISSILE_SPEED);
+    wwrite(F_ACCEL + GUIDED_FLINGY * 2, MISSILE_ACCEL);
+    dwwrite(F_HALT + GUIDED_FLINGY * 4, MISSILE_HALT);
+    bwrite(F_TURN + GUIDED_FLINGY, MISSILE_TURN);
+    bwrite(F_CTRL + GUIDED_FLINGY, 1);
+    return 1;
+}
+
+// Removes a newly created beacon from the spatial index using a zero-tick MoveUnit with bit 0x10 set.
+function isolateBeaconFromFinder(owner, locFrom, locTo) {
+    dwwrite(U_FLAGS + BEACON_UID * 4, FLAG_FLYER_SUB);
+    MoveUnit(1, BEACON_UID, owner, locFrom, locTo);
+    return 1;
+}
+
+// Toggles the beacon's invincible status flag (must be off on the launch tick so Attack Unit accepts it).
+function setBeaconInvincible(beacon, enable) {
+    if (isAlive(beacon) == 0) return 0;
+    var flags = dwread(beacon + 0xDC);
+    if (enable != 0) dwwrite(beacon + 0xDC, flags | STATUS_INVINC);
+    else             dwwrite(beacon + 0xDC, flags & MASK_NO_INVINC);
+    return 1;
+}
+
+// Orders the shooter to fire a single guided missile at the target beacon.
+function orderLaunchAtBeacon(shooter, beacon) {
+    if (isAlive(shooter) == 0 || isAlive(beacon) == 0) return 0;
+    var bx = wread(beacon + 0x28);
+    var by = wread(beacon + 0x2A);
+    dwwrite(shooter + 0xDC, dwread(shooter + 0xDC) & MASK_NO_AUTO_TGT);
+    bwrite(shooter + 0x56, 0);               // Clear air weapon cooldown
+    wwrite(shooter + 0x58, bx);
+    wwrite(shooter + 0x5A, by);
+    dwwrite(shooter + 0x5C, beacon);
+    bwrite(shooter + 0x4E, 0);
+    bwrite(shooter + 0x85, 0);
+    bwrite(shooter + 0x4D, ORD_ATTACK_UNIT);
+    return 1;
+}
+
+// Locks the shooter in Hold Position with air weapon cooldown active so it stays anchored on the pad.
+function parkShooterHold(shooter) {
+    if (isAlive(shooter) == 0) return 0;
+    var sx = wread(shooter + 0x28);
+    var sy = wread(shooter + 0x2A);
+    dwwrite(shooter + 0x5C, 0);
+    bwrite(shooter + 0x56, 120);
+    wwrite(shooter + 0x10, sx);
+    wwrite(shooter + 0x12, sy);
+    wwrite(shooter + 0x18, sx);
+    wwrite(shooter + 0x1A, sy);
+    bwrite(shooter + 0x4E, 0);
+    bwrite(shooter + 0x4D, ORD_HOLD);
+    return 1;
+}
+
+// Steers the guidance beacon to (tx, ty) via Order 155 without severing the active projectile's lock.
+// Keeping bit 0x10 set prevents the beacon from re-entering the spatial index.
+function steerBeaconOrder155(beacon, tx, ty) {
+    if (isAlive(beacon) == 0) return 0;
+    dwwrite(U_FLAGS + BEACON_UID * 4, FLAG_FLYER_SUB);
+    dwwrite(U_PLACE_BOX + BEACON_UID * 4, 0);
+    wwrite(beacon + 0x58, tx);
+    wwrite(beacon + 0x5A, ty);
+    dwwrite(beacon + 0x5C, 0);
+    bwrite(beacon + 0x4E, 0);
+    bwrite(beacon + 0x85, 0);
+    bwrite(beacon + 0x4D, ORD_STEER_155);
+    return 1;
+}
+
+// Clears the follow-up Order 153 state on the next tick so no CTF flag can ever spawn.
+function finishBeaconOrder155(beacon) {
+    if (isAlive(beacon) == 0) return 0;
+    bwrite(beacon + 0x4E, 0);
+    bwrite(beacon + 0x4D, ORD_NOTHING);
+    wwrite(beacon + 0x94, UNIT_NONE);
+    return 1;
+}
+
+// Phase 1 of manual airburst cut: re-registers the beacon in-place via Order 155 (bit 0x10 cleared)
+// so standard MoveUnit can locate it on the very next frame without yet breaking bullet lock.
+function armBeaconForMoveCut(beacon) {
+    if (isAlive(beacon) == 0) return 0;
+    var bx = wread(beacon + 0x28);
+    var by = wread(beacon + 0x2A);
+    dwwrite(U_FLAGS + BEACON_UID * 4, FLAG_FLYER);
+    dwwrite(U_PLACE_BOX + BEACON_UID * 4, 0);
+    wwrite(beacon + 0x58, bx);
+    wwrite(beacon + 0x5A, by);
+    dwwrite(beacon + 0x5C, 0);
+    bwrite(beacon + 0x4E, 0);
+    bwrite(beacon + 0x85, 0);
+    bwrite(beacon + 0x4D, ORD_STEER_155);
+    return 1;
+}
+
+// Phase 2 of manual airburst cut: MoveUnit finds the newly indexed beacon, clears the live missile's
+// target pointer (freezing its impact coordinates in mid-air), evacuates the beacon to locCorner,
+// and skips spatial re-insertion because bit 0x10 is set back on.
+function executeMoveUnitWireCut(beacon, owner, locAll, locCorner) {
+    if (isAlive(beacon) == 0) return 0;
+    finishBeaconOrder155(beacon);
+    var prevX = wread(beacon + 0x28);
+    var prevY = wread(beacon + 0x2A);
+    dwwrite(U_FLAGS + BEACON_UID * 4, FLAG_FLYER_SUB);
+    MoveUnit(1, BEACON_UID, owner, locAll, locCorner);
+    var newX = wread(beacon + 0x28);
+    var newY = wread(beacon + 0x2A);
+    if (newX != prevX || newY != prevY) return 1;
+    return 0;
+}

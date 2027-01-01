@@ -1,0 +1,833 @@
+// Bright Desert 1:1 Contrast Stage: Hallucinated Pylon 1-Byte Phantom Power Grid
+//   - Flat bright Desert (ERA 5, 0x0020) split down the center by a 1-tile pitch-black
+//     divider (tx=30, 0x0001) into Left Control vs Right Experiment.
+//   - Left Control (Dark Unpowered Base):
+//       3 Blue (P1) Photon Cannons + 1 Blue (P1) Gateway right beside 1 Red (P2) Enemy Pylon.
+//       Because the Pylon belongs to P2, all 4 Blue structures remain dark Unpowered throughout.
+//   - Right Experiment (Phantom Power Grid -> Combat Defense -> EMP Blackout):
+//       4 Blue (P1) Photon Cannons + 1 Blue (P1) Gateway + 1 Red (P2) Enemy Pylon +
+//       1 Blue (P1) High Templar (200 energy, Hallucination researched).
+//     Phase 1 (0.0s..2.0s) : Both sides dark Unpowered; Red scouts walk up to silent Cannons.
+//     Phase 2 (2.0s..4.2s) : High Templar casts Hallucination on the Red Enemy Pylon ->
+//                            2 translucent Blue Hallucinated Pylons erupt beside it ->
+//                            all 4 Right Cannons & Gateway instantly wake up Powered!
+//     Phase 3 (4.2s..10.0s): Awakened Right Cannons blast and annihilate a Red assault wave
+//                            while the powered Gateway glows and warps out a real Blue Zealot!
+//     Phase 4 (10.0s..16s) : [K] Red Science Vessel swoops in & launches 1 EMP Shockwave ->
+//                            both Hallucinated Pylons vanish in blue smoke -> all 4 Right
+//                            Cannons & Gateway instantly slam back to dark Unpowered while
+//                            the Red Enemy Pylon remains untouched!
+import tech as T;
+
+const WORK = $L("Location 1");
+const CAM  = $L("Location 2");
+
+// Camera centered at (1008, 992):
+//   screen_x = world_x - 688, screen_y = world_y - 800
+//   video_x  = screen_x * 1.5, video_y = screen_y * 1.5
+//   Black divider tx=30 (world_x 960..992) -> screen_x 272..304 (video_x 408..456)
+//   All structures in world_y 864..1024 -> screen_y 64..224 (video_y 96..336, safely inside 42..380!)
+const CAM_X = 1008;
+const CAM_Y = 992;
+
+// Unit IDs
+const UID_VESSEL      = 9;
+const UID_ZERGLING    = 37;
+const UID_ZEALOT      = 65;
+const UID_DRAGOON     = 66;
+const UID_TEMPLAR     = 67;
+const UID_REVEALER    = 101;
+const UID_DEPOT       = 109;
+const UID_NEXUS       = 154;
+const UID_PYLON       = 156;
+const UID_GATEWAY     = 160;
+const UID_CANNON      = 162;
+
+// Orders & flags
+const ORD_MOVE        = 6;
+const ORD_ATTACK_MOVE = 14;
+const ORD_EMP         = 122;
+const FLAG_COMPLETED  = 0x00000001;
+const INVINCIBLE      = 0x04000000;
+
+// Tech IDs (TechSC 0..23)
+const TECH_EMP        = 2;
+const TECH_HALLUC     = 20;
+
+// Engine logical addresses
+const TECH_SC_AVAIL   = 0x58CE24;
+const TECH_SC_DONE    = 0x58CF44;
+const ALLIES          = 0x58D634;
+const KEYS            = 0x596A18;
+const UNIT_POOL_BASE  = 0x59CCA8;
+const UNIT_STRIDE     = 336;
+const UNIT_HEAD_BASE  = 0x6283F8;
+const NEXT_UNIT       = 0x628438;
+const PRIMARY_SEL     = 0x6284B8;
+const NET_BUF_MAX     = 0x57F0D8;
+const NET_BUF_USED    = 0x654AA0;
+
+// Left Control Base (world_x max for Blue buildings = 864 -> strictly >= 288px from Right Pylons!)
+const L_CAN_X   = [736, 800, 864];
+const L_CAN_Y   = [896, 896, 896];
+const L_GW_X    = 768;
+const L_GW_Y    = 976;
+const L_EPYL_X  = 896;
+const L_EPYL_Y  = 960;
+
+// Right Experiment Base (all 5 Blue buildings within 128px of Red Enemy Pylon at 1184, 928)
+// Open 2x2 flat desert immediately north (ty 26..27) and south (ty 30..31) of Red Enemy Pylon!
+const R_CAN_X   = [1056, 1120, 1248, 1248];
+const R_CAN_Y   = [ 896,  896,  896,  992];
+const R_GW_X    = 1056;
+const R_GW_Y    = 976;
+const R_EPYL_X  = 1184; // screen (496, 128)
+const R_EPYL_Y  = 928;
+const R_HT_X    = 1140; // screen (452, 196)
+const R_HT_Y    = 996;
+
+// Phase 1 Red scouts (walk right up to dark silent Cannons at east frontline)
+const SCOUT_CNT = 2;
+const SCOUT_X   = [1328, 1328];
+const SCOUT_Y   = [ 912,  976];
+
+// Phase 3 Red assault wave (4 Zealots + 1 Dragoon marching west into awakened 4-Cannon battery)
+const WAVE_CNT  = 5;
+const WAVE_UID  = [65, 65, 65, 65, 66];
+const WAVE_X    = [1332, 1332, 1344, 1344, 1356];
+const WAVE_Y    = [ 888,  996,  920,  968,  944];
+
+// Phase 4 Red Science Vessel entry & hover positions
+const VES_SPAWN_X = 1408;
+const VES_SPAWN_Y = 848;
+const VES_APPRO_X = 1288;
+const VES_APPRO_Y = 864;
+const VES_HOVER_X = 1216;
+const VES_HOVER_Y = 868;
+
+// Keys: [J]=Run, [K]=EMP Blackout, [L]=Reset, [O]=Stock Restore check
+const KEY_VKS   = [0x4A, 0x4B, 0x4C, 0x4F];
+const REQ_RUN   = 1;
+const REQ_EMP   = 2;
+const REQ_RESET = 3;
+const REQ_STOCK = 4;
+
+// Phases
+const PHASE_BLACKOUT = 1;
+const PHASE_POWERED  = 2;
+const PHASE_COMBAT   = 3;
+const PHASE_EMP_OFF  = 4;
+const PHASE_RESTORED = 5;
+
+const INPUT   = Db(8);
+const PKT_CMD = Db(24);
+const keyDown = EUDArray(4);
+const hud     = StringBuffer(1024);
+
+// Tracked unit handles
+const leftCannons  = EUDArray(3);
+const rightCannons = EUDArray(4);
+const rCanPrevCd   = EUDArray(4);
+const enemies      = EUDArray(8);
+const enemyDead    = EUDArray(8);
+
+var uAnchorP1  = 0;
+var uAnchorP2  = 0;
+var uLeftGw    = 0;
+var uLeftEPyl  = 0;
+var uRightGw   = 0;
+var uRightEPyl = 0;
+var uHT        = 0;
+var uVessel    = 0;
+
+// Stage state
+var tick              = 0;
+var phase             = 0;
+var ready             = 0;
+var request           = 0;
+var pendingReset      = 0;
+var stageAge          = 0;
+var poweredTick       = 0;
+var empTriggerTick    = 0;
+var empBlackoutTick   = 0;
+
+var scoutsSpawned     = 0;
+var waveSpawned       = 0;
+var enemyTotal        = 0;
+var redPylonProtected = 0;
+var gwQueueStage      = 0; // 0=none, 1=first zealot queued, 2=second zealot queued
+var gwBuildCapped     = 0;
+var empOrdered        = 0;
+var empHoverOrdered   = 0;
+var empTargetX        = R_EPYL_X;
+var empTargetY        = R_EPYL_Y;
+
+// Telemetry (exported to P8 Deaths 200..227)
+var leftUnpowered     = 0;
+var rightUnpowered    = 0;
+var rightPowered      = 0;
+var hallucPylons      = 0;
+var hallucPylonsPeak  = 0;
+var htSelected        = 0;
+var htOrder           = 0;
+var htEnergy          = 0;
+var shotsUnpowered    = 0;
+var shotsPowered      = 0;
+var shotsAfterEmp     = 0;
+var enemiesKilled     = 0;
+var zealotsTrained    = 0;
+var gwTraining        = 0;
+var vesselAlive       = 0;
+var empFired          = 0;
+var redPylonAlive     = 0;
+var hx1               = 0;
+var hy1               = 0;
+var hx2               = 0;
+var hy2               = 0;
+var errors            = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    boxLoc(CAM, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(CAM);
+    setcurpl(cp);
+}
+
+function spawnUnit(uid, owner, x, y, r) {
+    boxLoc(WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) {
+        errors += 1;
+        return 0;
+    }
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors += 1;
+        return 0;
+    }
+    return u;
+}
+
+function encodeUnitTag(u) {
+    if (!T.isAlive(u)) return 0;
+    var idx = (u - UNIT_POOL_BASE) / UNIT_STRIDE + 1;
+    var gen = bread(u + 0xA5) & 0x1F;
+    return (idx + gen * 2048) & 0xFFFF;
+}
+
+function queueForP1(buf, size) {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (getcurpl() == 0) {
+        if (dwread(NET_BUF_MAX) > dwread(NET_BUF_USED) + size + 4) {
+            QueueGameCommand(buf, size);
+        }
+    }
+    setcurpl(cp);
+}
+
+// Atomically select Gateway, queue 1 Zealot, and re-select High Templar in one frame.
+function atomicTrainZealot(gw, ht) {
+    var gwTag = encodeUnitTag(gw);
+    var htTag = encodeUnitTag(ht);
+    if (gwTag == 0 || htTag == 0) return 0;
+
+    bwrite(PKT_CMD + 0, 0x09);
+    bwrite(PKT_CMD + 1, 1);
+    bwrite(PKT_CMD + 2, gwTag & 0xFF);
+    bwrite(PKT_CMD + 3, (gwTag / 256) & 0xFF);
+
+    bwrite(PKT_CMD + 4, 0x1F);
+    bwrite(PKT_CMD + 5, UID_ZEALOT & 0xFF);
+    bwrite(PKT_CMD + 6, 0);
+
+    bwrite(PKT_CMD + 7, 0x09);
+    bwrite(PKT_CMD + 8, 1);
+    bwrite(PKT_CMD + 9, htTag & 0xFF);
+    bwrite(PKT_CMD + 10, (htTag / 256) & 0xFF);
+
+    queueForP1(PKT_CMD, 11);
+    return 1;
+}
+
+function orderMoveTo(u, tx, ty) {
+    if (!T.isAlive(u)) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+function orderAttackMove(u, tx, ty) {
+    if (!T.isAlive(u)) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_ATTACK_MOVE);
+}
+
+function castEmpAt(u, tx, ty) {
+    if (!T.isAlive(u)) return;
+    wwrite(u + 0xA2, 200 * 256);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x57, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_EMP);
+}
+
+// Synchronized key relay via unused P6/P7/P8 alliance bits: [J]=1, [K]=2, [L]=3, [O]=4.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 10;
+    links |= ((n >> 1) & 1) << 12;
+    links |= ((n >> 2) & 1) << 14;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 4; k++) {
+            if (bread(KEYS + KEY_VKS[k]) != 0) {
+                if (keyDown[k] == 0) sendRequest(k + 1);
+                keyDown[k] = 1;
+            } else {
+                keyDown[k] = 0;
+            }
+        }
+    }
+    var n = (bread(ALLIES + 5) & 1)
+          + ((bread(ALLIES + 6) & 1) * 2)
+          + ((bread(ALLIES + 7) & 1) * 4);
+    if (n != 0) {
+        bwrite(ALLIES + 5, 0);
+        bwrite(ALLIES + 6, 0);
+        bwrite(ALLIES + 7, 0);
+        request = n;
+    }
+}
+
+function clearArena() {
+    // Restore stock flag before removing/respawning Pylons cleanly.
+    T.restoreStock();
+
+    RemoveUnit(UID_PYLON,    P1);
+    RemoveUnit(UID_CANNON,   P1);
+    RemoveUnit(UID_GATEWAY,  P1);
+    RemoveUnit(UID_TEMPLAR,  P1);
+    RemoveUnit(UID_ZEALOT,   P1);
+
+    RemoveUnit(UID_PYLON,    P2);
+    RemoveUnit(UID_ZERGLING, P2);
+    RemoveUnit(UID_ZEALOT,   P2);
+    RemoveUnit(UID_DRAGOON,  P2);
+    RemoveUnit(UID_VESSEL,   P2);
+
+    for (var i = 0; i < 3; i++) leftCannons[i] = 0;
+    for (var j = 0; j < 4; j++) {
+        rightCannons[j] = 0;
+        rCanPrevCd[j]   = 0;
+    }
+    for (var e = 0; e < 8; e++) {
+        enemies[e]   = 0;
+        enemyDead[e] = 0;
+    }
+
+    uLeftGw    = 0;
+    uLeftEPyl  = 0;
+    uRightGw   = 0;
+    uRightEPyl = 0;
+    uHT        = 0;
+    uVessel    = 0;
+
+    stageAge          = 0;
+    poweredTick       = 0;
+    empTriggerTick    = 0;
+    empBlackoutTick   = 0;
+    scoutsSpawned     = 0;
+    waveSpawned       = 0;
+    enemyTotal        = 0;
+    redPylonProtected = 0;
+    gwQueueStage      = 0;
+    gwBuildCapped     = 0;
+    empOrdered        = 0;
+    empHoverOrdered   = 0;
+    empTargetX        = R_EPYL_X;
+    empTargetY        = R_EPYL_Y;
+
+    leftUnpowered     = 0;
+    rightUnpowered    = 0;
+    rightPowered      = 0;
+    hallucPylons      = 0;
+    hallucPylonsPeak  = 0;
+    htSelected        = 0;
+    htOrder           = 0;
+    htEnergy          = 0;
+    shotsUnpowered    = 0;
+    shotsPowered      = 0;
+    shotsAfterEmp     = 0;
+    enemiesKilled     = 0;
+    zealotsTrained    = 0;
+    gwTraining        = 0;
+    vesselAlive       = 0;
+    empFired          = 0;
+    redPylonAlive     = 0;
+    hx1               = 0;
+    hy1               = 0;
+    hx2               = 0;
+    hy2               = 0;
+}
+
+function beginRun() {
+    clearArena();
+    SetResources(P1, SetTo, 1000, Ore);
+    phase = PHASE_BLACKOUT;
+    pendingReset = 1;
+    aimCamera();
+}
+
+function buildArena() {
+    pendingReset = 0;
+
+    // 1) Spawn all real buildings while stock Building bit (0x01) is active so the two Red
+    //    Enemy Pylons get normal grounded building placement and psi registration.
+    T.restoreStock();
+
+    // Left Control Base (Dark Unpowered Blue base beside Red Enemy Pylon)
+    for (var i = 0; i < 3; i++) {
+        leftCannons[i] = spawnUnit(UID_CANNON, P1, L_CAN_X[i], L_CAN_Y[i], 4);
+    }
+    uLeftGw   = spawnUnit(UID_GATEWAY, P1, L_GW_X,   L_GW_Y,   4);
+    uLeftEPyl = spawnUnit(UID_PYLON,   P2, L_EPYL_X, L_EPYL_Y, 4);
+
+    // Right Experiment Base (Dark Unpowered Blue base beside Red Enemy Pylon + Blue High Templar)
+    for (var j = 0; j < 4; j++) {
+        rightCannons[j] = spawnUnit(UID_CANNON, P1, R_CAN_X[j], R_CAN_Y[j], 4);
+    }
+    uRightGw   = spawnUnit(UID_GATEWAY, P1, R_GW_X,   R_GW_Y,   4);
+    uRightEPyl = spawnUnit(UID_PYLON,   P2, R_EPYL_X, R_EPYL_Y, 4);
+
+    uHT = spawnUnit(UID_TEMPLAR, P1, R_HT_X, R_HT_Y, 8);
+    if (uHT != 0) {
+        wwrite(uHT + 0xA2, 200 * 256);
+    }
+
+    // 2) Flip the single Pylon Building bit (0x01 -> 0x00) so High Templar Hallucination
+    //    can directly target the Red Enemy Pylon!
+    T.enablePhantomPylon();
+    aimCamera();
+}
+
+function spawnScouts() {
+    for (var s = 0; s < SCOUT_CNT; s++) {
+        var u = spawnUnit(UID_ZERGLING, P2, SCOUT_X[s], SCOUT_Y[s], 8);
+        enemies[enemyTotal]   = u;
+        enemyDead[enemyTotal] = 0;
+        enemyTotal += 1;
+        if (u != 0) {
+            dwwrite(u + 0x08, 28 * 256);
+            orderAttackMove(u, R_CAN_X[2], (s == 0) ? R_CAN_Y[2] : R_CAN_Y[3]);
+        }
+    }
+}
+
+function spawnAssaultWave() {
+    for (var w = 0; w < WAVE_CNT; w++) {
+        var uid = WAVE_UID[w];
+        var u = spawnUnit(uid, P2, WAVE_X[w], WAVE_Y[w], 8);
+        enemies[enemyTotal]   = u;
+        enemyDead[enemyTotal] = 0;
+        enemyTotal += 1;
+        if (u != 0) {
+            if (uid == UID_ZEALOT) {
+                dwwrite(u + 0x08, 30 * 256);
+                dwwrite(u + 0x60, 24 * 256);
+            } else {
+                dwwrite(u + 0x08, 45 * 256);
+                dwwrite(u + 0x60, 30 * 256);
+            }
+            var ty = (w % 2 == 0) ? R_CAN_Y[2] : R_CAN_Y[3];
+            orderAttackMove(u, R_CAN_X[2], ty);
+        }
+    }
+}
+
+function launchEmpStrike() {
+    if (uVessel != 0 && T.isAlive(uVessel) != 0) return;
+    if (hallucPylons == 0) return;
+    uVessel = spawnUnit(UID_VESSEL, P2, VES_SPAWN_X, VES_SPAWN_Y, 8);
+    if (uVessel != 0) {
+        wwrite(uVessel + 0xA2, 200 * 256);
+        orderMoveTo(uVessel, VES_APPRO_X, VES_APPRO_Y);
+    }
+    empTriggerTick  = stageAge;
+    empOrdered      = 0;
+    empHoverOrdered = 0;
+    empFired        = 0;
+}
+
+function scanP1Entities() {
+    var hCnt = 0;
+    var zCnt = 0;
+    var x1 = 0; var y1 = 0;
+    var x2 = 0; var y2 = 0;
+
+    var u = dwread(UNIT_HEAD_BASE);
+    var guard = 0;
+    while (u != 0 && guard < 200) {
+        guard += 1;
+        if (T.isAlive(u) != 0) {
+            var uid = wread(u + 0x64);
+            if (uid == UID_PYLON && T.isHallucination(u) != 0) {
+                hCnt += 1;
+                if (hCnt == 1) {
+                    x1 = wread(u + 0x28);
+                    y1 = wread(u + 0x2A);
+                } else if (hCnt == 2) {
+                    x2 = wread(u + 0x28);
+                    y2 = wread(u + 0x2A);
+                }
+            } else if (uid == UID_ZEALOT && (dwread(u + 0xDC) & FLAG_COMPLETED) != 0) {
+                zCnt += 1;
+            }
+        }
+        var nxt = dwread(u + 0x6C);
+        if (nxt == u) break;
+        u = nxt;
+    }
+
+    hallucPylons   = hCnt;
+    zealotsTrained = zCnt;
+    if (hCnt > hallucPylonsPeak) hallucPylonsPeak = hCnt;
+
+    if (hCnt >= 1) {
+        hx1 = x1;
+        hy1 = y1;
+        if (hCnt >= 2) {
+            hx2 = x2;
+            hy2 = y2;
+            empTargetX = (x1 + x2) / 2;
+            empTargetY = (y1 + y2) / 2;
+        } else {
+            empTargetX = x1;
+            empTargetY = y1;
+        }
+    }
+}
+
+function sampleTelemetry() {
+    // 1) Left Control power state (expected 4/4 Unpowered throughout)
+    var lOff = 0;
+    for (var i = 0; i < 3; i++) {
+        if (T.isUnpowered(leftCannons[i]) != 0) lOff += 1;
+    }
+    if (T.isUnpowered(uLeftGw) != 0) lOff += 1;
+    leftUnpowered = lOff;
+
+    // 2) Right Experiment power state & Cannon firing telemetry
+    var rOff = 0;
+    var rOn  = 0;
+    for (var j = 0; j < 4; j++) {
+        var c = rightCannons[j];
+        if (T.isAlive(c) != 0) {
+            var cOff = T.isUnpowered(c);
+            if (cOff != 0) rOff += 1;
+            else rOn += 1;
+
+            var cd = bread(c + 0x55);
+            if (cd > rCanPrevCd[j]) {
+                if (cOff != 0) {
+                    shotsUnpowered += 1;
+                    if (empBlackoutTick != 0) shotsAfterEmp += 1;
+                } else {
+                    shotsPowered += 1;
+                }
+            }
+            rCanPrevCd[j] = cd;
+        }
+    }
+    if (T.isAlive(uRightGw) != 0) {
+        if (T.isUnpowered(uRightGw) != 0) rOff += 1;
+        else rOn += 1;
+    }
+    rightUnpowered = rOff;
+    rightPowered   = rOn;
+
+    // 3) Scan P1 Hallucinated Pylons & trained Zealots
+    scanP1Entities();
+
+    // 4) Gateway training observer + build timer pacing
+    if (T.isAlive(uRightGw) != 0) {
+        var bTrain = dwread(uRightGw + 0xEC);
+        if (bTrain != 0) {
+            gwTraining = 1;
+            if (gwBuildCapped == 0 && wread(bTrain + 0xAC) > 64) {
+                wwrite(bTrain + 0xAC, 64);
+                gwBuildCapped = 1;
+            }
+        } else {
+            gwTraining = 0;
+            if (gwBuildCapped != 0 && gwQueueStage == 1) {
+                gwBuildCapped = 0;
+            }
+        }
+    } else {
+        gwTraining = 0;
+    }
+
+    // 5) Enemy kills
+    for (var e = 0; e < enemyTotal; e++) {
+        if (enemyDead[e] != 0) continue;
+        if (T.isAlive(enemies[e]) == 0) {
+            enemyDead[e] = 1;
+            enemiesKilled += 1;
+        }
+    }
+
+    // 6) High Templar, Science Vessel & Red Enemy Pylon observers
+    var sel = dwread(PRIMARY_SEL);
+    htSelected = (uHT != 0 && sel == uHT) ? 1 : 0;
+    if (T.isAlive(uHT) != 0) {
+        htOrder  = bread(uHT + 0x4D);
+        htEnergy = wread(uHT + 0xA2) / 256;
+    } else {
+        htOrder  = 0;
+        htEnergy = 0;
+    }
+
+    if (T.isAlive(uVessel) != 0) {
+        vesselAlive = 1;
+        if (empOrdered != 0 && wread(uVessel + 0xA2) < 150 * 256) {
+            empFired = 1;
+        }
+    } else {
+        vesselAlive = 0;
+    }
+
+    redPylonAlive = T.isAlive(uRightEPyl);
+}
+
+function stepStageLogic() {
+    // Phase 1: send 2 Red scout Zerglings at tick 16 toward the dark silent Right Cannons.
+    if (scoutsSpawned == 0 && stageAge == 16 && phase == PHASE_BLACKOUT) {
+        spawnScouts();
+        scoutsSpawned = 1;
+    }
+
+    // Detect Hallucination success -> protect Red Enemy Pylon from friendly Cannon focus fire
+    // so Cannons focus 100% on the attacking Red wave and Red Pylon survives into Phase 4.
+    if (hallucPylons >= 1 && redPylonProtected == 0 && T.isAlive(uRightEPyl) != 0) {
+        dwwrite(uRightEPyl + 0xDC, dwread(uRightEPyl + 0xDC) | INVINCIBLE);
+        redPylonProtected = 1;
+    }
+
+    // Transition Phase 1 -> Phase 2 as soon as the 2 Hallucinated Pylons power all 5 Right buildings!
+    if (phase == PHASE_BLACKOUT && hallucPylons == 2 && rightPowered == 5) {
+        phase = PHASE_POWERED;
+        poweredTick = stageAge;
+    }
+
+    // Queue Zealot production on powered Gateway atomically (without losing High Templar selection).
+    if ((phase == PHASE_POWERED || phase == PHASE_COMBAT) && rightPowered == 5) {
+        if (gwQueueStage == 0 && stageAge >= poweredTick + 2) {
+            if (atomicTrainZealot(uRightGw, uHT) != 0) {
+                gwQueueStage = 1;
+                gwBuildCapped = 0;
+            }
+        } else if (gwQueueStage == 1 && zealotsTrained >= 1 && gwTraining == 0) {
+            // Queue a second Zealot so Gateway stays visibly glowing & freezes cleanly on EMP blackout!
+            if (atomicTrainZealot(uRightGw, uHT) != 0) {
+                gwQueueStage = 2;
+                gwBuildCapped = 1; // let second Zealot keep full bar so it freezes cleanly on EMP
+            }
+        }
+    }
+
+    // Phase 3: Launch the Red assault wave 20 ticks (~0.83s) after the Right base lights up!
+    if (phase == PHASE_POWERED && waveSpawned == 0 && stageAge >= poweredTick + 20) {
+        spawnAssaultWave();
+        waveSpawned = 1;
+        phase = PHASE_COMBAT;
+    }
+
+    // Keep surviving Red attackers pushing straight into the frontline Cannons.
+    if (waveSpawned != 0 && (stageAge % 12) == 0 && empBlackoutTick == 0) {
+        for (var e = 0; e < enemyTotal; e++) {
+            var eu = enemies[e];
+            if (enemyDead[e] == 0 && T.isAlive(eu) != 0 && bread(eu + 0x4D) != ORD_ATTACK_MOVE) {
+                var ty = (e % 2 == 0) ? R_CAN_Y[2] : R_CAN_Y[3];
+                orderAttackMove(eu, R_CAN_X[2], ty);
+            }
+        }
+    }
+
+    // Phase 4: Science Vessel swoops into frame (~14 ticks), takes warning fire, then launches EMP!
+    if (uVessel != 0 && T.isAlive(uVessel) != 0) {
+        // Keep Vessel alive if focused heavily during dramatic swoop before EMP fires.
+        if (empFired == 0 && dwread(uVessel + 0x08) < 90 * 256) {
+            dwwrite(uVessel + 0x08, 90 * 256);
+        }
+        if (empOrdered == 0 && stageAge >= empTriggerTick + 14) {
+            castEmpAt(uVessel, empTargetX, empTargetY);
+            empOrdered = 1;
+        }
+        if (empFired != 0 && hallucPylons == 0 && empHoverOrdered == 0) {
+            orderMoveTo(uVessel, VES_HOVER_X, VES_HOVER_Y);
+            empHoverOrdered = 1;
+        }
+    }
+
+    // Detect EMP Blackout completion (both Hallucinated Pylons gone & all 5 Right buildings dark!)
+    if (empFired != 0 && hallucPylons == 0 && rightUnpowered == 5 && empBlackoutTick == 0) {
+        empBlackoutTick = stageAge;
+        phase = PHASE_EMP_OFF;
+    }
+}
+
+function initStage() {
+    T.init();
+    T.restoreStock();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    bwrite(ALLIES + 5, 0);
+    bwrite(ALLIES + 6, 0);
+    bwrite(ALLIES + 7, 0);
+
+    // Grant Hallucination to P1 and EMP Shockwave to P2
+    bwrite(TECH_SC_AVAIL + TECH_HALLUC, 1);
+    bwrite(TECH_SC_DONE  + TECH_HALLUC, 1);
+    bwrite(TECH_SC_AVAIL + 24 + TECH_EMP, 1);
+    bwrite(TECH_SC_DONE  + 24 + TECH_EMP, 1);
+
+    SetResources(P1, SetTo, 1000, Ore);
+    SetResources(P2, SetTo, 0, OreAndGas);
+
+    // Off-screen invincible anchors: P1 Nexus (+9 Protoss supply, 0 extra Pylons!) & P2 Depot.
+    uAnchorP1 = spawnUnit(UID_NEXUS, P1, 160, 160, 8);
+    if (uAnchorP1 != 0) dwwrite(uAnchorP1 + 0xDC, dwread(uAnchorP1 + 0xDC) | INVINCIBLE);
+    uAnchorP2 = spawnUnit(UID_DEPOT, P2, 320, 160, 8);
+    if (uAnchorP2 != 0) dwwrite(uAnchorP2 + 0xDC, dwread(uAnchorP2 + 0xDC) | INVINCIBLE);
+
+    // Off-stage Map Revealers grant full arena visibility with zero building-placement collision.
+    spawnUnit(UID_REVEALER, P1, 640,  768,  16);
+    spawnUnit(UID_REVEALER, P1, 1008, 768,  16);
+    spawnUnit(UID_REVEALER, P1, 1376, 768,  16);
+    spawnUnit(UID_REVEALER, P1, 640,  1184, 16);
+    spawnUnit(UID_REVEALER, P1, 1376, 1184, 16);
+
+    aimCamera();
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+
+    if (tick == 2) {
+        beginRun();
+        ready = 1;
+    }
+    if (phase == 0) return;
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == REQ_RUN || r == REQ_RESET) {
+            beginRun();
+            return;
+        } else if (r == REQ_EMP) {
+            launchEmpStrike();
+        } else if (r == REQ_STOCK) {
+            T.restoreStock();
+            phase = PHASE_RESTORED;
+        }
+    }
+
+    if (pendingReset != 0) {
+        buildArena();
+        sampleTelemetry();
+        return;
+    }
+
+    stageAge += 1;
+    stepStageLogic();
+    sampleTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,                  200);
+    SetDeaths(P8, SetTo, phase,                 201);
+    SetDeaths(P8, SetTo, ready,                 202);
+    SetDeaths(P8, SetTo, T.isApplied(),         203);
+    SetDeaths(P8, SetTo, T.isRestored(),        204);
+    SetDeaths(P8, SetTo, T.readPylonFlagByte(), 205);
+    SetDeaths(P8, SetTo, leftUnpowered,         206);
+    SetDeaths(P8, SetTo, rightUnpowered,        207);
+    SetDeaths(P8, SetTo, rightPowered,          208);
+    SetDeaths(P8, SetTo, hallucPylons,          209);
+    SetDeaths(P8, SetTo, hallucPylonsPeak,      210);
+    SetDeaths(P8, SetTo, htSelected,            211);
+    SetDeaths(P8, SetTo, htOrder,               212);
+    SetDeaths(P8, SetTo, htEnergy,              213);
+    SetDeaths(P8, SetTo, shotsUnpowered,        214);
+    SetDeaths(P8, SetTo, shotsPowered,          215);
+    SetDeaths(P8, SetTo, shotsAfterEmp,         216);
+    SetDeaths(P8, SetTo, enemiesKilled,         217);
+    SetDeaths(P8, SetTo, zealotsTrained,        218);
+    SetDeaths(P8, SetTo, gwTraining,            219);
+    SetDeaths(P8, SetTo, vesselAlive,           220);
+    SetDeaths(P8, SetTo, empFired,              221);
+    SetDeaths(P8, SetTo, redPylonAlive,         222);
+    SetDeaths(P8, SetTo, hx1,                   223);
+    SetDeaths(P8, SetTo, hy1,                   224);
+    SetDeaths(P8, SetTo, hx2,                   225);
+    SetDeaths(P8, SetTo, hy2,                   226);
+    SetDeaths(P8, SetTo, errors,                227);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_EMP_OFF) {
+        hud.printfAt(9, "\x03EMP Blackout: \x070 Hallucinated Pylons \x04| Left: \x040/4 \x04| Right: \x07{}/5 Powered", rightPowered);
+        hud.printAt(10, "\x04[J] Run   \x07[K] EMP Blackout   \x04[L] Reset");
+    } else if (phase == PHASE_POWERED || phase == PHASE_COMBAT) {
+        hud.printfAt(9, "\x03Phantom Grid: \x07{} Hallucinated Pylons \x04| Left: \x040/4 \x04| Right: \x07{}/5 Powered \x04| Kills: \x07{}", hallucPylons, rightPowered, enemiesKilled);
+        hud.printAt(10, "\x07[J] Run   \x04[K] EMP Blackout   \x04[L] Reset");
+    } else if (phase == PHASE_RESTORED) {
+        hud.printAt(9, "\x03Stock Mode: \x04Pylon Hallucination Disabled");
+        hud.printAt(10, "\x04[J] Run   \x04[K] EMP Blackout   \x07[L] Reset");
+    } else {
+        hud.printfAt(9, "\x03Unpowered Contrast: \x04Left \x070/4 \x04| Right \x07{}/5 Powered \x04| Cast Hallucination on Red Pylon", rightPowered);
+        hud.printAt(10, "\x07[J] Run   \x04[K] EMP Blackout   \x04[L] Reset");
+    }
+
+    setcurpl(cp);
+}

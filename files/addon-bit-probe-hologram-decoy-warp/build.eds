@@ -1,0 +1,8 @@
+[main]
+input: addon-bit-probe-hologram-decoy-warp-base.scx
+output: addon-bit-probe-hologram-decoy-warp.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

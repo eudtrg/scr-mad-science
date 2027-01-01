@@ -1,0 +1,112 @@
+// Goliath Flag Run: capture the flag with a unit that can fight, run by the game's own flag rules.
+//
+// The game still contains a complete flag mode. A Flag Beacon raises a flag of its owner, an enemy
+// worker that touches the flag carries it on its back, the flag drops where the carrier dies, and it
+// is captured when a living carrier reaches a Flag Beacon of its own side. Three small writes open all
+// of that in a custom map, for a Goliath:
+//
+//   1. A Flag Beacon waits until the elapsed time counter reads 600. Writing 600 once at the start
+//      raises every flag at once and lets every beacon accept captures.
+//   2. Only types with the worker flag may carry. The Goliath gets that flag.
+//   3. A worker runs away when it is hit while standing guard. That is switched off, so the carrier
+//      stands its ground.
+//
+// Pick-up, the flag on the back, drop, relay and capture are all done by the game after that.
+//
+// Two more writes are only for the eye. The turret of a Goliath is drawn over its body and would hide
+// the flag, so new Goliaths get a body that is drawn one layer higher. And the flag takes its color
+// from the body it is pinned to, so the body shows the color of the flag owner during the run.
+//
+// Choose the carrier type with care. The flag is pinned to a spot that the picture of the unit has to
+// provide, and the game does not check whether it is there. The Goliath and the Wraith have one. The
+// Marine and the Zealot do not, and the game may crash the moment they touch a flag.
+//
+// The worker flag and the run-away switch count for every player. The elapsed time counter is the one
+// that the Elapsed Time condition reads, so that condition sees 600 as well.
+
+const ELAPSED_TIME = 0x58D6F8;
+const ABILITY      = 0x664080;   // ability flags, 4 bytes per unit type
+const RUNS_AWAY    = 0x664C80;   // "leaves when hit", 1 byte per order
+
+const DRAW_LAYER   = 0x663150;   // read when a unit is made, 1 byte per unit type
+
+const WORKER       = 0x08;
+const FLAG_TIME    = 600;
+const ORD_GUARD_A  = 2;
+const ORD_GUARD_B  = 3;
+const ORD_RAISE    = 153;        // Flag Beacon: put up a flag, then wait for captures
+
+const UID_FLAG = 215;
+
+var saved, savedType, savedAbility, savedRunA, savedRunB, savedLayer;
+
+// Call once at the start of the map.
+function openFlagBases() {
+    dwwrite(ELAPSED_TIME, FLAG_TIME);
+}
+
+// Let one unit type carry enemy flags. Units made after this show the flag in front of their turret.
+function allowCarrier(uid) {
+    if (saved == 0) {
+        savedType    = uid;
+        savedAbility = dwread(ABILITY + uid * 4);
+        savedRunA    = bread(RUNS_AWAY + ORD_GUARD_A);
+        savedRunB    = bread(RUNS_AWAY + ORD_GUARD_B);
+        savedLayer   = bread(DRAW_LAYER + uid);
+        bwrite(DRAW_LAYER + uid, savedLayer + 1);
+        saved = 1;
+    }
+    dwwrite(ABILITY + uid * 4, dwread(ABILITY + uid * 4) | WORKER);
+    bwrite(RUNS_AWAY + ORD_GUARD_A, 0);
+    bwrite(RUNS_AWAY + ORD_GUARD_B, 0);
+}
+
+// Back to the original rules. Do this only while nobody carries a flag.
+function restoreAll() {
+    if (saved == 0) return;
+    dwwrite(ABILITY + savedType * 4, savedAbility);
+    bwrite(RUNS_AWAY + ORD_GUARD_A, savedRunA);
+    bwrite(RUNS_AWAY + ORD_GUARD_B, savedRunB);
+    bwrite(DRAW_LAYER + savedType, savedLayer);
+    saved = 0;
+}
+
+function isCarrierType(uid) {
+    if ((dwread(ABILITY + uid * 4) & WORKER) != 0) return 1;
+    return 0;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// A captured flag does not come back by itself. This lets a beacon put up a new one.
+function raiseFlag(beacon) {
+    if (isAlive(beacon) == 0) return;
+    bwrite(beacon + 0x4E, 0);
+    bwrite(beacon + 0x4D, ORD_RAISE);
+}
+
+// The flag on the back of this unit, or 0.
+function heldFlag(u) {
+    if (isAlive(u) == 0) return 0;
+    if (isCarrierType(wread(u + 0x64)) == 0) return 0;
+    var f = dwread(u + 0xC0);
+    if (f == 0) return 0;
+    if (wread(f + 0x64) != UID_FLAG) return 0;
+    return f;
+}
+
+// Call once per frame for each possible carrier. Its body wears the color of the flag on its back.
+function paintFlag(u) {
+    if (isAlive(u) == 0) return;
+    var color = bread(u + 0x4C);
+    var f = heldFlag(u);
+    if (f != 0) color = bread(f + 0x4C);
+    var body = dwread(u + 0x0C);
+    if (bread(body + 0x0A) != color) bwrite(body + 0x0A, color);
+}

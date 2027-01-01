@@ -1,0 +1,8 @@
+[main]
+input: cthingy-sprite129-explored-fog-sonar-base.scx
+output: cthingy-sprite129-explored-fog-sonar.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

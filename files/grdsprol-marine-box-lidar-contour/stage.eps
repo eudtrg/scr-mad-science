@@ -1,0 +1,763 @@
+// Stage controller for self-clearing 3-pass terrain-contour LiDAR showcase.
+// Zero Marines exist anywhere on the map; off-screen emitters sweep 7 horizontal scan beams
+// across a Space Platform archipelago (left peninsula + 32px narrow bridge + wide right island).
+// Staggered finite-lifetime iscripts (250f / 200f / 150f) hold the full 3-color contour cleanly,
+// then auto-dissolve all stamps in sweep order back to 0 active sprites.
+// [J] 3-Pass Auto Scan | [K] Single Pass | [L] Clear Now (instant Pylon GC)
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+
+// Camera centered on archipelago (world_y 896..1056 -> video_y 96..336, well inside safe crop).
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Off-screen emitter/target columns (96px outside viewport [704..1344], over space void).
+// Keeps Wraith emitters, Shuttle targets, and end-of-flight bursts 100% off-screen.
+const EMIT_X = 608;
+const TARG_X = 1440;
+
+// 7 scan rows (22px spacing, centered on bridge midline y=976), spanning tile rows 28..32:
+//   Row 0 (910) -> ty 28 | Row 1 (932), 2 (954) -> ty 29 | Row 3 (976) -> ty 30
+//   Row 4 (998), 5 (1020) -> ty 31 | Row 6 (1042) -> ty 32
+const NUM_ROWS = 7;
+const ROW_Y    = [910, 932, 954, 976, 998, 1020, 1042];
+
+// 5 stationary off-screen tile-row anchors (Map Revealers at x=128, centered in ty 28..32)
+// so live sprite-511 traversal never double-counts or drifts across tile-row boundaries.
+const NUM_ANCHORS = 5;
+const ANCHOR_X    = 128;
+const ANCHOR_Y    = [912, 944, 976, 1008, 1040];
+
+// Off-screen Pylon GC spots on the lower half of the off-screen pad (ty 5..6, tx 3..10)
+const NUM_GC_SPOTS = 4;
+const GC_SPOT_X    = [128, 192, 256, 320];
+const GC_SPOT_Y    = 192;
+
+// Erosion radii per pass
+const BOX_PASS1 = 1;
+const BOX_PASS2 = 20;
+const BOX_PASS3 = 44;
+
+// Target elevations per pass -> guarantees stamp layer order Green(6) < Cyan(10) < Gold(14)
+const ELEV_PASS1 = 4;
+const ELEV_PASS2 = 8;
+const ELEV_PASS3 = 12;
+
+// Flight parameters: 12.0 px/frame -> 24px horizontal stamp spacing, ~62f viewport transit
+const SCAN_RANGE = 856;  // distance=832px <= 856px; +20px overshoot = 852px (608 -> 1460)
+const SCAN_SPEED = 3072; // 12.0 px/frame (24px x 22px clean dot grid)
+
+// Unit IDs (Marine 0 is never spawned!)
+const UID_MARINE   = 0;
+const UID_WRAITH   = 8;  // Off-screen P1 air scanner emitter (flingy 80)
+const UID_SHUTTLE  = 69; // Off-screen P2 air beam target (flingy 44, unarmed)
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+const FLINGY_WRAITH  = 80;
+const FLINGY_SHUTTLE = 44;
+
+// Logical DAT/engine addresses for emitter/target immobilization & synchronized key input
+const NEXT_UNIT       = 0x628438;
+const UNITS_ELEVATION = 0x663150;
+const UNITS_GND_WEAP  = 0x6636B8;
+const UNITS_AIR_WEAP  = 0x6616E0;
+const UNITS_PLACE_BOX = 0x662860;
+const UNITS_BOX_BASE  = 0x6617C8;
+const FLINGY_SPEED    = 0x6C9EF8;
+const FLINGY_ACCEL    = 0x6C9C78;
+const ALLIES          = 0x58D634;
+const KEYS            = 0x596A18;
+const PLAYER_TYPE     = 0x57EEE8;
+
+const INVINCIBLE  = 0x04000000;
+const ORD_ATTACK  = 10;
+const ORD_NOTHING = 23;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+// Phases
+const PHASE_BOOT    = 0;
+const PHASE_STANDBY = 1;
+const PHASE_PASS1   = 2;
+const PHASE_PASS2   = 3;
+const PHASE_PASS3   = 4;
+const PHASE_HOLD    = 5; // All 3 passes complete; full 3-color contour held cleanly (~3.0s)
+const PHASE_FADING  = 6; // Finite-lifetime radar afterglow actively dissolving
+const PHASE_CLEARED = 7; // All stamps auto-cleared (liveStamps == 0), clean bare terrain
+const PHASE_GC      = 8; // Instant on-demand Pylon GC sweep ([L] key)
+
+// Timing (24 fps Fastest -> ~17.0s full showcase: scan -> 3-color hold -> auto-fade -> clean deck)
+// waveX(fAge) ~ 620 + (fAge - 2) * 12
+const STANDBY_FRAMES = 20;  // ~0.9s clean bare terrain preview while emitters align due east
+const F_PEN_START    = 14;  // x ~ 764 (clear of left peninsula start 800)
+const F_PEN_END      = 28;  // x ~ 932 (past left peninsula end 927)
+const F_BRIDGE_START = 30;  // x ~ 956 (strictly inside narrow bridge [928..1055])
+const F_BRIDGE_END   = 35;  // x ~ 1016 (60px clear of Pass 2 right island start 1076)
+const F_CORE_START   = 39;  // x ~ 1064 (just before island core 1100)
+const F_CORE_END     = 59;  // x ~ 1304 (past island end 1279)
+const F_PASS_END     = 62;  // x ~ 1340 (past viewport right edge; remaining flight is over void)
+const F_PASS_DONE    = 64;  // +4f delay = 68f/pass (2.83s) -> ~3.1s full 3-color hold
+const MAX_PASS_AGE   = 110; // safety cap if a row ever stalls
+
+const INPUT      = Db(8);
+const keyDown    = EUDArray(3);
+const hud        = StringBuffer(1024);
+
+const emitters   = EUDArray(7);
+const targets    = EUDArray(7);
+const firedRow   = EUDArray(7);
+const rowAnchors = EUDArray(5);
+const gcBatch    = EUDArray(4);
+
+var tick = 0;
+var phase = 0;
+var phaseAge = 0;
+var ready = 0;
+var request = 0;
+var autoMode = 1;
+var manualStep = 0;
+
+// Telemetry counters
+var marineCount = 0;
+var pass1Box = 0;
+var pass2Box = 0;
+var pass3Box = 0;
+
+var pass1Dots = 0;
+var pass2Dots = 0;
+var pass3Dots = 0;
+
+var pass1BridgeDots = 0;
+var pass2BridgeDots = 0;
+var pass3BridgeDots = 0;
+
+var pass1CoreDots = 0;
+var pass2CoreDots = 0;
+var pass3CoreDots = 0;
+
+var pass1PenDots = 0;
+var pass2PenDots = 0;
+var pass3PenDots = 0;
+
+var liveStamps = 0;
+var peakStamps = 0;
+var shotsPass1 = 0;
+var shotsPass2 = 0;
+var shotsPass3 = 0;
+var maxRowYErr = 0;
+var monotonicOk = 0;
+var errors = 0;
+var autoClearedFlag = 0;
+var gcReapedTotal = 0;
+var holdDuration = 0;
+var maxEmitterX = 0;
+
+// Working state for active pass / GC
+var snapPassStart   = 0;
+var snapPenStart    = 0;
+var snapBridgeStart = 0;
+var snapCoreStart   = 0;
+var passShots       = 0;
+var passTargetDelay = 0;
+var launchAge       = 0;
+var launchRecorded  = 0;
+var gcCooldown      = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function aimCamera() {
+    setBox(LOC_SRC, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function make(uid, owner, x, y) {
+    setBox(LOC_SRC, x, y, 2);
+    var u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function freezeUnit(u) {
+    if (!alive(u)) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x55, 200);
+    bwrite(u + 0x56, 200);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        if (bread(KEYS + KEY_J) != 0) {
+            if (!keyDown[0]) sendRequest(1);
+            keyDown[0] = 1;
+        } else keyDown[0] = 0;
+
+        if (bread(KEYS + KEY_K) != 0) {
+            if (!keyDown[1]) sendRequest(2);
+            keyDown[1] = 1;
+        } else keyDown[1] = 0;
+
+        if (bread(KEYS + KEY_L) != 0) {
+            if (!keyDown[2]) sendRequest(3);
+            keyDown[2] = 1;
+        } else keyDown[2] = 0;
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function countAllMarines() {
+    var total = 0;
+    for (var p = 0; p < 8; p++) {
+        total += dwread(0x582324 + p * 4 + UID_MARINE * 48);
+    }
+    return total;
+}
+
+// Exact count of LIVE sprite-511 stamps across the 5 archipelago tile rows (28..32),
+// anchored by stationary Map Revealers so counts never drift or double-count.
+function countAllLiveStamps() {
+    var total = 0;
+    for (var a = 0; a < NUM_ANCHORS; a++) {
+        var u = rowAnchors[a];
+        if (alive(u)) {
+            var sp = dwread(u + 0x0C);
+            total += T.countLiveStampsOnRow(sp);
+        }
+    }
+    return total;
+}
+
+function trackMaxEmitterX() {
+    for (var i = 0; i < NUM_ROWS; i++) {
+        var e = emitters[i];
+        if (alive(e)) {
+            var ex = wread(e + 0x28);
+            if (ex > maxEmitterX) maxEmitterX = ex;
+        }
+    }
+}
+
+function spawnRowAnchors() {
+    for (var a = 0; a < NUM_ANCHORS; a++) {
+        var r = make(UID_REVEALER, P1, ANCHOR_X, ANCHOR_Y[a]);
+        rowAnchors[a] = r;
+        if (r == 0) errors += 1;
+    }
+}
+
+function spawnTargetsWithElevation(elev) {
+    RemoveUnit(UID_SHUTTLE, P2);
+    bwrite(UNITS_ELEVATION + UID_SHUTTLE, elev);
+    for (var i = 0; i < NUM_ROWS; i++) {
+        var t = make(UID_SHUTTLE, P2, TARG_X, ROW_Y[i]);
+        targets[i] = t;
+        if (t == 0) {
+            errors += 1;
+        } else {
+            // Do NOT set INVINCIBLE on targets or Attack Unit refuses to target them.
+            // Disarmed W109 (explosion_type=0) already guarantees zero damage/aggro.
+            freezeUnit(t);
+        }
+    }
+}
+
+function spawnEmitters() {
+    RemoveUnit(UID_WRAITH, P1);
+    maxRowYErr = 0;
+    for (var i = 0; i < NUM_ROWS; i++) {
+        var e = make(UID_WRAITH, P1, EMIT_X, ROW_Y[i]);
+        emitters[i] = e;
+        if (e == 0) {
+            errors += 1;
+        } else {
+            dwwrite(e + 0xDC, dwread(e + 0xDC) | INVINCIBLE);
+            bwrite(e + 0x21, 64); // face due east (+X)
+            freezeUnit(e);
+            var yerr = absDiff(wread(e + 0x2A), ROW_Y[i]);
+            if (yerr > maxRowYErr) maxRowYErr = yerr;
+        }
+    }
+}
+
+function aimEmittersWithoutFiring() {
+    for (var i = 0; i < NUM_ROWS; i++) {
+        var e = emitters[i];
+        var t = targets[i];
+        if (alive(e) && alive(t)) {
+            wwrite(e + 0x58, wread(t + 0x28));
+            wwrite(e + 0x5A, wread(t + 0x2A));
+            dwwrite(e + 0x5C, t);
+            bwrite(e + 0x55, 200);
+            bwrite(e + 0x56, 200);
+            if (bread(e + 0x4D) != ORD_ATTACK) {
+                bwrite(e + 0x4E, 0);
+                bwrite(e + 0x85, 0);
+                bwrite(e + 0x4D, ORD_ATTACK);
+            }
+        }
+    }
+}
+
+function fireAllRowsOnce() {
+    passShots = 0;
+    launchAge = 0;
+    launchRecorded = 0;
+    for (var i = 0; i < NUM_ROWS; i++) {
+        firedRow[i] = 0;
+        var e = emitters[i];
+        var t = targets[i];
+        if (alive(e) && alive(t)) {
+            wwrite(e + 0x58, wread(t + 0x28));
+            wwrite(e + 0x5A, wread(t + 0x2A));
+            dwwrite(e + 0x5C, t);
+            bwrite(e + 0x4E, 0);
+            bwrite(e + 0x55, 0);
+            bwrite(e + 0x56, 0);
+            bwrite(e + 0x85, 0);
+            bwrite(e + 0x4D, ORD_ATTACK);
+        }
+    }
+}
+
+function monitorRowShots() {
+    for (var i = 0; i < NUM_ROWS; i++) {
+        var e = emitters[i];
+        if (!alive(e)) continue;
+        if (firedRow[i] == 0) {
+            if (bread(e + 0x56) > 0 || bread(e + 0x55) > 0) {
+                firedRow[i] = 1;
+                passShots += 1;
+                freezeUnit(e);
+            }
+        } else {
+            bwrite(e + 0x55, 200);
+            bwrite(e + 0x56, 200);
+            if (bread(e + 0x4D) != ORD_NOTHING) freezeUnit(e);
+        }
+    }
+}
+
+function beginPass(passNum, needRespawn) {
+    if (passNum == 1) {
+        T.configurePass(BOX_PASS1, T.IMG_PASS1_GREEN);
+        pass1Box = T.readMarineBoxHalf();
+        phase = PHASE_PASS1;
+        if (needRespawn != 0) {
+            spawnEmitters();
+            spawnTargetsWithElevation(ELEV_PASS1);
+            passTargetDelay = 4;
+        } else {
+            passTargetDelay = 0;
+        }
+    } else if (passNum == 2) {
+        T.configurePass(BOX_PASS2, T.IMG_PASS2_CYAN);
+        pass2Box = T.readMarineBoxHalf();
+        spawnEmitters();
+        spawnTargetsWithElevation(ELEV_PASS2);
+        phase = PHASE_PASS2;
+        passTargetDelay = 4;
+    } else {
+        T.configurePass(BOX_PASS3, T.IMG_PASS3_GOLD);
+        pass3Box = T.readMarineBoxHalf();
+        spawnEmitters();
+        spawnTargetsWithElevation(ELEV_PASS3);
+        phase = PHASE_PASS3;
+        passTargetDelay = 4;
+    }
+    phaseAge = 0;
+    launchAge = 0;
+    launchRecorded = 0;
+    snapPassStart = countAllLiveStamps();
+    liveStamps = snapPassStart;
+    if (passTargetDelay == 0) {
+        fireAllRowsOnce();
+    }
+}
+
+function stepActivePass(passNum) {
+    if (passTargetDelay > 0) {
+        aimEmittersWithoutFiring();
+        passTargetDelay -= 1;
+        if (passTargetDelay == 0) {
+            snapPassStart = countAllLiveStamps();
+            liveStamps = snapPassStart;
+            fireAllRowsOnce();
+        }
+        return;
+    }
+
+    phaseAge += 1;
+    monitorRowShots();
+
+    if (launchRecorded == 0 && passShots == NUM_ROWS) {
+        launchRecorded = 1;
+        launchAge = phaseAge;
+    }
+
+    if (launchRecorded != 0) {
+        var fAge = phaseAge - launchAge;
+        if (fAge == F_PEN_START) {
+            snapPenStart = countAllLiveStamps();
+            liveStamps = snapPenStart;
+        } else if (fAge == F_PEN_END) {
+            var penNow = countAllLiveStamps();
+            liveStamps = penNow;
+            var penDelta = (penNow >= snapPenStart) ? (penNow - snapPenStart) : 0;
+            if (passNum == 1) pass1PenDots = penDelta;
+            else if (passNum == 2) pass2PenDots = penDelta;
+            else pass3PenDots = penDelta;
+        } else if (fAge == F_BRIDGE_START) {
+            snapBridgeStart = countAllLiveStamps();
+            liveStamps = snapBridgeStart;
+        } else if (fAge == F_BRIDGE_END) {
+            var brNow = countAllLiveStamps();
+            liveStamps = brNow;
+            var brDelta = (brNow >= snapBridgeStart) ? (brNow - snapBridgeStart) : 0;
+            if (passNum == 1) pass1BridgeDots = brDelta;
+            else if (passNum == 2) pass2BridgeDots = brDelta;
+            else pass3BridgeDots = brDelta;
+        } else if (fAge == F_CORE_START) {
+            snapCoreStart = countAllLiveStamps();
+            liveStamps = snapCoreStart;
+        } else if (fAge == F_CORE_END) {
+            var crNow = countAllLiveStamps();
+            liveStamps = crNow;
+            var crDelta = (crNow >= snapCoreStart) ? (crNow - snapCoreStart) : 0;
+            if (passNum == 1) pass1CoreDots = crDelta;
+            else if (passNum == 2) pass2CoreDots = crDelta;
+            else pass3CoreDots = crDelta;
+        } else if (fAge == F_PASS_END) {
+            var endNow = countAllLiveStamps();
+            liveStamps = endNow;
+            var passDelta = (endNow >= snapPassStart) ? (endNow - snapPassStart) : 0;
+            if (passNum == 1) {
+                pass1Dots = passDelta;
+                shotsPass1 = passShots;
+            } else if (passNum == 2) {
+                pass2Dots = passDelta;
+                shotsPass2 = passShots;
+            } else {
+                pass3Dots = passDelta;
+                shotsPass3 = passShots;
+                if (pass1Dots > pass2Dots && pass2Dots > pass3Dots && pass3Dots > 0) {
+                    monotonicOk = 1;
+                } else {
+                    monotonicOk = 0;
+                }
+            }
+        }
+
+        if (fAge >= F_PASS_DONE) {
+            if (autoMode != 0) {
+                if (passNum == 1) beginPass(2, 1);
+                else if (passNum == 2) beginPass(3, 1);
+                else {
+                    liveStamps = countAllLiveStamps();
+                    peakStamps = liveStamps;
+                    phase = PHASE_HOLD;
+                    phaseAge = 0;
+                    holdDuration = 0;
+                }
+            } else {
+                liveStamps = countAllLiveStamps();
+                if (liveStamps > peakStamps) peakStamps = liveStamps;
+                phase = PHASE_HOLD;
+                phaseAge = 0;
+            }
+            return;
+        }
+    } else if (phaseAge >= MAX_PASS_AGE) {
+        if (passNum == 1) shotsPass1 = passShots;
+        else if (passNum == 2) shotsPass2 = passShots;
+        else shotsPass3 = passShots;
+        liveStamps = countAllLiveStamps();
+        peakStamps = liveStamps;
+        phase = PHASE_HOLD;
+        phaseAge = 0;
+    }
+}
+
+// Reclaim up to 4 live ground stamps every 2 frames via off-screen dummy Pylons (owned by P2 so
+// P1 supply display never flickers). Waiting 1 full tick between batches guarantees prior Pylons
+// and their target sprites are completely unlinked before the next tile-row scan.
+function stepInstantGc() {
+    phaseAge += 1;
+    if (gcCooldown > 0) {
+        gcCooldown -= 1;
+        return;
+    }
+
+    var found = 0;
+    for (var a = 0; a < NUM_ANCHORS; a++) {
+        if (found >= NUM_GC_SPOTS) break;
+        var u = rowAnchors[a];
+        if (alive(u)) {
+            var sp = dwread(u + 0x0C);
+            found = T.collectLiveStampsOnRow(sp, gcBatch, found, NUM_GC_SPOTS);
+        }
+    }
+
+    if (found == 0) {
+        liveStamps = 0;
+        phase = PHASE_CLEARED;
+        phaseAge = 0;
+        return;
+    }
+
+    var reaped = 0;
+    for (var i = 0; i < found; i++) {
+        if (T.reapGroundStamp(gcBatch[i], LOC_SRC, P2, GC_SPOT_X[i], GC_SPOT_Y) == 1) {
+            reaped += 1;
+            gcReapedTotal += 1;
+        }
+    }
+    gcCooldown = (reaped > 0) ? 1 : 2;
+}
+
+function stepStage() {
+    tick += 1;
+    marineCount = countAllMarines();
+    trackMaxEmitterX();
+    readInput();
+
+    if (tick == 4 && phase == PHASE_BOOT) {
+        ready = 1;
+        phase = PHASE_STANDBY;
+        phaseAge = 0;
+        aimCamera();
+        return;
+    }
+
+    liveStamps = countAllLiveStamps();
+
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 1) {
+            // [J]: start full 3-pass auto scan (endlessly reusable!)
+            autoMode = 1;
+            autoClearedFlag = 0;
+            peakStamps = 0;
+            beginPass(1, 1);
+        } else if (r == 2) {
+            // [K]: manual single-pass trigger (cycles 1 -> 2 -> 3)
+            autoMode = 0;
+            manualStep += 1;
+            if (manualStep > 3) manualStep = 1;
+            beginPass(manualStep, 1);
+        } else if (r == 3) {
+            // [L]: instant clear via Pylon +0xD0 GC
+            for (var i = 0; i < NUM_ROWS; i++) freezeUnit(emitters[i]);
+            gcCooldown = 0;
+            phase = PHASE_GC;
+            phaseAge = 0;
+        }
+        return;
+    }
+
+    if (phase == PHASE_STANDBY) {
+        phaseAge += 1;
+        aimEmittersWithoutFiring();
+        if (phaseAge >= STANDBY_FRAMES) {
+            autoMode = 1;
+            beginPass(1, 0);
+        }
+    } else if (phase == PHASE_PASS1) {
+        stepActivePass(1);
+    } else if (phase == PHASE_PASS2) {
+        stepActivePass(2);
+    } else if (phase == PHASE_PASS3) {
+        stepActivePass(3);
+    } else if (phase == PHASE_HOLD) {
+        phaseAge += 1;
+        if (liveStamps > peakStamps) peakStamps = liveStamps;
+        if (liveStamps == 0) {
+            holdDuration = phaseAge;
+            autoClearedFlag = 1;
+            phase = PHASE_CLEARED;
+            phaseAge = 0;
+        } else if (liveStamps < peakStamps) {
+            holdDuration = phaseAge;
+            phase = PHASE_FADING;
+            phaseAge = 0;
+        }
+    } else if (phase == PHASE_FADING) {
+        phaseAge += 1;
+        if (liveStamps == 0) {
+            autoClearedFlag = 1;
+            phase = PHASE_CLEARED;
+            phaseAge = 0;
+        }
+    } else if (phase == PHASE_GC) {
+        stepInstantGc();
+    } else if (phase == PHASE_CLEARED) {
+        phaseAge += 1;
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // Ensure P2 behaves cleanly without Computer AI wandering
+    bwrite(PLAYER_TYPE + 36, 2);
+
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    wwrite(ALLIES + 6, 0);
+
+    // Activate self-clearing LiDAR technique on W109 + sprites 510/511 + finite 3-color dots.
+    T.initLidarTech(SCAN_RANGE, SCAN_SPEED);
+
+    // Immobilize off-screen emitter (Wraith 8) & target (Shuttle 69) with tight boxes so
+    // all 7 scan rows spawn at exact Y coordinates with zero drift or separation.
+    bwrite(UNITS_GND_WEAP + UID_WRAITH, T.WEP_SPINES);
+    bwrite(UNITS_AIR_WEAP + UID_WRAITH, T.WEP_SPINES);
+    dwwrite(FLINGY_SPEED + FLINGY_WRAITH * 4, 0);
+    wwrite(FLINGY_ACCEL + FLINGY_WRAITH * 2, 0);
+    wwrite(UNITS_PLACE_BOX + UID_WRAITH * 4, 4);
+    wwrite(UNITS_PLACE_BOX + UID_WRAITH * 4 + 2, 4);
+    wwrite(UNITS_BOX_BASE + UID_WRAITH * 8 + 0, 1);
+    wwrite(UNITS_BOX_BASE + UID_WRAITH * 8 + 2, 1);
+    wwrite(UNITS_BOX_BASE + UID_WRAITH * 8 + 4, 1);
+    wwrite(UNITS_BOX_BASE + UID_WRAITH * 8 + 6, 1);
+
+    dwwrite(FLINGY_SPEED + FLINGY_SHUTTLE * 4, 0);
+    wwrite(FLINGY_ACCEL + FLINGY_SHUTTLE * 2, 0);
+    wwrite(UNITS_PLACE_BOX + UID_SHUTTLE * 4, 4);
+    wwrite(UNITS_PLACE_BOX + UID_SHUTTLE * 4 + 2, 4);
+    wwrite(UNITS_BOX_BASE + UID_SHUTTLE * 8 + 0, 1);
+    wwrite(UNITS_BOX_BASE + UID_SHUTTLE * 8 + 2, 1);
+    wwrite(UNITS_BOX_BASE + UID_SHUTTLE * 8 + 4, 1);
+    wwrite(UNITS_BOX_BASE + UID_SHUTTLE * 8 + 6, 1);
+
+    // Stationary off-screen tile-row anchors (ty 28..32) + arena vision for P1 and P2.
+    spawnRowAnchors();
+    for (var p = 0; p < 2; p++) {
+        setBox(LOC_SRC, 640,  976, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 1024, 976, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+        setBox(LOC_SRC, 1408, 976, 16); CreateUnit(1, UID_REVEALER, LOC_SRC, p);
+    }
+
+    // Off-screen invincible depots on upper half of pad (ty 3..4), leaving lower half (ty 5..7)
+    // completely open for 4 parallel Pylon GC spots.
+    var d1 = make(UID_DEPOT, P1, 144, 128);
+    if (d1 != 0) dwwrite(d1 + 0xDC, dwread(d1 + 0xDC) | INVINCIBLE);
+    var d2 = make(UID_DEPOT, P2, 288, 128);
+    if (d2 != 0) dwwrite(d2 + 0xDC, dwread(d2 + 0xDC) | INVINCIBLE);
+
+    spawnEmitters();
+    spawnTargetsWithElevation(ELEV_PASS1);
+    marineCount = countAllMarines();
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,            200);
+    SetDeaths(P8, SetTo, phase,           201);
+    SetDeaths(P8, SetTo, ready,           202);
+    SetDeaths(P8, SetTo, marineCount,     203);
+    SetDeaths(P8, SetTo, pass1Box,        204);
+    SetDeaths(P8, SetTo, pass2Box,        205);
+    SetDeaths(P8, SetTo, pass3Box,        206);
+    SetDeaths(P8, SetTo, pass1Dots,       207);
+    SetDeaths(P8, SetTo, pass2Dots,       208);
+    SetDeaths(P8, SetTo, pass3Dots,       209);
+    SetDeaths(P8, SetTo, pass1BridgeDots, 210);
+    SetDeaths(P8, SetTo, pass2BridgeDots, 211);
+    SetDeaths(P8, SetTo, pass3BridgeDots, 212);
+    SetDeaths(P8, SetTo, pass3CoreDots,   213);
+    SetDeaths(P8, SetTo, liveStamps,      214);
+    SetDeaths(P8, SetTo, shotsPass1,      215);
+    SetDeaths(P8, SetTo, shotsPass2,      216);
+    SetDeaths(P8, SetTo, shotsPass3,      217);
+    SetDeaths(P8, SetTo, pass1CoreDots,   218);
+    SetDeaths(P8, SetTo, pass2CoreDots,   219);
+    SetDeaths(P8, SetTo, maxRowYErr,      220);
+    SetDeaths(P8, SetTo, monotonicOk,     221);
+    SetDeaths(P8, SetTo, errors,          222);
+    SetDeaths(P8, SetTo, peakStamps,      223);
+    SetDeaths(P8, SetTo, autoClearedFlag, 224);
+    SetDeaths(P8, SetTo, gcReapedTotal,   225);
+    SetDeaths(P8, SetTo, holdDuration,    226);
+    SetDeaths(P8, SetTo, maxEmitterX,     227);
+}
+
+function drawHud() {
+    observe();
+    if (phase == PHASE_BOOT) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == PHASE_STANDBY) {
+        hud.printfAt(9, "\x03Terrain LiDAR: \x04Ready | Marines: \x07{}\x04 | Active Stamps: \x07{}", marineCount, liveStamps);
+    } else if (phase == PHASE_PASS1) {
+        hud.printfAt(9, "\x03Pass 1/3 (Green): \x04Box \x071px\x04 | Full Deck + Narrow Bridge | Stamps: \x07{}", liveStamps);
+    } else if (phase == PHASE_PASS2) {
+        hud.printfAt(9, "\x03Pass 2/3 (Cyan): \x04Box \x0720px\x04 | Bridge Eroded Away | Stamps: \x07{}", liveStamps);
+    } else if (phase == PHASE_PASS3) {
+        hud.printfAt(9, "\x03Pass 3/3 (Gold): \x04Box \x0744px\x04 | Deep Island Core Only | Stamps: \x07{}", liveStamps);
+    } else if (phase == PHASE_HOLD) {
+        hud.printfAt(9, "\x033-Color Contour: \x07Green {}\x04 / \x07Cyan {}\x04 / \x07Gold {}\x04 | Active: \x07{}",
+            pass1Dots, pass2Dots, pass3Dots, liveStamps);
+    } else if (phase == PHASE_FADING) {
+        hud.printfAt(9, "\x03Radar Echo Decay: \x04Auto-Clearing Stamps... | Active: \x07{}", liveStamps);
+    } else if (phase == PHASE_GC) {
+        hud.printfAt(9, "\x03Instant Clear: \x04Reclaiming Active Stamps... | Remaining: \x07{}", liveStamps);
+    } else {
+        hud.printfAt(9, "\x03Deck Cleared: \x070\x04 Active Stamps | Marines: \x07{}\x04 | Ready to Rescan", marineCount);
+    }
+
+    if (phase == PHASE_GC) {
+        hud.printAt(10, "\x04[J] 3-Pass Scan   \x04[K] Single Pass   \x07[L] Clear Now");
+    } else if (autoMode != 0) {
+        hud.printAt(10, "\x07[J] 3-Pass Scan   \x04[K] Single Pass   \x04[L] Clear Now");
+    } else {
+        hud.printAt(10, "\x04[J] 3-Pass Scan   \x07[K] Single Pass   \x04[L] Clear Now");
+    }
+    setcurpl(cp);
+}
