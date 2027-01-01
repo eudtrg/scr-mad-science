@@ -46,7 +46,7 @@ function stampTick0(u) {
 ### ② 은폐 목록 등록 — 아군에게는 원색, 적에게는 공격 불가
 → 개념 카드: [시야 공유와 안개·은폐 탐지](../../concepts/vision-fog.md)
 - 각인된 유닛의 [Secondary Order ID](ref:cunit-a6)를 `109`([Cloak](ref:dat-orders-109))로 걸어 엔진 은폐 목록에 올린다.
-- 다음 틱에 [Visibility Status](ref:cunit-e4)를 `0x80000000`으로, [Secondary Order Timer](ref:cunit-91)를 `0`으로 써서 은폐 시야 갱신을 같은 틱에 강제로 다시 돌린다.
+- 다음 틱에 [Visibility Status](ref:cunit-e4)를 `0x80000000`으로 바꾸고 [Cloak Detection Timer](ref:cunit-91)를 `0`으로 둔다. 그러면 평소의 31프레임 주기를 기다리지 않고 그 틱에 탐지 마스크를 다시 계산한다.
 - 은폐 시야 갱신은 소유자·아군 화면에서 스프라이트 `0x40` 비트가 켜진 유닛을 일반 불투명(그리기 방식 `0`)으로 그린다. 레이스(`8`)·질럿(`65`)이 원색 그대로 보이면서 미탐지 적은 공격하지 못한다(모드 A).
 - 모드 A는 [Images.dat - Draw If Cloaked](ref:eud-667718)를 한 바이트도 바꾸지 않는다.
 
@@ -54,7 +54,7 @@ function stampTick0(u) {
 → 개념 카드: [이미지와 iscript](../../concepts/iscript.md) · [탑승 칸과 보조 유닛](../../concepts/transport-and-subunits.md)
 
 미탐지 적 화면에서는 이미지마다 [Images.dat - Draw If Cloaked](ref:eud-667718)를 보고, `0`인 이미지에 이미지 숨김 비트를 세운다. 숨김 비트가 선 이미지는 HD·SD 공통 그리기 맨 앞 단계에서 통째로 건너뛰어 파란 일렁임도 남지 않는다(모드 B).
-- Draw If Cloaked가 `1`인 상태에서 ②의 `109` 등록을 먼저 하고, 다음 틱에 본체 이미지의 값을 `0`으로 내린 뒤 Visibility Status·Secondary Order Timer로 갱신을 강제한다.
+- Draw If Cloaked가 `1`인 상태에서 ②의 `109` 등록을 먼저 하고, 다음 틱에 본체 이미지의 값을 `0`으로 내린 뒤 Visibility Status·Cloak Detection Timer로 갱신을 강제한다.
 - 본체 이미지 번호는 [Unit Type](ref:cunit-64) → [Units.dat - Graphics (Flingy ID)](ref:eud-6644f8) → [Flingy.dat - Sprite](ref:eud-6ca318) → [Sprites.dat - Image](ref:eud-666160) 순서로 찾는다.
 - 부위만 지우기(모드 C): 사이언스 베슬(`9`)은 선체 `260`을 `0`, 레이더 돔 `261`을 `1`로 두면 선체만 사라지고 돔만 떠 있다. 아콘(`68`)은 `134` `0`, `135` `1`, `136` `0`으로 같은 방식으로 나뉜다.
 - 시즈 탱크 포탑(이미지 `251`)은 본체와 다른 보조 유닛에 속하므로 부위 분리 대상이 아니다. [Sub Unit](ref:cunit-70)이 있는 유닛과 탱크 계열은 거른다.
@@ -69,7 +69,7 @@ function beginCloakRegister(u) {
 function triggerZeroShimmer(u, bodyImg) {
     bwrite(0x667718 + bodyImg, 0); // 미탐지 적 화면에서 0px (모드 B)
     dwwrite(u + 0xE4, 0x80000000); // Visibility Status
-    bwrite(u + 0x91, 0);           // Secondary Order Timer
+    bwrite(u + 0x91, 0);           // Cloak Detection Timer
 }
 ```
 

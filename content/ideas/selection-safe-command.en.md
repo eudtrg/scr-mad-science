@@ -28,7 +28,7 @@ P1 keeps six Marines box-selected throughout.
 
 Commands are appended to [Network Buffer](ref:eud-654880) and sent up to [Network Buffer Used](ref:eud-654aa0). Inside a [Local Nation ID](ref:eud-512684) branch, the wrapper queues the four commands with a single `QueueGameCommand`. Turn packet processing runs one bundle straight through with no frame in between, so the shared selection from just before processing comes right back after the remote command.
 - Restoring with a reselect packet grows with the number of selected units (1–12) and leaves room for the selection to slip between packets. The hidden-group save and restore is always 6 bytes regardless of unit count.
-- The remote unit is picked by a 16-bit tag: `(unit slot index + 1) + [Uniqueness Identifier](ref:cunit-a5) × 2048`.
+- The 16-bit tag `((slotIndex + 1) + uniq * 2048) & 0xFFFF` selects the remote unit. Here `slotIndex` is the unit's zero-based slot index and `uniq` is its [Uniqueness Identifier](ref:cunit-a5).
 - Training lands in the building's [Build Queue 1](ref:cunit-98), and a move lands in the target unit's [Order Target X](ref:cunit-58) and [Order Target Y](ref:cunit-5a), in every window in the same frame.
 
 ```eps

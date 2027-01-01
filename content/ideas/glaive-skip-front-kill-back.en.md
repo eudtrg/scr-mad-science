@@ -26,7 +26,7 @@ Two mirrored snow halves each place two 400 HP Ultralisks within `96`-pixel boun
 ### ① Suppressing intermediate bounce hits via `Use Full Iscript = 0`
 → Concept card: [Weapon behaviors and spell-order attacks](../../concepts/spell-weapons.md) · [Images and iscript](../../concepts/iscript.md)
 
-Bouncing projectiles (Behavior `5`) visit up to three enemies while decrementing [remainingBounces](ref:cbullet-63).
+Bouncing projectiles (Behavior `7`) visit up to three enemies while decrementing [remainingBounces](ref:cbullet-63).
 - On the first two targets, the engine requests **bounce animation `13`**; only on the last target (`remainingBounces == 0`) does it request **Death animation**. Stock Glave Wurm (`165`) runs `domissiledmg` in both animations, damaging all three targets.
 - Pointing weapon `49`'s [Weapons.dat - Graphics](ref:eud-656ca8) to `166` (Spore Colony projectile) changes this: its stock image sets [Images.dat - Use Full Iscript](ref:eud-66d4d8) to `0`, letting only start and Death animations through while **dropping animation `13`**.
 - Because the Spore Colony graphic launches into flight on its own, the bounce chain still hops across targets, skipping damage on the first two and dealing damage only on the final target's Death block.

@@ -16,7 +16,7 @@ Two Refineries (`#1` and `#2`) holding `2500` gas each sit beside a mineral patc
  ① Patch tables  ── 3 Refinery transport slots · copy Bunker panel/buttons (SCV right-click untouched)
         │
         ▼
- ② Queue handoff ── hold Gatherer Queue Count at 1 → arriving SCVs land on the resource queue head
+ ② Queue handoff ── hold Resource - Is Being Harvested at 1 → arriving SCVs join the queue
         │           pop the first arrival and switch it to Move/Enter Transport (92)
         ▼
  ③ Count & pay   ── small center location Bring(Exactly, k) reads crew count
@@ -46,7 +46,7 @@ function install() {
 ### ② Occupancy lock and queue handoff — converts arriving SCVs into passengers
 → Concept card: [Current order](../../concepts/current-order.md)
 
-Each tick, `arrivals(r)` holds the Refinery's [Resource - Gatherer Queue Count](ref:cunit-d3) at `1` to block stock gas entry, placing arriving SCVs onto the Refinery's resource waiting queue head.
+Each tick, `arrivals(r)` holds the Refinery’s occupancy flag, [Resource - Is Being Harvested](ref:cunit-d3), at `1`. The engine treats the Refinery as busy, so arriving SCVs join the waiting queue. The function reads the queue head separately and passes the first SCV to the boarding routine.
 - `board(r, w)` pops only that first worker, links the next waiting worker (`tail`) as the new head, points [Order Target Unit](ref:cunit-5c) to the Refinery, zeros [Main Order State](ref:cunit-4e) and [Order Queue Timer](ref:cunit-85), and sets [Main Order ID](ref:cunit-4d) to `92` ([Move/Enter Transport](ref:dat-orders-92)).
 - Up to three SCVs board cleanly ([Connected Unit](ref:cunit-80) set to the Refinery and [Status Flags](ref:cunit-dc) `0x40` active), while a fourth SCV fails to board and stops outside in [Guard (Player)](ref:dat-orders-3).
 

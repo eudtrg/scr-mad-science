@@ -61,7 +61,7 @@ function applySingularity(x0, y0) {            // 8바이트: (x0, y0) 한 점 �
 - 한 점 모드에서는 가로·세로 충돌 상자가 모두 맵 전체로 뻗어 둘레 표적들과의 상자 간격이 줄어든다. 단, 무제한 사거리가 아니라 모함 캐리어의 오더 53([Attack (Carrier)](ref:dat-orders-53)) 표적 거리 검사가 별도로 작동하므로 모함은 사거리 안에 있어야 한다.
 
 ### ③ 격납고 탑재 시점과 원판 복구 순서
-- 인터셉터를 생성해 격납고에 채울 때(`ModifyUnitHangarCount`, `[SC Upgrades Researched (0-45)](ref:game-e1c0)`의 캐리어 용량 `43`으로 기당 8기) 충돌 상자가 이미 거대해져 있으면 생성 배치가 꼬일 수 있다.
+- 인터셉터를 생성해 격납고에 채울 때(`ModifyUnitHangarCount`, [SC Upgrades Researched (0-45)](ref:game-e1c0)의 캐리어 용량 `43`으로 기당 8기) 충돌 상자가 이미 거대해져 있으면 생성 배치가 꼬일 수 있다.
 - 그래서 시연은 반드시 `restoreStock()`으로 `[8, 8, 7, 7]`을 유지한 상태에서 캐리어 4기를 만들고 인터셉터 32기를 채운 뒤, 적이 등장하고 출격하기 직전에 `applyMeridian()` 또는 `applySingularity()`를 적용한다.
 
 ## 주의 사항

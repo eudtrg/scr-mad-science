@@ -14,7 +14,7 @@ Two symmetrical chambers stand side by side. Both Archons start with `0/350` shi
 ```
  ① Pre-guard the donor's secondary order
     Enemy caster's Secondary Order ID = 68 · Secondary Order State = 3
-    (skips the init working-animation request to prevent a dolmen)
+    (skips the Shield Battery's work animation to prevent a stray rock)
         │
         ▼
  ② Inject the recharge order directly on the Archon
@@ -38,7 +38,7 @@ Normally, issuing a shield-recharge command checks whether the clicked target is
 - Once in state `3`, each update drains up to `2.5` [Energy](ref:cunit-a2) from the source and adds up to `5` [Shield Points](ref:cunit-60) to the receiver (2 shields per 1 energy).
 - State `3` skips further distance checks. When the Battlecruiser begins flying away during the second drain, the siphon keeps going until the Archon hits `350` shields, then closes through [Harvesting Interrupted - Recharge Shields](ref:dat-orders-91).
 
-### ② Donor secondary-order guard — prevents a dolmen on non-Battery units
+### ② Preventing a stray rock by setting the donor's secondary order
 → Concept card: [Images and iscript](../../concepts/iscript.md)
 
 When [Recharge Shields (Unit)](ref:dat-orders-66) enters state `2`, it checks whether the donor's [Secondary Order ID](ref:cunit-a6) is `68` ([Shield Battery Is Recharging](ref:dat-orders-68)). If not, the engine initializes that secondary order from state `0` and requests working animations (`19`/`20`), which High Templars and Battlecruisers lack — spawning a stray rock.

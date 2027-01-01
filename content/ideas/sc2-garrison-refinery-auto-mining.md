@@ -16,7 +16,7 @@
  ① 표 개조       ── 리파이너리 수송 칸 3 · 벙커 상태창/버튼셋 복사 (SCV 우클릭 무수정)
         │
         ▼
- ② 대기열 넘기기 ── Gatherer Queue Count를 1로 유지 → 도착한 SCV가 자원 대기열 머리에 걸림
+ ② 대기열 넘기기 ── Resource - Is Being Harvested를 1로 유지 → 도착한 SCV가 대기열에 들어감
         │            첫 일꾼만 떼어 Move/Enter Transport(92)로 넘겨 실제 승객으로 전환
         ▼
  ③ 집계·지급     ── 건물 중앙 작은 로케이션 Bring(Exactly, k)로 인원 파악
@@ -46,7 +46,7 @@ function install() {
 ### ② 점유 잠금과 대기열 넘겨받기 — 도착한 SCV만 승객으로 바꾼다
 → 개념 카드: [현재 오더](../../concepts/current-order.md)
 
-매 틱 `arrivals(r)`는 리파이너리의 [Resource - Gatherer Queue Count](ref:cunit-d3)를 `1`로 유지해 원판 가스 채취 진입을 막는다. 건물에 닿은 SCV는 안으로 들어가지 못하고 리파이너리의 자원 대기열 머리에 걸린다.
+매 틱 `arrivals(r)`는 리파이너리의 점유 표시인 [Resource - Is Being Harvested](ref:cunit-d3)를 `1`로 유지한다. 엔진은 이미 채취 중인 건물로 판단해 도착한 SCV를 대기열에 넣는다. 함수는 별도로 대기열 머리를 읽어 첫 SCV를 탑승 처리로 넘긴다.
 - `board(r, w)`는 대기열 머리의 첫 일꾼만 떼어 다음 일꾼(`tail`)을 새 머리로 잇고, 그 SCV의 [Order Target Unit](ref:cunit-5c)에 리파이너리를 넣은 뒤 [Main Order State](ref:cunit-4e)·[Order Queue Timer](ref:cunit-85)를 `0`으로 비우고 [Main Order ID](ref:cunit-4d)를 `92`([Move/Enter Transport](ref:dat-orders-92))로 바꾼다.
 - 3기까지는 실제 승객으로 탑승하며([Connected Unit](ref:cunit-80)이 리파이너리, [Status Flags](ref:cunit-dc) `0x40` 켜짐), 4번째 SCV는 탑승에 실패해 밖에서 [Guard (Player)](ref:dat-orders-3) 상태로 멈춘다.
 

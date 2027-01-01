@@ -62,7 +62,7 @@ bwrite(0x663320 + 1, 121);  // Attack Unit Order
 bwrite(0x6636B8 + 1, 50);   // Ground Weapon
 ```
 - Stukov, for comparison, has [Use Ability (Restoration)](ref:dat-orders-180) with weapon `30`, which is not on the list. With the same setup, no bullet is created inside the web, so it stops.
-- For right-click attacks, set both orders' [Orders.dat - Dat Requirement Offset](ref:eud-665580) to `173`, the same as the normal attack. The engine overwrites it with 0 on first use, so set it again every frame.
+- For right-click attacks, set both orders' [Orders.dat - Dat Requirement Offset](ref:eud-665580) to `173`, the same as the normal attack. The first time the engine checks a `0xFFFF` entry, it fills in the offsets for all listed orders and sets any remaining `0xFFFF` entries to `0`. The demo checks both entries every frame and rewrites only those that differ from `173`.
 
 ## Caveats
 - **The data used is shared by the whole map.** Orders 121 (Broodling) and 180 (Restoration), weapon 30 (Yamato) and the Disruption Web collision box change for stock spells, weapons and every Disruption Web too. If stock spells are needed, substitute another spell order your map does not use (such as `142`, `145`, `185` or `186`).

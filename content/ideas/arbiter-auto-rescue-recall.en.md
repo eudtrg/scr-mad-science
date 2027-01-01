@@ -60,7 +60,7 @@ function restore() {
 Four conditions line up before the AI spell check issues [Use Ability (Recall)](ref:dat-orders-137):
 - **Tech and competing spells**: Recall (`21`) must be `1` in both [SC Technologies Available (0-23)](ref:game-dd34) and [SC Technologies Researched (0-23)](ref:game-de54). The demo disables Stasis Field (`22`) so the Arbiter does not pick [Use Ability (Stasis Field)](ref:dat-orders-147) instead.
 - **Energy and evaluation cadence**: [Energy](ref:cunit-a2) must be at least `150` (the demo enables energy upgrade `44` for a `250` cap), and candidates are checked on the 9-frame order timer.
-- **Combat engagement, shield loss and normal delay**: When an eligible allied unit is actively engaged ([Order Target Unit](ref:cunit-5c) set) with heavily depleted [Shield Points](ref:cunit-60), the Arbiter casts Recall. Recall still goes through its normal cast wait timer (22 counts) before teleporting units beside the Arbiter—28 ticks between order and arrival in the demo.
+- **Only four unit types can trigger auto-Recall.** If the Arbiter's region passes the safety check, it considers only Carriers, Reavers, Gantrithor and Warbringer owned by the same player. A candidate must have an [Order Target Unit](ref:cunit-5c) and `10` or fewer displayed [Shield Points](ref:cunit-60). Recall still goes through its normal cast wait timer (22 counts) before teleporting units beside the Arbiter—28 ticks between order and arrival in the demo.
 
 ### ③ Re-entering an Arbiter already on the map
 Arbiters trained after the two-byte write enter the `160` loop on their own, while an Arbiter already standing on the map stays on its previous idle order.

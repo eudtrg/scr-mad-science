@@ -48,7 +48,7 @@ function setSharedVision(player, mask) {
     return 1;
 }
 
-// 멀티플레이 외교 창(F11) 덮어쓰기를 막기 위해 값이 어긋났을 때만 재기록 후 안개를 커밋한다
+// 멀티플레이 외교 창 덮어쓰기를 막기 위해 값이 어긋났을 때만 재기록 후 안개를 커밋한다
 function maintainSharedVision(player, mask) {
     if (player >= MAX_PLAYERS) return 0;
     const safeMask = mask & VIS_MASK_LIMIT;

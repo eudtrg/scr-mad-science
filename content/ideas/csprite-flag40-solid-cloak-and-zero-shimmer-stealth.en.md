@@ -46,7 +46,7 @@ function stampTick0(u) {
 ### ② Cloak list entry — full color to allies, untargetable to enemies
 → Concept card: [Shared vision, fog and detection](../../concepts/vision-fog.md)
 - Set the stamped unit's [Secondary Order ID](ref:cunit-a6) to `109` ([Cloak](ref:dat-orders-109)) to put it on the engine's cloak list.
-- On the next tick, write `0x80000000` to [Visibility Status](ref:cunit-e4) and `0` to [Secondary Order Timer](ref:cunit-91) to force the cloak visibility update to run again that same tick.
+- On the next tick, set [Visibility Status](ref:cunit-e4) to `0x80000000` and [Cloak Detection Timer](ref:cunit-91) to `0`. This forces the engine to recalculate the detection mask that same tick, ahead of the next scheduled scan in the 31-frame cycle.
 - The cloak visibility update draws units with the sprite `0x40` bit as normal opaque (draw function `0`) on the owner's and allies' screens. The Wraith (`8`) and Zealot (`65`) look full color while undetected enemies cannot attack them (mode A).
 - Mode A does not change a single byte of [Images.dat - Draw If Cloaked](ref:eud-667718).
 
@@ -54,7 +54,7 @@ function stampTick0(u) {
 → Concept card: [Images and iscript](../../concepts/iscript.md) · [Transport slots and subunits](../../concepts/transport-and-subunits.md)
 
 On undetected enemies' screens, each image's [Images.dat - Draw If Cloaked](ref:eud-667718) is checked, and images with `0` get the image hide bit. An image with the hide bit is skipped entirely at the front of the shared HD and SD drawing stage, so not even a blue shimmer remains (mode B).
-- Do the `109` entry from ② first while Draw If Cloaked is `1`, then on the next tick lower the body image's value to `0` and force the update with Visibility Status and Secondary Order Timer.
+- Do the `109` entry from ② first while Draw If Cloaked is `1`, then on the next tick lower the body image's value to `0` and force the update with Visibility Status and Cloak Detection Timer.
 - Find the body image number through [Unit Type](ref:cunit-64) → [Units.dat - Graphics (Flingy ID)](ref:eud-6644f8) → [Flingy.dat - Sprite](ref:eud-6ca318) → [Sprites.dat - Image](ref:eud-666160).
 - Erasing parts only (mode C): for the Science Vessel (`9`), hull `260` at `0` and radar dome `261` at `1` make only the hull vanish while the dome floats. The Archon (`68`) splits the same way with `134` `0`, `135` `1`, `136` `0`.
 - The Siege Tank turret (image `251`) belongs to a separate subunit, not the body, so it cannot be split this way. Filter out units with a [Sub Unit](ref:cunit-70) and the tank family.
@@ -69,7 +69,7 @@ function beginCloakRegister(u) {
 function triggerZeroShimmer(u, bodyImg) {
     bwrite(0x667718 + bodyImg, 0); // 0px on undetected enemy screens (mode B)
     dwwrite(u + 0xE4, 0x80000000); // Visibility Status
-    bwrite(u + 0x91, 0);           // Secondary Order Timer
+    bwrite(u + 0x91, 0);           // Cloak Detection Timer
 }
 ```
 

@@ -5,7 +5,7 @@
 ![Demo video](result/video.mp4)
 
 ## What the video shows
-- A Siege Tank (with its turret), Fenix and two Zealots under fire from enemy Dragoons and Marines vanish at once. The enemy fire stops, and the Tank's and Fenix's HP stays the same while they are hidden. Shortly after, the Tank, Fenix and a Zealot reappear in place.
+- A Siege Tank (with its turret), Fenix and two Zealots under fire from enemy Dragoons and Marines vanish at once. Enemy fire stops, and neither the Tank nor Fenix loses HP while hidden. A moment later, the Tank, Fenix and both Zealots reappear near their original positions.
 - Fenix and the Zealot squad vanish again and come out next to the Shuttle on the right-hand battlefield, fighting right away.
 - Then the squad vanishes on the right and comes back next to the left Shuttle. In the demo map, the entry gas building, the two Shuttles and the off-screen Nexus are invincible.
 

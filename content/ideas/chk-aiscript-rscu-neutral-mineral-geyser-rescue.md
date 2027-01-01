@@ -1,6 +1,6 @@
 # 중립 구출 스크립트로 미네랄·간헐천 넘기기
 
-> 일반 `GiveUnits` 트리거는 미네랄·간헐천·환영 유닛의 소유권 이전을 거부한다. 중립 슬롯(`OWNR=7`)에 열린 구출 AI 스크립트(`Rscu`)를 실행하면 아군이 다가간 자원·환영까지 그대로 아군 소유로 넘어온다.
+> 일반 GiveUnits 트리거는 미네랄·간헐천·환영 유닛의 소유권 이전을 거부한다. 중립 슬롯(OWNR=7)에 열린 구출 AI 스크립트(Rscu)를 실행하면 아군이 다가간 자원·환영까지 그대로 아군 소유로 넘어온다.
 
 ![시연 영상](result/video.mp4)
 
@@ -44,7 +44,7 @@ function armRscuTrigger()      { SetSwitch(1, Set); }  // P2(OWNR=7) RunAIScript
 
 ### ② `GiveUnits` 차단을 건너뛰는 개별 접근 구출
 표준 `GiveUnits` 액션은 [Mineral Field (Type 1)](ref:dat-units-176), [Vespene Geyser](ref:dat-units-188), 환영 비트([Status Flags](ref:cunit-dc) `0x40000000`)가 켜진 유닛을 거부한다. 반면 구출 대기 처리([Idle (Rescuable)](ref:dat-orders-161))는 아군 유닛이 각 개체 주변 ±64픽셀 안에 들어오면 `GiveUnits` 필터를 거치지 않고 곧장 소유권 이전 루틴을 부른다.
-- 그래서 [Mineral Field (Type 1)](ref:dat-units-176), [Vespene Geyser](ref:dat-units-188), 환영 드라군 모두 [Player ID](ref:cunit-4c)가 P1(`0`)으로 바뀌며 스프라이트 팀색([Player ID](ref:csprite-0a))도 P1로 전환된다.
+- 그래서 [Mineral Field (Type 1)](ref:dat-units-176), [Vespene Geyser](ref:dat-units-188), 환영 드라군 모두 [Player ID](ref:cunit-4c)가 P1(`0`)으로 바뀐다. 구출 대기 오더 `161`은 스프라이트의 [Player ID](ref:csprite-0a)를 바꾸지 않으므로 기존 팀색이 유지된다.
 - 이 경로는 각 유닛이 개별적으로 접근 검사를 통과할 때만 넘어가므로, 왕 한 기에 닿아 진영 전체를 넘기는 방식과 달리 접근한 자원·유닛만 골라 구출할 수 있다.
 
 ### ③ 구출된 자원의 시야 9와 선택·조종 확인
@@ -67,6 +67,6 @@ function isSelectedByP1Sync(u) {
 ## 주의 사항
 - **소유권 이전 본체는 DAT·유닛·슬롯 종류 패치 없이 순정 CHK로 동작한다.** 시연 맵에서는 `PRT_SetInliningRate(0)`으로 원본 `TRIG`를 보존하고, 스위치 타이밍·[Trigger Execution Timer (Hyper triggers)](ref:eud-6509a0)·HUD 계측에만 EUD를 쓴다.
 - **구출 대상 슬롯은 CHK `OWNR`에서 `7`로 배치해야 한다.** 일반 중립 P12는 플레이어 트리거 실행 구조가 다르므로 `P2`~`P8` 슬롯의 `OWNR` 값을 `7`로 지정한다.
-- **구출 뒤에는 [Player Type](ref:player-08)이 `3`으로 바뀐다.** 같은 슬롯에 새 유닛을 계속 만들어 다시 `Rscu`를 돌리려면 구출 대상 개체들이 ±64픽셀 접근 검사를 각각 통과해야 한다.
+- **`Rscu`를 실행하면 [Player Type](ref:player-08)이 `7`에서 `3`으로 바뀐다.** 같은 슬롯에 새 유닛을 만들고 `Rscu`를 다시 실행하려면 먼저 슬롯 종류를 확인한다. 종류 `3`에는 중립 슬롯(`7`)의 실행 예외가 적용되지 않는다. 시연에서는 `Rscu`를 한 번만 실행하며, 네 개체는 각각 ±64픽셀 접근 검사를 통과해야 소유권이 넘어간다.
 - **전장의 안개 반영은 안개 갱신 주기에 맞춰 이뤄진다.** [Fog of War Update Counter](ref:eud-51ce98)가 `0`으로 내려가 한 바퀴 돌 때 기존 마린 시야가 걷히며 구출된 자원의 시야만 남는다.
 - **미네랄과 간헐천은 건물류(`uid >= 106`)이므로 다중 선택 목록에 두 개 이상 함께 담지 않는다.** 단독 클릭 선택과 시야 제공, 환영 유닛 조종 용도로 활용한다.

@@ -30,7 +30,7 @@ On a dark Installation floor, blue P1 Archons and Dark Archons are contrasted ag
 
 Stock Archon attacks follow [Psionic Shockwave (Normal)](ref:dat-weapons-70) → [Psionic Shockwave Hit](ref:dat-sprites-366) → [Psionic Shockwave Hit](ref:dat-images-548) (script `268`). Right next to it sits [Archon Birth (Unused)](ref:dat-images-547), which points to the same `thingy\emsHit.grp` but is never referenced by any stock sprite.
 - Image `547` pairs script `316` with a 4-slot [Images.dat - Special Overlay](ref:eud-667b00) (`protoss\archon.lob`).
-- Script `316`'s `Init` shows the center frame (`playfram 0`), executes `wait 1`, and then runs four `imguluselo` instructions with no waits between them.
+- Script `316`'s `Init` shows the center frame (`playfram 0`), executes `wait 1`, and then runs two `imguluselo` instructions followed by two `imgoluselo` instructions with no waits between them.
 - Those four child overlays are [Psionic Storm Part1](ref:dat-images-550) and [Psionic Storm Part2](ref:dat-images-551) (script `317`), plus [Psionic Storm Part3](ref:dat-images-552) and [Psionic Storm Part4](ref:dat-images-553) (script `318`, with explicit horizontal flips). Together they layer five images from three GRPs (`emsHit.grp`, `elect02a.grp`, `elect02.grp`) on one sprite and end cleanly.
 
 ### ② Why it binds to Dark Archon spells instead of Archon attacks

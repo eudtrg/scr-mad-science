@@ -30,7 +30,7 @@
 
 캐리어와 인터셉터는 격납 칸으로 이중 연결 목록을 만든다. 이 칸들은 종류마다 뜻이 다른 공용 칸이라, [Unit Type](ref:cunit-64)이 캐리어(`72`)나 인터셉터(`73`)일 때만 격납 칸으로 읽고 쓰인다. 그래서 같은 틱 안에서 종류를 잠깐 바꿔 쓰고 곧바로 원래 종류로 되돌린다.
 - 모선(배틀크루저, 종류 `72`로 바꾼 동안): [Vulture - Spider Mines](ref:cunit-c0) 자리는 격납 중 목록 머리 `0`, [Building - Addon Building Type](ref:cunit-c4) 자리는 출격 중 목록 머리(첫 전투기), 그 뒤 [Carrier/Reaver - In Hangar Count](ref:cunit-c8)는 격납 수 `0`, [Carrier/Reaver - Out Hangar Count](ref:cunit-c9)는 출격 수 `n`이다.
-- 전투기(종류 `73`으로 바꾼 동안): 같은 세 자리가 부모(모선), 다음 전투기, 이전 전투기가 되고, [Scarab/Interceptor - In Hangar](ref:cunit-cc)에 `1`(지금 모선 밖에 있음)을 쓴다.
+- 전투기 종류를 `73`으로 바꾸면 같은 세 자리에 모선, 편대 배열의 다음 전투기, 이전 전투기를 차례로 연결한다. 처음에는 모두 모선 밖에 있으므로 [Scarab/Interceptor - Outside Hangar](ref:cunit-cc)에 `1`을 쓴다. 도킹하면 엔진이 이 값을 `0`으로 바꾼다.
 - 모선의 격납 수를 읽을 때도 종류를 `72`로 잠깐 바꿨다 되돌려야 실제 값이 읽힌다.
 
 ```eps

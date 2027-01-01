@@ -32,8 +32,8 @@ Two lanes stage the same 12 Dragoons vs. 16 Hydralisks clash side by side. The b
 → Concept card: [Unit status and advanced flags](../../concepts/unit-flags.md)
 
 Rather than reviving deleted units, the lower lane intercepts each unit on the tick its [Main Order ID](ref:cunit-4d) drops to [Die](ref:dat-orders-0) with [HP](ref:cunit-08) at `0`.
-- The unit is set back to `1` HP (`256`), given invincibility, path-exclude and burrow bits (`0x04200010`) in [Status Flags](ref:cunit-dc) with [Movement State](ref:cunit-97) frozen (`6`), and hidden in place via secondary order [Cloak](ref:dat-orders-109). Setting the burrow bit skips the normal cloak sound, while zeroing [Visibility Status](ref:cunit-e4) each tick hides it from every player ([Is Cloaked](ref:cunit-96), [Secondary Order ID](ref:cunit-a6), [Secondary Order Timer](ref:cunit-91)).
-- Because the original unit never leaves its death spot for an off-map pen, its [Sprite](ref:cunit-0c), control-group entries ([Player 1 Selection Group](ref:eud-6284e8)) and [Kill Count](ref:cunit-8f) stay intact.
+- The unit is set back to `1` HP (`256`), given invincibility, path-exclude and burrow bits (`0x04200010`) in [Status Flags](ref:cunit-dc) with [Movement State](ref:cunit-97) frozen (`6`), and hidden in place by setting [Secondary Order ID](ref:cunit-a6) to [Cloak](ref:dat-orders-109). The burrow bit skips the cloak sound. The script checks [Is Cloaked](ref:cunit-96) and, each tick while the unit is hidden, clears [Visibility Status](ref:cunit-e4) to `0` and resets the [Cloak Detection Timer](ref:cunit-91) to `10` to prevent a detection update.
+- Because the original unit never leaves its death spot for an off-map pen, its [Sprite](ref:cunit-0c), control group and [Kill Count](ref:cunit-8f) stay intact. After the rewind, recalling Group 1 puts all twelve original Dragoons in [Player 1 Selection Group](ref:eud-6284e8).
 
 ```eps
 function hide(i) {
@@ -41,7 +41,7 @@ function hide(i) {
     maskwrite_epd(uE[i] + 55, 16, 16); // Status Flags: burrow bit (0x10) skips cloak sound
     bwrite(u + 0xA6, 109);             // Secondary Order ID: Cloak
     dwwrite(u + 0xE4, 0);              // Visibility Status: hidden from all players
-    bwrite(u + 0x91, 10);              // Keep Secondary Order Timer active
+    bwrite(u + 0x91, 10);              // Set Cloak Detection Timer to 10
 }
 ```
 
@@ -58,7 +58,7 @@ Dragoon and Hydralisk pools and collapse frames are stamped one tick at a time b
 Once reassembled, each unit replays its logged position, [HP](ref:cunit-08), [Shield Points](ref:cunit-60) and heading ([Current Direction 1](ref:cunit-21)) in reverse.
 - Shrinking [Units.dat - Building Dimensions](ref:eud-662860) to `1×1` (`0x00010001`) and issuing [Unknown CTF COP 2](ref:dat-orders-155) with [Order Target X](ref:cunit-58) moves the hidden original to the exact prior [Position X](ref:cunit-28) without collision pushback.
 - While walking back, the original stays hidden as a matched body and shadow pair (`img + 1`) stamps each tick. All twelve Dragoons step backward 84 pixels facing east through the 8-step stock walk cycle (`136–255`, step 17), while Hydralisks retrace their own paths through a 7-step cycle (`85–187`). A brief stop animation sent via [Use Ability (Dark Swarm)](ref:dat-orders-119) and [Orders.dat - Animation](ref:eud-664d40) while hidden lets each Dragoon settle cleanly into its idle pose on arrival.
-- Four High Templar walk in from the left near the end of the rewind. At the starting line, [Decloak](ref:dat-orders-110) reveals the originals, [Movement Flags](ref:cunit-20) and the collision, path-exclude, invincibility and order-lock bits are cleaned up, and idle orders plus [Button Set](ref:cunit-94) and [Current Button Set](ref:eud-68c14c) are restored so Control Group 1 immediately launches its [Use Ability (Psionic Storm)](ref:dat-orders-142) counterattack.
+- Four High Templar walk in from the left near the end of the rewind. At the starting line, [Decloak](ref:dat-orders-110) reveals the originals, [Movement Flags](ref:cunit-20) and the collision, path-exclude, invincibility and order-lock bits are cleaned up, and idle orders plus [Button Set](ref:cunit-94) and [Current Button Set](ref:eud-68c14c) are restored. The twelve Dragoons in Control Group 1 fire a volley. The four newly arrived High Templar then take turns casting [Use Ability (Psionic Storm)](ref:dat-orders-142) once each.
 
 ```eps
 // One rewind step: with 1×1 building dimensions, order 155 places the unit at exact prior pos

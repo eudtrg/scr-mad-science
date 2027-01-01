@@ -1515,8 +1515,8 @@
   },
   "cunit-91": {
    "id": "cunit-91",
-   "name": "Secondary Order Timer",
-   "ko": "보조 명령 타이머",
+   "name": "Cloak Detection Timer",
+   "ko": "은폐 탐지 타이머",
    "address": "0x59CD39",
    "kind": "eud"
   },
@@ -1767,8 +1767,8 @@
   },
   "cunit-cc": {
    "id": "cunit-cc",
-   "name": "Scarab/Interceptor - In Hangar",
-   "ko": "",
+   "name": "Scarab/Interceptor - Outside Hangar",
+   "ko": "격납고 밖",
    "address": "0x59CD74",
    "kind": "eud"
   },
@@ -1781,7 +1781,7 @@
   },
   "cunit-ce": {
    "id": "cunit-ce",
-   "name": "Worker - Is Carrying Something",
+   "name": "Worker - Is Harvesting",
    "ko": "채취 중",
    "address": "0x59CD76",
    "kind": "eud"
@@ -1809,8 +1809,8 @@
   },
   "cunit-d3": {
    "id": "cunit-d3",
-   "name": "Resource - Gatherer Queue Count",
-   "ko": "채취 중인 일꾼 수",
+   "name": "Resource - Is Being Harvested",
+   "ko": "채취 중인 일꾼 유무",
    "address": "0x59CD7B",
    "kind": "eud"
   },
@@ -1914,14 +1914,14 @@
   },
   "cunit-f0": {
    "id": "cunit-f0",
-   "name": "Previous Burrowed Unit",
+   "name": "Previous Cloaked Unit",
    "ko": "이전 은폐 유닛",
    "address": "0x59CD98",
    "kind": "eud"
   },
   "cunit-f4": {
    "id": "cunit-f4",
-   "name": "Next Burrowed Unit",
+   "name": "Next Cloaked Unit",
    "ko": "다음 은폐 유닛",
    "address": "0x59CD9C",
    "kind": "eud"
@@ -2971,8 +2971,8 @@
   },
   "eud-5240d0": {
    "id": "eud-5240d0",
-   "name": "Images Damage Overlay Frame",
-   "ko": "",
+   "name": "Images Damage Overlay Stages",
+   "ko": "손상 불꽃 단계 수",
    "address": "0x5240D0",
    "kind": "eud"
   },
@@ -4847,8 +4847,8 @@
   },
   "eud-68c148": {
    "id": "eud-68c148",
-   "name": "Replay Progress Display",
-   "ko": "리플레이 진행 표시 창",
+   "name": "Command Button Panel Pointer",
+   "ko": "명령 버튼 창",
    "address": "0x68C148",
    "kind": "eud"
   },
@@ -5253,7 +5253,7 @@
   },
   "eud-6d0f69": {
    "id": "eud-6d0f69",
-   "name": "Replay Header - Available Slots",
+   "name": "Replay Header - Max Players",
    "ko": "최대 플레이어 수",
    "address": "0x6D0F69",
    "kind": "eud"
@@ -5498,7 +5498,7 @@
   },
   "eud-6d11a1": {
    "id": "eud-6d11a1",
-   "name": "Replay Header - Player Force Data",
+   "name": "Replay Header - User Select Race Flags",
    "ko": "",
    "address": "0x6D11A1",
    "kind": "eud"
@@ -5778,8 +5778,8 @@
   },
   "game-2c71": {
    "id": "game-2c71",
-   "name": "Player Lose Type",
-   "ko": "",
+   "name": "Disconnect Result",
+   "ko": "응답 끊김 판정",
    "address": "0x581D61",
    "kind": "eud"
   },

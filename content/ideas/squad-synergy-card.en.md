@@ -34,7 +34,7 @@ A row of [s_button Offset](ref:eud-5187e8) is 12 bytes: button count, button arr
 - If neither, it writes the default mixed card `0xF4` (244) but does not stop the loop, and keeps SI.
 - So with Firebat `32` written into the link fields of the Marine (0) and Medic (34) rows, selecting in the order `[Medic, Marine, Firebat]` has the first two write `0xF4`, but at the last unit "Medic row links to 32" holds and the card is overwritten with `32`. Selecting a single squad member keeps its own card.
 - The hub row is row 32 in the [s_button Offset](ref:eud-5187e8) table (fixed entry `0x518968` of that global table). Point it at a 6-button array built in an unused button array slot and leave its link field at `0xFFFF`. Stock Marine and Firebat share one button array, so the hub gets an array of its own.
-- A special card overrides the hub card only when the selected units are all workers, all able to cloak (`0x200` in [Units.dat - Advanced Flags](ref:eud-664080)), or all ground Zerg. Using the unit with the highest `Units.dat - Rank` as the hub and linking all others to it prevents the override in those cases too.
+- A special card overrides the hub card only when the selected units are all workers, all able to cloak (`0x200` in [Units.dat - Advanced Flags](ref:eud-664080)), or all ground Zerg with at least one burrowable unit (`0x100000`, card `247`). Using the unit with the highest `Units.dat - Rank` as the hub and linking all others to it prevents the override in those cases too.
 
 ```eps
 // hub row (inside initSquadSynergyCard)

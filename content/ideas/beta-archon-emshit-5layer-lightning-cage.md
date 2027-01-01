@@ -30,7 +30,7 @@
 
 원판 아콘의 일반 공격은 [Psionic Shockwave (Normal)](ref:dat-weapons-70) → [Psionic Shockwave Hit](ref:dat-sprites-366) → [Psionic Shockwave Hit](ref:dat-images-548)(스크립트 `268`)을 쓴다. 바로 앞 번호인 [Archon Birth (Unused)](ref:dat-images-547)은 같은 `thingy\emsHit.grp`를 쓰지만 어느 원판 스프라이트에도 배정되지 않은 별도 항목이다.
 - 이미지 `547`에는 스크립트 `316`과 4칸짜리 [Images.dat - Special Overlay](ref:eud-667b00)(`protoss\archon.lob`)가 연결돼 있다.
-- 스크립트 `316`의 `Init`은 중앙 충격파(`playfram 0`)를 띄우고 `wait 1`을 지난 뒤 `imguluselo` 명령 4개를 대기 없이 연달아 실행한다.
+- 스크립트 `316`의 `Init`은 중앙 충격파(`playfram 0`)를 띄우고 `wait 1`을 지난 뒤 `imguluselo` 2개와 `imgoluselo` 2개를 대기 없이 연달아 실행한다.
 - 이 네 자식은 [Psionic Storm Part1](ref:dat-images-550)·[Psionic Storm Part2](ref:dat-images-551)(스크립트 `317`)과 좌우 반전이 포함된 [Psionic Storm Part3](ref:dat-images-552)·[Psionic Storm Part4](ref:dat-images-553)(스크립트 `318`)로, 세 GRP 파일(`emsHit.grp`, `elect02a.grp`, `elect02.grp`)을 써 한 스프라이트 안에 다섯 이미지를 겹쳐 띄운 뒤 모두 `end`로 깨끗이 끝난다.
 
 ### ② 아콘 대신 다크 아콘 기술에 연결하는 이유

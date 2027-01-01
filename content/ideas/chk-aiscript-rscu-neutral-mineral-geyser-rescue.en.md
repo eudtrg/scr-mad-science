@@ -1,6 +1,6 @@
 # Rescuing Neutral Minerals, Geysers and Hallucinations
 
-> Stock `GiveUnits` blocks ownership transfer for Mineral Fields, Vespene Geysers and hallucinations. Running the `Rscu` AI script on a Neutral (`OWNR=7`) slot bypasses that block so friendly units walking past rescue those resources and hallucinations straight to your side.
+> Stock GiveUnits blocks ownership transfer for Mineral Fields, Vespene Geysers and hallucinations. Running the Rscu AI script on a Neutral (OWNR=7) slot bypasses that block so friendly units walking past rescue those resources and hallucinations straight to your side.
 
 ![Demo video](result/video.mp4)
 
@@ -44,7 +44,7 @@ function armRscuTrigger()      { SetSwitch(1, Set); }  // P2 (OWNR=7) RunAIScrip
 
 ### ② Per-unit proximity rescue bypassing `GiveUnits` filters
 The stock `GiveUnits` action rejects [Mineral Field (Type 1)](ref:dat-units-176), [Vespene Geyser](ref:dat-units-188) and units with the hallucination flag ([Status Flags](ref:cunit-dc) `0x40000000`). By contrast, [Idle (Rescuable)](ref:dat-orders-161) calls the direct ownership transfer routine whenever a friendly unit enters ±64 pixels of that object, skipping `GiveUnits` checks.
-- [Mineral Field (Type 1)](ref:dat-units-176), [Vespene Geyser](ref:dat-units-188) and the hallucinated Dragoon all switch [Player ID](ref:cunit-4c) to P1 (`0`) and flip their sprite team color ([Player ID](ref:csprite-0a)) to P1.
+- [Mineral Field (Type 1)](ref:dat-units-176), [Vespene Geyser](ref:dat-units-188) and the hallucinated Dragoon all switch [Player ID](ref:cunit-4c) to P1 (`0`). Rescue order `161` leaves the sprite's [Player ID](ref:csprite-0a) unchanged, so the original team color remains.
 - Because each unit undergoes its own proximity check, only the units and resources actually approached transfer, unlike whole-faction defection triggered by a single unit.
 
 ### ③ Rescued resource sight range 9, selection and control
@@ -67,6 +67,6 @@ function isSelectedByP1Sync(u) {
 ## Caveats
 - **The transfer itself needs no DAT, unit or slot-type memory writes.** The demo preserves raw CHK triggers with `PRT_SetInliningRate(0)` and uses EUD only for switch timing, [Trigger Execution Timer (Hyper triggers)](ref:eud-6509a0) and HUD counters.
 - **Place the target group in a slot with `OWNR=7` in CHK.** Standard Neutral P12 does not run player triggers the same way, so assign `OWNR=7` to one of slots `P2`–`P8`.
-- **Running `Rscu` changes [Player Type](ref:player-08) to `3`.** Each rescued object must still pass its own ±64 px proximity check to change hands.
+- **Running `Rscu` changes [Player Type](ref:player-08) from `7` to `3`.** If you create new units in the same slot, check the slot type before running `Rscu` again. The exception for neutral slots (`7`) no longer applies at type `3`. The demo runs `Rscu` once, and each of the four objects must pass its own ±64 px proximity check to change hands.
 - **Fog clears only on the next fog update wrap.** Wait for [Fog of War Update Counter](ref:eud-51ce98) to roll over before checking that Marine vision has faded and only rescued resource vision remains.
 - **Minerals and Geysers are building-class IDs (`uid >= 106`).** Select them individually rather than combining multiple resources into one multi-selection box.

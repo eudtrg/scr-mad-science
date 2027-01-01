@@ -45,7 +45,7 @@ function refreshLocalUiForOwner(owner) {
 → 개념 카드: [탑승 칸과 보조 유닛](../../concepts/transport-and-subunits.md)
 매 프레임 각 베이의 진행 업그레이드 번호 칸([Carrier/Reaver - Out Hangar Count](ref:cunit-c9), 쉬고 있으면 `61`)을 읽어, 플레이어가 원판 버튼으로 새로 시작한 베이를 찾는다. 이 칸은 종류에 따라 뜻이 바뀌는 공유 칸이라 건물에서는 업그레이드 번호로 쓰인다.
 - 새로 시작한 베이의 [Building - Upgrade Level](ref:cunit-cd)에 지금까지 예약된 최고 단계 + 1을 적는다. 첫 베이 1, 둘째 2, 셋째 3이 된다.
-- [Building - Upgrade Level](ref:cunit-cd)은 바로 앞 [Scarab/Interceptor - In Hangar](ref:cunit-cc)와 붙어 있으므로 반드시 1바이트(`bwrite`)로만 쓴다.
+- [Building - Upgrade Level](ref:cunit-cd) 바로 앞 1바이트는 건물의 점막 확산 타이머다. 스캐럽과 인터셉터는 같은 자리를 [Scarab/Interceptor - Outside Hangar](ref:cunit-cc)로 쓴다. 타이머를 건드리지 않도록 목표 단계만 `bwrite`로 1바이트 쓴다.
 - 관전자 생산 탭은 업그레이드 번호가 아니라 유닛마다 고유한 32비트 핸들로 등록·제거하므로, 세 채가 함께 표시되고 끝난 건물 하나만 정확히 빠진다.
 
 ```eps

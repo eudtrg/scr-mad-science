@@ -256,7 +256,7 @@
    },
    "keywords": {
     "ko": ["시간정지", "타임스톱", "리플레이", "슬로우", "배속"],
-    "en": ["timestop", "slow", "motion", "fast", "forward", "replay"]
+    "en": ["timestop", "slow motion", "fast forward", "replay"]
    },
    "cover": "battle-rewind-fallen-army-returns",
    "count": 6,
@@ -296,7 +296,7 @@
    },
    "keywords": {
     "ko": ["탄도", "부메랑", "튕김", "관통", "투사체", "총알"],
-    "en": ["projectile", "trajectory", "boomerang", "bounce", "bullet"]
+    "en": ["projectile", "trajectory", "boomerang", "bounce", "pierce", "bullet"]
    },
    "cover": "carpet-emp",
    "count": 11,
@@ -336,7 +336,7 @@
    },
    "keywords": {
     "ko": ["탄막", "슈팅", "연사", "난사", "공속"],
-    "en": ["bullet", "hell", "danmaku", "shmup", "attack", "speed"]
+    "en": ["bullet hell", "danmaku", "shmup", "attack", "speed"]
    },
    "cover": "danmaku-sweeper",
    "count": 5,
@@ -356,7 +356,7 @@
    },
    "keywords": {
     "ko": ["포탑", "건쉽", "탑승", "드라이브바이"],
-    "en": ["turret", "gunship", "passenger"]
+    "en": ["turret", "gunship", "passenger", "drive-by"]
    },
    "cover": "burrowed-lurker-subterranean-bunker-fire",
    "count": 6,
@@ -376,7 +376,7 @@
    },
    "keywords": {
     "ko": ["핵미사일", "뉴클리어", "폭격", "드롭포드"],
-    "en": ["nuclear", "missile", "airstrike", "drop", "pod"]
+    "en": ["nuclear", "missile", "airstrike", "drop pod"]
    },
    "cover": "mortal-nuke-intercept-stasis-airburst-recall-capture",
    "count": 6,
@@ -616,7 +616,7 @@
    },
    "keywords": {
     "ko": ["드랍", "수송선", "탑승", "하차"],
-    "en": ["drop", "load", "unload", "pick", "up"]
+    "en": ["drop", "load", "unload", "pick up"]
    },
    "cover": "shuttle-midair-hangar-portal-and-airlifted-base",
    "count": 6,
@@ -696,7 +696,7 @@
    },
    "keywords": {
     "ko": ["건축", "짓기", "건설", "워프"],
-    "en": ["construct", "builder", "warp", "in"]
+    "en": ["construct", "builder", "warp in"]
    },
    "cover": "scv-drydock-battlecruiser-weld",
    "count": 8,
@@ -876,7 +876,7 @@
    },
    "keywords": {
     "ko": ["소유권", "마인드컨트롤", "탈취", "하이재킹", "양도"],
-    "en": ["mind", "control", "hijack", "transfer", "give"]
+    "en": ["mind control", "hijack", "transfer", "give"]
    },
    "cover": "parasitic-boarding-flagship-hijack",
    "count": 7,
@@ -1036,7 +1036,7 @@
    },
    "keywords": {
     "ko": ["부대지정", "드래그", "쉬프트", "예약", "컨트롤"],
-    "en": ["control", "group", "drag", "shift", "micro"]
+    "en": ["control group", "drag", "shift", "micro"]
    },
    "cover": "dragbox-elevation-index0-priority-magnet",
    "count": 7,
@@ -1170,7 +1170,7 @@
      },
      "aliases": {
       "ko": ["해병", "스팀"],
-      "en": []
+      "en": ["stim", "stimpack"]
      },
      "count": 80
     },
@@ -1885,7 +1885,7 @@
      },
      "aliases": {
       "ko": ["리파이너리", "익스트랙터", "어시밀레이터", "가이저", "간헐천"],
-      "en": ["refinery", "assimilator"]
+      "en": ["gas", "vespene", "assimilator"]
      },
      "count": 8
     },

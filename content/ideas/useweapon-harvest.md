@@ -1,6 +1,6 @@
 # 광물을 캐면서 미사일과 EMP를 쏘는 SCV
 
-> SCV는 광물을 캘 때 숨은 무기 [Fusion Cutter (Harvest)](ref:dat-weapons-14)를 9~11프레임마다 쏜다. 이 무기의 탄 칸만 바꾸면 캘 때마다 안티매터 미사일 2발이 V자로 날아가거나, 캐는 광물 위에서 EMP가 터져 옆에 선 프로토스의 보호막을 0으로 만든다. 탄을 만드는 트리거는 없고, 일꾼은 그대로 광물을 캐서 가져온다.
+> SCV는 광물을 캘 때 숨은 무기 Fusion Cutter (Harvest)를 9~11프레임마다 쏜다. 이 무기의 탄 칸만 바꾸면 캘 때마다 안티매터 미사일 2발이 V자로 날아가거나, 캐는 광물 위에서 EMP가 터져 옆에 선 프로토스의 보호막을 0으로 만든다. 탄을 만드는 트리거는 없고, 일꾼은 그대로 광물을 캐서 가져온다.
 
 ![시연 영상](result/video.mp4)
 
@@ -31,7 +31,7 @@
 - [Terran SCV](ref:dat-units-7) 그림([SCV](ref:dat-images-247), iscript 84): `playfram 34` → `useweapon 14` → `wait 1` → `playfram 17` → `waitrand 8 10`을 되풀이한다.
 - [Protoss Probe](ref:dat-units-64) 그림([Probe](ref:dat-images-137), iscript 156): `useweapon 63` → `wait 1` → `waitrand 8 10`으로 [Particle Beam (Harvest)](ref:dat-weapons-63)를 같은 간격으로 쏜다.
 - `useweapon`은 사거리·쿨다운·표적 플래그를 보지 않는다. [Weapons.dat - Graphics](ref:eud-656ca8)가 0이 아니면 탄을 만들고, [Weapons.dat - Damage Factor](ref:eud-6564e0)가 `2`면 같은 틱에 1발을 더 만든다.
-- 원판 무기 14는 [Fusion Cutter Hit](ref:dat-flingy-141)을 [Weapons.dat - Behavior](ref:eud-656670) `5`(쏜 유닛 자리에 나타남)로 내고, [Weapons.dat - Effect](ref:eud-6566f8)와 피해량이 0이다. 광물 위 용접 불꽃이 이 탄이다.
+- 원판 무기 14인 [Fusion Cutter (Harvest)](ref:dat-weapons-14)는 [Fusion Cutter Hit](ref:dat-flingy-141)을 [Weapons.dat - Behavior](ref:eud-656670) `5`(쏜 유닛 자리에 나타남)로 내고, [Weapons.dat - Effect](ref:eud-6566f8)와 피해량이 0이다. 광물 위 용접 불꽃이 이 탄이다.
 
 ### ② 탄 생성 — 일꾼 앞 20px, 표적은 광물
 → 개념 카드: [현재 오더](../../concepts/current-order.md)

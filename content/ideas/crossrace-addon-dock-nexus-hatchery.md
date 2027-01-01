@@ -38,8 +38,8 @@
 
 [Place Add-On](ref:dat-orders-36) 자체의 요구 조건 본문은 비어 있지만, 각 애드온의 유닛 요구 조건 표에는 원래 부모 건물과 추가 테크 건물(컴샛은 아카데미, 사일로는 코버트 옵스)이 들어 있다.
 - 먼저 [Units.dat - Dat Requirement Offset](ref:eud-660a70)이 엔진 지연 초기화로 되돌아가지 않게 한 번 채운 뒤, [Terran Comsat Station](ref:dat-units-107)·[Terran Nuclear Silo](ref:dat-units-108)·[Terran Machine Shop](ref:dat-units-120)의 오프셋을 [Unit Reqs data](ref:eud-514178)의 원판 인덱스 `331`(`애드온 없음 · 비혼잡`)로 돌린다. 이로써 부모 제한뿐 아니라 아카데미·코버트 옵스 요구도 함께 풀린다.
-- 해처리 옆 크립 위에 지으려면 [Units.dat - Group Flags](ref:eud-6637a0)의 머신 샵 칸에 저그 비트(`0x01`)를 더한다. 반면 핵 사일로에는 저그 비트를 넣지 않는다. 보조 오더 [Train (Normal)](ref:dat-orders-38)은 [Infested Command Center](ref:dat-units-130)를 제외한 저그 판정 생산자를 건너뛰기 때문에, 사일로에 저그 비트를 더하면 핵 생산이 막힌다.
-- 애드온이 착공되면 본체는 [Build Add-On](ref:dat-orders-37), 애드온은 [Building Is Constructed (Terran)](ref:dat-orders-44)로 지어져 본체와 애드온의 [Connected Unit](ref:cunit-80)이 양방향으로 맞물린다.
+- 해처리 옆 크립 위에 지으려면 [Units.dat - Group Flags](ref:eud-6637a0)의 [Terran Machine Shop](ref:dat-units-120) 칸에 저그 비트(`0x01`)를 더한다. 반면 핵 사일로에는 저그 비트를 넣지 않는다. 보조 오더 [Train (Normal)](ref:dat-orders-38)은 [Infested Command Center](ref:dat-units-130)를 제외한 저그 판정 생산자를 건너뛰기 때문에, 사일로에 저그 비트를 더하면 핵 생산이 막힌다.
+- 애드온이 착공되면 본체는 보조 오더 [Build Add-On](ref:dat-orders-37), 애드온은 [Building Is Constructed (Terran)](ref:dat-orders-44)을 받는다. 애드온의 [Connected Unit](ref:cunit-80)은 본체를 가리키고, 완공되면 본체의 [Building - Addon](ref:cunit-c0)이 애드온을 가리킨다.
 
 ```eps
 function enableCrossRaceAddons() {
@@ -65,7 +65,7 @@ function enableCrossRaceAddons() {
 - 시연 속도용으로 [Units.dat - Build Time](ref:eud-660428)을 애드온·질럿 28프레임, 핵 미사일 24프레임으로 줄이고 [Player Units available](ref:game-18c)을 `1`로 유지한다.
 
 ## 주의 사항
-- **본체 크기만 맞다고 어디서나 붙는 것은 아니다.** 본체 4×3과 오른쪽 2×2 자리가 모두 지형·크립·전력 조건에 맞아야 한다. 테란 애드온(사일로·컴샛) 자리에 크립이 퍼지면 배치가 막히므로 해처리 근처 배치 간격이나 크립 확산 시점을 관리한다.
+- **본체 크기만 맞다고 어디서나 붙는 것은 아니다.** 본체 4×3과 오른쪽 애드온 2×2 자리는 각각 지형·크립 조건에 맞아야 한다. 본체가 게이트웨이라면 파일런 전력도 필요하다. 테란 애드온(사일로·컴샛) 자리에 크립이 퍼지면 배치가 막히므로 해처리 근처 배치 간격이나 크립 확산 시점을 관리한다.
 - **요구 조건 워드 331을 쓰면 선행 테크 건물 검사도 같이 빠진다.** 아카데미 없이 컴샛이, 코버트 옵스 없이 사일로가 열리므로 테크 제한이 필요한 맵이라면 별도 요구 조건 바이트코드를 구성한다.
 - **핵 사일로에는 저그 비트를 넣지 않는다.** [Secondary Order ID](ref:cunit-a6) `38`이 저그 판정 건물의 생산을 건너뛰므로(감염된 커맨드 센터 제외), 크립 위 사일로가 필요할 때는 생산 시점의 종족 비트를 분리해야 한다.
 - **복원 범위와 동기 실행을 구분한다.** `[O]` 복원은 저장한 명령 카드 헤더·요구 오프셋·생산 시간·사용 가능 값·머신 샵 그룹 비트를 되돌리며, 덮어쓴 빈 버퍼 내용이나 무대의 컴샛 에너지·크립 타이머는 따로 되돌리지 않는다. `[L]`·`[O]`는 싱글 시연용 [Virtual Key Array](ref:eud-596a18) 입력이며 멀티플레이에서는 패치·유지 코드를 모든 플레이어가 같은 프레임에 실행한다. → 개념 카드: [로컬 분기와 멀티플레이 동기화](../../concepts/local-vs-sync.md)

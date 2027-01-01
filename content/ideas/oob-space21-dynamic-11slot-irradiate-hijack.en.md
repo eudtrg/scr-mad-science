@@ -28,13 +28,13 @@
 
 Code that walks the passenger list reads 2-byte handles from [Loaded Unit Index 1](ref:cunit-b0) for as many slots as [Units.dat - Transport Space Provided](ref:eud-660988), quietly skipping slots that are `0`.
 - A non-transport unit always has `0` in passenger slots 0-9 (`+0xB0`-`+0xC3`). Give it a transport space of `21` and the walk goes on to slots 10-20.
-- Those 11 slots are the 22 bytes from [Building - Addon Building Type](ref:cunit-c4) through [Carrier/Reaver - In Hangar Count](ref:cunit-c8), [Scarab/Interceptor - In Hangar](ref:cunit-cc), [Resource - Resource Count](ref:cunit-d0), [Silo - Ready](ref:cunit-d4) and [Resource - Resource Group](ref:cunit-d8). They are shared fields whose meaning depends on the unit type, so on the relay unit (Civilian `15`) nothing uses them.
+- Those 11 slots are the 22 bytes from [Building - Addon Building Type](ref:cunit-c4) through [Carrier/Reaver - In Hangar Count](ref:cunit-c8), [Scarab/Interceptor - Outside Hangar](ref:cunit-cc), [Resource - Resource Count](ref:cunit-d0), [Silo - Ready](ref:cunit-d4) and [Resource - Resource Group](ref:cunit-d8). A Carrier or Reaver counts the units in its hangar. Each Scarab or Interceptor has a separate flag that reads `1` outside the hangar and `0` inside. The relay (Civilian `15`) normally leaves these shared fields unused.
 - Nothing is actually loaded and no unit is recreated. Only the field values change, binding different units each tick.
 
 ### ② Writing handles — briefly swap the type in the same tick
 → Concept card: [Temporary unit type swap](../../concepts/type-swap.md)
 
-Each slot holds a unit handle: `(unit slot index + 1) | (([Uniqueness Identifier](ref:cunit-a5) & 0x1F) << 11)`, based on the 1,700-unit limit. Writing `0` frees that slot immediately. These shared fields accept raw integers without a pointer check if, within the same tick, [Unit Type](ref:cunit-64) is briefly switched to a type that uses that field as an integer (building `109`, worker `7`, Hatchery `131`, resource `176`).
+At the 1,700-unit limit, each slot holds the handle `(slotIndex + 1) | ((uniq & 0x1F) << 11)`. Here `slotIndex` is the unit's zero-based slot index and `uniq` is its [Uniqueness Identifier](ref:cunit-a5). Writing `0` frees that slot immediately. These shared fields accept raw integers without a pointer check if, within the same tick, [Unit Type](ref:cunit-64) is briefly switched to a type that uses that field as an integer (building `109`, worker `7`, Hatchery `131`, resource `176`).
 
 ```eps
 var gateUid = UID_DEPOT;

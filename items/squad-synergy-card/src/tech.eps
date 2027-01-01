@@ -165,7 +165,7 @@ function initSquadSynergyCard(player, hubUid) {
     dwwrite(row + 4, ARR_SYN);
     dwwrite(row + 8, 0xFFFF);
 
-    // 은폐와 잠복 가능 깃발을 지워 섞인 선택에서도 허브 카드가 밀리지 않게 한다
+    // 허브의 0x40000과 잠복 가능 비트(0x100000)를 지운다. 은폐 가능 비트(0x200)는 그대로 둔다.
     dwwrite(flagPtr, dwread(flagPtr) & 0xFFEBFFFF);
 
     refreshCommandCard();

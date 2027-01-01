@@ -1,6 +1,6 @@
 # SCVs That Fire Missiles and EMP While Mining
 
-> While an SCV mines, it fires the hidden weapon [Fusion Cutter (Harvest)](ref:dat-weapons-14) every 9 to 11 frames. Change only the projectile fields of that weapon, and every mining stroke launches two Anti-Matter Missiles in a V, or bursts an EMP on the mined mineral that strips the shields of the Protoss standing next to it. No trigger creates the projectiles, and the workers keep bringing their minerals home.
+> While an SCV mines, it fires the hidden weapon Fusion Cutter (Harvest) every 9 to 11 frames. Change only the projectile fields of that weapon, and every mining stroke launches two Anti-Matter Missiles in a V, or bursts an EMP on the mined mineral that strips the shields of the Protoss standing next to it. No trigger creates the projectiles, and the workers keep bringing their minerals home.
 
 ![Demo video](result/video.mp4)
 
@@ -31,7 +31,7 @@ A worker on [Harvesting Minerals](ref:dat-orders-87) runs animation 15. That ani
 - [Terran SCV](ref:dat-units-7) graphics ([SCV](ref:dat-images-247), iscript 84) repeat `playfram 34` → `useweapon 14` → `wait 1` → `playfram 17` → `waitrand 8 10`.
 - [Protoss Probe](ref:dat-units-64) graphics ([Probe](ref:dat-images-137), iscript 156) repeat `useweapon 63` → `wait 1` → `waitrand 8 10`, firing [Particle Beam (Harvest)](ref:dat-weapons-63) at the same pace.
 - `useweapon` does not look at range, cooldown or target flags. It creates a bullet when [Weapons.dat - Graphics](ref:eud-656ca8) is not 0, and one more in the same tick when [Weapons.dat - Damage Factor](ref:eud-6564e0) is `2`.
-- Stock weapon 14 fires [Fusion Cutter Hit](ref:dat-flingy-141) with [Weapons.dat - Behavior](ref:eud-656670) `5` (appear on attacker), and its [Weapons.dat - Effect](ref:eud-6566f8) and damage are 0. The welding sparks on the mineral are this bullet.
+- Stock weapon 14, [Fusion Cutter (Harvest)](ref:dat-weapons-14), fires [Fusion Cutter Hit](ref:dat-flingy-141) with [Weapons.dat - Behavior](ref:eud-656670) `5` (appear on attacker), and its [Weapons.dat - Effect](ref:eud-6566f8) and damage are 0. The welding sparks on the mineral are this bullet.
 
 ### ② Projectile birth — 20 px in front of the worker, aimed at the mineral
 → Concept card: [Current order](../../concepts/current-order.md)

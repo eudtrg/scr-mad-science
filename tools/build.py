@@ -92,6 +92,10 @@ def build_posters(slugs: list[str]) -> None:
 
 # ---------------------------------------------------------------- markdown
 
+# Link labels may contain one level of brackets, as in firstPlayerUnit[0..11].
+LINK_LABEL = r"\[((?:[^\[\]]|\[[^\[\]]*\])+)\]"
+
+
 def inline(text: str, link_fn) -> str:
     codes: list[str] = []
 
@@ -102,7 +106,7 @@ def inline(text: str, link_fn) -> str:
     text = re.sub(r"`([^`]+)`", keep_code, text)
     text = html.escape(text, quote=False)
     text = re.sub(r"!\[([^\]]*)\]\(([^)\s]+)\)", lambda m: link_fn(m.group(2), m.group(1), image=True), text)
-    text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", lambda m: link_fn(m.group(2), m.group(1)), text)
+    text = re.sub(LINK_LABEL + r"\(([^)\s]+)\)", lambda m: link_fn(m.group(2), m.group(1)), text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
     return re.sub(r"\x00(\d+)\x00", lambda m: f"<code>{html.escape(codes[int(m.group(1))])}</code>", text)
 
@@ -174,16 +178,27 @@ def md_to_html(src: str, link_fn) -> str:
                 t += "<tr>" + "".join(f"<td>{inline(c, link_fn)}</td>" for c in r) + "</tr>"
             out.append(t + "</tbody></table>")
             continue
-        elif s.startswith("- "):
+        elif s.startswith("- ") or re.match(r"\d+\. ", s):
             flush()
+            tag, marker = ("ul", r"- ") if s.startswith("- ") else ("ol", r"\d+\. ")
             items = []
-            while i < len(lines) and (lines[i].strip().startswith("- ") or (lines[i].startswith("  ") and lines[i].strip() and items)):
-                if lines[i].strip().startswith("- "):
-                    items.append(lines[i].strip()[2:])
-                else:
-                    items[-1] += " " + lines[i].strip()
+            while i < len(lines) and (item := re.match(marker + r"(.+)", lines[i].strip())):
+                text = item.group(1)
+                children = []
                 i += 1
-            out.append("<ul>" + "".join(f"<li>{inline(x, link_fn)}</li>" for x in items) + "</ul>")
+                while i < len(lines) and lines[i].startswith("  ") and (part := lines[i].strip()):
+                    if part.startswith("- "):
+                        children.append(part[2:])
+                    elif children:
+                        children[-1] += " " + part
+                    else:
+                        text += " " + part
+                    i += 1
+                body = inline(text, link_fn)
+                if children:
+                    body += "<ul>" + "".join(f"<li>{inline(x, link_fn)}</li>" for x in children) + "</ul>"
+                items.append(f"<li>{body}</li>")
+            out.append(f"<{tag}>" + "".join(items) + f"</{tag}>")
             continue
         else:
             para.append(ln)
@@ -244,7 +259,7 @@ def split_summary(md: str) -> tuple[str, str, str]:
     """Return (title, card summary, body). The summary line is for the card only."""
     title = re.search(r"(?m)^# (.+)$", md).group(1).strip()
     m = re.search(r"(?m)^> (.+)$", md)
-    summary = m.group(1).strip() if m else ""
+    summary = m.group(1).strip().replace("`", "") if m else ""
     body = re.sub(r"(?m)^# .+\n", "", md, count=1)
     if m:
         body = body.replace(m.group(0), "", 1)
@@ -255,13 +270,13 @@ def plain_md(md: str, refs_file: str, concept_dir: str, have_concepts: set[str])
     """Gallery markdown -> markdown for the download zip (no gallery-only links)."""
     md = re.sub(r"<!--.*?-->\n?", "", md, flags=re.S)
     md = re.sub(r"(?m)^!\[[^\]]*\]\(result/video\.mp4\)\s*\n\n?", "", md)  # the video stays on the site
-    md = re.sub(r"\[([^\]]+)\]\(ref:([^)\s]+)\)", lambda m: f"[{m.group(1)}]({refs_file}#{m.group(2)})", md)
+    md = re.sub(LINK_LABEL + r"\(ref:([^)\s]+)\)", lambda m: f"[{m.group(1)}]({refs_file}#{m.group(2)})", md)
 
     def concept(m):
         name = Path(m.group(2)).stem.removesuffix(".en")
         return f"[{m.group(1)}]({concept_dir}{name}.md)" if name in have_concepts else m.group(1)
 
-    md = re.sub(r"\[([^\]]+)\]\(([^)\s]*concepts/[^)\s]+\.md)\)", concept, md)
+    md = re.sub(LINK_LABEL + r"\(([^)\s]*concepts/[^)\s]+\.md)\)", concept, md)
     md = re.sub(r"\n{3,}", "\n\n", md)
     return md.strip() + "\n"
 
@@ -684,6 +699,12 @@ def main() -> None:
     page = tpl.replace("<!--POSTERS-->", posters).replace("/*CATALOG*/", payload)
     write_if_changed(DIST / "index.html", page)
     write_if_changed(DIST / ".nojekyll", "")
+    write_if_changed(DIST / "README.md", (
+        f"# {site['title_en']} · {site['title']}\n\n"
+        "StarCraft: Remastered (`1.23.10.13515`) custom map techniques gallery "
+        f"({len(data_items)} techniques · {len(concepts_out)} concept cards · KOR/ENG).\n\n"
+        "[Live gallery](https://eudtrg.github.io/mad-science-facility/)\n"
+    ))
     print(f"items {len(data_items)} (full {sum(r['full'] for r in data_items)}), concepts {len(concepts_out)}, "
           f"ref rows ko {len(out_ref['ko'])} / en {len(out_ref['en'])}, ref-data {version} -> dist/")
 

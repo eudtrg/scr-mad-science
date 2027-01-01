@@ -8,7 +8,7 @@
 Act 1 compares the six-spore delayed self-destruct side by side, and Act 2 shows Ensnare jumping from each corpse to its neighbor in a chain.
 
 - **Act 1 (`[J]` 6 spores · `[K]` 5 spores)**: Both sides hold a Battlecruiser with Defensive Matrix, six Mutalisks and three Devourers (HUD: spores, HP, Mutalisks). On `[J]`, both Battlecruisers hit six spores; the left sits on an unlinked order and lives, while the right self-destructs 62 frames later despite 497 HP and 85 Matrix, wiping its six zero-spore Mutalisks. On `[K]`, firing stops at five spores and all live.
-- **Act 2 (`[J]` corpse spell OFF · `[K]` ON)**: Six Ultralisks line up on sand (five 80 px apart, the sixth 130 px away). A Queen ensnares only the first and is removed while a Battlecruiser shoots each infected host. On `[J]`, the empty Die weapon stops spread; on `[K]`, each corpse bursts Ensnare 49 frames after death onto neighbors within 64 px (2 tiles), chaining four times before stopping short of the sixth.
+- **Act 2 (`[J]` corpse spell OFF · `[K]` ON)**: Six Ultralisks line up on sand (the first five 80 px apart, the last gap 130 px). A Queen has already ensnared the first Ultralisk off-screen. A Battlecruiser shoots each infected host in turn. On `[J]`, the empty Die weapon slot stops the spread. On `[K]`, each corpse releases Ensnare 49 frames after death. The spell spreads four times, then falls short of the sixth Ultralisk.
 
 ## Concepts
 ```
@@ -22,13 +22,13 @@ Act 1 compares the six-spore delayed self-destruct side by side, and Act 2 shows
         └─ ② Act 2 (dying unit spreads contagion)
              Ensnare overlay attaches → receives host death notice → spawns overlay over corpse
              → charges and casts weapon 101 (effect 10, Ensnare) on the Die order (0)
-             → coats neighbors within 64 px with the same overlay → repeats on next death
+             → coats neighbors whose boxes overlap the 128 × 128 px square → repeats on next death
 ```
 
 ### ① Shared principle — turning a status overlay into a fuse
 → Concept card: [Images and iscript](../../concepts/iscript.md) · [Status timers and disable checks](../../concepts/status-timers.md)
 
-Status overlays follow [Images.dat - Iscript ID](ref:eud-66ec48) like normal unit graphics. Routing an overlay into script `314` (`useweapon`) makes the host cast the weapon in [Orders.dat - Targeting](ref:eud-665880) for its own [Main Order ID](ref:cunit-4d) on the spot.
+Status overlays follow [Images.dat - Iscript ID](ref:eud-66ec48) like normal unit graphics. Routing an overlay into script `314` (`castspell`) makes the host cast the weapon in [Orders.dat - Targeting](ref:eud-665880) for its own [Main Order ID](ref:cunit-4d) on the spot.
 - Act 1 fires a self-destruct weapon while the host lives under a normal order; Act 2 fires an Ensnare-effect weapon while the host dies under [Die](ref:dat-orders-0).
 - Act 1 writes 19 global table cells once and Act 2 writes 6 cells once; stage triggers handle comparison shots, Battlecruiser follow-up shots and resets.
 
@@ -53,7 +53,7 @@ for (var i = 0; i < 7; i++) bwrite(0x665880 + ORDER_ID[i], 55);         // 7 ord
 ### ③ Act 2 — death notice and corpse-spread Ensnare
 A unit hit by [Use Ability (Ensnare)](ref:dat-orders-146) gains [Ensnare Timer](ref:cunit-116) and a small, medium or large slime overlay. When that host dies, the engine forwards the death animation to every overlay on its body, and script `160` spawns the charging overlay (`314`) over the corpse.
 - A dying unit sits on [Die](ref:dat-orders-0). Linking [Disruption Web](ref:dat-weapons-101) to the Die order slot (`0x665880 + 0`) and changing its [Weapons.dat - Effect](ref:eud-6566f8) to `10` (Ensnare) fires an on-the-spot Ensnare burst from the corpse.
-- Ensnare tests overlap between a 64-pixel (2-tile) square around the center and each unit's bounding box. Ultralisks spaced 80 pixels apart intersect that box and catch the slime in turn, while the sixth Ultralisk 130 pixels away lies outside reach and ends the chain.
+- Ensnare checks each unit's bounding box against a 128 × 128 pixel square extending 64 pixels (2 tiles) in each direction from the corpse's center. An Ultralisk's box extends 19 pixels to the left of its center. With the first five spaced 80 pixels apart, the next box starts just 61 pixels from the corpse. Across the final 130-pixel gap, the sixth box starts 111 pixels away, out of reach.
 
 ```eps
 // Act 2: 3 slime overlays + corpse fuse + Die order weapon + Ensnare effect (6 cells)

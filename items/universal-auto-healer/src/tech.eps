@@ -64,13 +64,12 @@ function issueHealMove(u, tx, ty) {
 }
 
 // --- 3) 매 프레임 폴링 및 iscript 신호 가드 ---
-// 선행 힐러의 첫 오더 호출로 Tech 34 오프셋 지연 초기화가 끝나는 즉시 전 유닛 허용(0xFF21, 0xFFFF) 패치
+// 선행 힐러의 첫 오더 호출로 Tech 34 오프셋 지연 초기화가 끝나는 즉시 전 유닛 허용(0xFFFF) 패치
 function pollUnlockTech34(triggerHealer) {
     if (reqPatched != 0) return 1;
     const off = wread(TECH_REQ_OFF + TECH_HEAL * 2);
     if (off != 0xFFFF && off != 0) {
-        wwrite(TECH_REQ_DATA + off * 2, 0xFF21);
-        wwrite(TECH_REQ_DATA + (off + 1) * 2, 0xFFFF);
+        wwrite(TECH_REQ_DATA + off * 2, 0xFFFF);
         reqPatched = 1;
         setHealerOrder(triggerHealer, ORD_MEDIC_IDLE);
         return 1;

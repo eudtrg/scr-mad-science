@@ -41,7 +41,7 @@ function sprayCreepStep(u, active) {
     if (u == 0 || bread(u + 0x4D) == 0) return 0;   // Main Order ID 0 = 죽는 중
     if (active == 1) {
         bwrite(u + 0xA6, 102);  // Secondary Order ID = Spread Creep
-        bwrite(u + 0xCC, 0);    // 타이머 칸: 건물·격납고 자식·일꾼에게만 실제로 먹는다
+        bwrite(u + 0xCC, 0);    // 건물의 점막 타이머 자리. 오버로드의 확산 주기는 그대로다.
     } else if (bread(u + 0xA6) == 102) {
         bwrite(u + 0xA6, 23);   // 끌 때는 대기로
     }
@@ -49,7 +49,7 @@ function sprayCreepStep(u, active) {
 }
 ```
 
-라이브러리는 타이머 칸 [Scarab/Interceptor - In Hangar](ref:cunit-cc)에도 `0`을 쓰지만, 이 쓰기는 건물, 격납고 자식(인터셉터·스캐럽), 일꾼에게만 실제 타이머로 반영된다. 오버로드에게는 반영되지 않으므로, 오버로드의 길을 이어 주는 것은 매 프레임 `102`를 다시 거는 쪽이고 확산은 위의 기본 주기대로 일어난다.
+여기서 `0`을 쓰는 칸은 유닛 종류에 따라 용도가 다르다. 건물에서는 점막 확산 타이머, 일꾼에서는 수리·채취 타이머로 쓰인다. 스캐럽과 인터셉터에서는 [Scarab/Interceptor - Outside Hangar](ref:cunit-cc)가 격납 중이면 `0`, 출격 중이면 `1`이다. 오버로드에서는 이 쓰기로 확산 주기가 바뀌지 않는다. 매 프레임 `102`를 다시 걸어야 기본 주기로 점막이 계속 번진다.
 
 ### ② 이웃에서만 번지는 점막 — 출발점과 보폭
 지형 점막 확산은 완전히 빈 맨땅 한가운데에는 새 칸을 찍지 않는다. 8방향 이웃 중 기존 점막이 한 칸이라도 닿은 칸으로만, 한 번 부를 때 한 칸씩 번진다.

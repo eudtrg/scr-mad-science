@@ -28,13 +28,13 @@
 
 승객 목록을 도는 처리는 [Loaded Unit Index 1](ref:cunit-b0)부터 [Units.dat - Transport Space Provided](ref:eud-660988) 칸 수만큼 2바이트 핸들을 읽고, 값이 `0`인 칸은 조용히 건너뛴다.
 - 수송선이 아닌 유닛은 승객 칸 0~9(`+0xB0`~`+0xC3`)가 늘 `0`이다. 여기에 수송 공간 `21`을 주면 처리가 그 뒤 10~20번 칸까지 읽는다.
-- 그 11칸이 [Building - Addon Building Type](ref:cunit-c4)부터 [Carrier/Reaver - In Hangar Count](ref:cunit-c8), [Scarab/Interceptor - In Hangar](ref:cunit-cc), [Resource - Resource Count](ref:cunit-d0), [Silo - Ready](ref:cunit-d4), [Resource - Resource Group](ref:cunit-d8)까지 22바이트다. 유닛 종류마다 뜻이 다른 공용 칸이라 중계 유닛(시빌리언 `15`)에서는 아무도 쓰지 않는다.
+- 그 11칸이 [Building - Addon Building Type](ref:cunit-c4)부터 [Carrier/Reaver - In Hangar Count](ref:cunit-c8), [Scarab/Interceptor - Outside Hangar](ref:cunit-cc), [Resource - Resource Count](ref:cunit-d0), [Silo - Ready](ref:cunit-d4), [Resource - Resource Group](ref:cunit-d8)까지 22바이트다. 캐리어·리버는 격납고 안의 유닛 수를 기록한다. 스캐럽·인터셉터는 각각 출격 여부를 별도 플래그로 기록한다(출격 시 `1`, 복귀 시 `0`). 중계 유닛인 시빌리언(`15`)은 이 공용 칸들을 쓰지 않는다.
 - 진짜로 태우거나 유닛을 다시 만들지 않는다. 칸 값만 바꿔 매 틱 다른 유닛을 묶는다.
 
 ### ② 칸에 핸들 쓰기 — 같은 틱에 종류를 잠깐 바꿔서 쓴다
 → 개념 카드: [유닛 종류 잠시 바꾸기](../../concepts/type-swap.md)
 
-칸에 넣는 값은 유닛 핸들이다: `(유닛 칸 번호 + 1) | (([Uniqueness Identifier](ref:cunit-a5) & 0x1F) << 11)`, 유닛 한도 1,700 기준이다. `0`을 쓰면 그 칸은 바로 풀린다. 이 공용 칸은 같은 틱 안에서 [Unit Type](ref:cunit-64)을 그 칸을 정수로 쓰는 종류(건물 `109`, 일꾼 `7`, 해처리 `131`, 자원 `176`)로 잠깐 바꿔 두면 포인터 검사 없이 원시 정수를 쓸 수 있다.
+유닛 한도가 1,700일 때 각 칸에 넣는 핸들은 `(slotIndex + 1) | ((uniq & 0x1F) << 11)`이다. `slotIndex`는 0부터 세는 유닛 칸 번호이고 `uniq`는 [Uniqueness Identifier](ref:cunit-a5) 값이다. `0`을 쓰면 그 칸은 바로 풀린다. 이 공용 칸은 같은 틱 안에서 [Unit Type](ref:cunit-64)을 그 칸을 정수로 쓰는 종류(건물 `109`, 일꾼 `7`, 해처리 `131`, 자원 `176`)로 잠깐 바꿔 두면 포인터 검사 없이 원시 정수를 쓸 수 있다.
 
 ```eps
 var gateUid = UID_DEPOT;

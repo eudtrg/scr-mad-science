@@ -16,7 +16,7 @@ The acts play in order, and `[J]`, `[K]` and `[L]` replay each act.
  Order Queue Count ← 20
         │
         ▼ whenever a new order is inserted
- ① Order insertion gate ── at 8 or more, only asks whether the current order can be interrupted
+ ① Order insertion gate ── at 8 or more, checks whether the current order is 0 (Die) or 151 (ResetCollision1)
         │                   normal idle/move/attack orders say "no" → every new order is rejected
         │                   user commands and the engine's death order (Die) pass the same gate
         ▼
@@ -28,7 +28,7 @@ The acts play in order, and `[J]`, `[K]` and `[L]` replay each act.
 ### ① Order insertion gate — one count blocks every order
 → Concept card: [Current order](../../concepts/current-order.md)
 
-[Order Queue Count](ref:cunit-84) counts Shift-queued orders whose [Orders.dat - Highlight Button](ref:eud-664ec0) is not `65535`. When it is `8` or more, the engine's order insertion checks whether the current [Main Order ID](ref:cunit-4d) can be interrupted instead of taking the new order. Normal idle, move and attack orders return false there, so while the value is `8` or more, no new order gets in.
+[Order Queue Count](ref:cunit-84) counts Shift-queued orders whose [Orders.dat - Highlight Button](ref:eud-664ec0) is not `65535`. When the count is `8` or more, the normal insertion check allows a new order only if the current [Main Order ID](ref:cunit-4d) is `0` ([Die](ref:dat-orders-0)) or `151` ([ResetCollision1](ref:dat-orders-151)). Normal idle, move and attack orders return false there, so while the value is `8` or more, no new order gets in.
 - Right-click move, stop, hold and attack-move are all ignored.
 - No global data is touched; only one byte of one unit is written. Other units and players are unaffected.
 

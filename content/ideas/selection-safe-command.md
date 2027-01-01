@@ -28,7 +28,7 @@ P1이 마린 6기를 박스로 골라 둔 채 진행한다.
 
 명령은 [Network Buffer](ref:eud-654880)에 이어 붙고 [Network Buffer Used](ref:eud-654aa0)만큼 실려 나간다. 래퍼는 [Local Nation ID](ref:eud-512684) 분기 안에서 네 명령을 한 번의 `QueueGameCommand`로 적재한다. 턴 패킷 처리는 한 묶음을 프레임 끼어들기 없이 이어 돌리므로, 처리 직전의 공유 선택이 원격 명령 직후 그대로 돌아온다.
 - 재선택 패킷으로 되돌리면 선택한 유닛 수(1~12기)만큼 길이가 늘고 패킷 사이에 선택이 엇갈릴 틈이 남는다. 숨은 부대 저장·복원은 유닛 수와 상관없이 늘 6바이트다.
-- 원격 유닛은 16비트 태그로 고른다. 태그는 `(유닛 칸 번호 + 1) + [Uniqueness Identifier](ref:cunit-a5) × 2048`이다.
+- 원격 유닛은 16비트 태그 `((slotIndex + 1) + uniq * 2048) & 0xFFFF`로 고른다. `slotIndex`는 0부터 세는 유닛 칸 번호이고 `uniq`는 [Uniqueness Identifier](ref:cunit-a5) 값이다.
 - 생산은 모든 창에서 그 건물의 [Build Queue 1](ref:cunit-98)에, 이동은 대상 유닛의 [Order Target X](ref:cunit-58)·[Order Target Y](ref:cunit-5a)에 같은 프레임에 반영된다.
 
 ```eps

@@ -15,7 +15,7 @@ Three scenes run in separate desert arenas switched with `[H]`, `[J]` and `[K]`.
 ```
  ① Race + Psi-requirement patch (Barracks 111, Starport 114, Bunker 125, Hatchery 131)
     Group Flags low 3 bits → Protoss (0x04)  +  Advanced Flags → RequiresPsi (0x00080000)
- ② Dolmen guard ── Use Full Iscript = 0 on Barracks (266), Bunker (304), Hatchery (70) (Starport 319 stays 1)
+ ② Stray-rock guard ── Use Full Iscript = 0 on Barracks (266), Bunker (304), Hatchery (70) (Starport 319 stays 1)
      │
      ├─ Pylon destroyed ── grounded + Protoss race + RequiresPsi → all 5 buildings set Unpowered (0x400)
      ├─ Bunker paradox  ── loaded Marines run Guard (Bunker) (5) in the hidden list → keep firing while unpowered
@@ -27,7 +27,7 @@ Three scenes run in separate desert arenas switched with `[H]`, `[J]` and `[K]`.
 
 The engine's power refresh loop requires a building to be grounded ([Status Flags](ref:cunit-dc) `0x02`) and have **Protoss race** before checking `RequiresPsi`. Setting `RequiresPsi` alone leaves Terran and Zerg structures outside the power loop.
 - On [Terran Barracks](ref:dat-units-111), [Terran Starport](ref:dat-units-114), [Terran Bunker](ref:dat-units-125) and [Zerg Hatchery](ref:dat-units-131), the patch replaces the low 3 race bits (`0x07`) of [Units.dat - Group Flags](ref:eud-6637a0) with Protoss (`0x04`) while keeping Building (`0x10`) and Factory (`0x20`) bits, and sets `0x00080000` (RequiresPsi) in [Units.dat - Advanced Flags](ref:eud-664080).
-- Because Terran and Zerg sprites lack Protoss disable/enable animations, [Images.dat - Use Full Iscript](ref:eud-66d4d8) is set to `0` on [Hatchery](ref:dat-images-70), [Barracks](ref:dat-images-266) and [Bunker](ref:dat-images-304) before spawning to prevent stray rocks on blackout/repower. [Starport](ref:dat-images-319) keeps `1` so its landing animation plays normally.
+- The Barracks and Bunker lack the `Enable` animation, and the Hatchery lacks both `Disable` and `Enable`. To prevent stray rocks when power fails or returns, the demo sets [Images.dat - Use Full Iscript](ref:eud-66d4d8) to `0` for the [Hatchery](ref:dat-images-70), [Barracks](ref:dat-images-266) and [Bunker](ref:dat-images-304) before spawning them. [Starport](ref:dat-images-319) keeps `1` so its landing animation plays normally.
 
 ```eps
 function applyPowerGrid() {

@@ -28,7 +28,7 @@
 ### ① 음수 최고 속도와 이동 제어 1
 → 개념 카드: [flingy](../../concepts/flingy.md)
 
-[Terran Wraith](ref:dat-units-8)의 비행 항목(`80`)에서 [Flingy.dat - Top Speed](ref:eud-6c9ef8)를 음수 `-512`(초당 2픽셀씩 반대 방향, 32비트 표현 `0xFFFFFE00`)로 쓰고, [Flingy.dat - Acceleration](ref:eud-6c9c78)을 최댓값 `65535`, [Flingy.dat - Movement Control](ref:eud-6c9858)을 `1`로 설정한다.
+[Terran Wraith](ref:dat-units-8)의 비행 항목(`80`)에서 [Flingy.dat - Top Speed](ref:eud-6c9ef8)를 음수 `-512`(프레임당 2픽셀씩 후진, 32비트 표현 `0xFFFFFE00`)로 쓰고, [Flingy.dat - Acceleration](ref:eud-6c9c78)을 최댓값 `65535`, [Flingy.dat - Movement Control](ref:eud-6c9858)을 `1`로 설정한다.
 - 엔진의 비행 이동 계산은 속도를 부호 있는 정수로 비교해 좌표에 더하므로, 레이스 기수([Current Direction 1](ref:cunit-21))는 목표인 동쪽(`64`)을 향하면서도 기체는 서쪽으로 미끄러진다.
 - 이 무대에서는 이동 제어 `1`을 써서 제동 거리 계산 없이 남은 거리가 한 걸음보다 짧아지면 목표 좌표에 그대로 안착한다.
 

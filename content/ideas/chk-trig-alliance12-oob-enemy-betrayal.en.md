@@ -75,7 +75,7 @@ function countFreshShotsInRect(owner, uid, xMin, xMax, yMin, yMax) {
 ```
 
 ## Caveats
-- **Indices `12–26` reach into the next two rows only.** Because `SetAllianceStatus` rejects `27` and above, row `p` can reach row `p+1` (`12–23`) and the first three entries of row `p+2` (`24–26`).
+- **Only index `12` reaches the first entry of the next row.** `SetAllianceStatus` handles `13–26` separately and ignores `27` and above.
 - **Immediate target clearing runs only on the executing player's own units.** An enemy already locked onto an existing target keeps firing at that target until it dies or drops target.
 - **The overwritten entry lasts until another alliance update, not forever.** Running a normal `SetAllianceStatus` for that player restores hostility cleanly, as `[L]` reset demonstrates.
 - **Computer slots (`OWNR=5`) can flip back hostile through AI retaliation.** The demo uses `OWNR=4` (RescueActive) slots to mirror pure human-vs-human alliance behavior without AI retaliation overrides.

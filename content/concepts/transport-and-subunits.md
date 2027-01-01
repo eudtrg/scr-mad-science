@@ -30,7 +30,7 @@
 ### 격납고
 [Carrier/Reaver - In Hangar Count](ref:cunit-c8)는 안에 있는 수, [Carrier/Reaver - Out Hangar Count](ref:cunit-c9)는 나가 있는 수다. 각 1바이트다.
 - 하나가 나가면 안 −1·밖 +1, 돌아오면 반대다. 스캐럽은 돌아오지 않고 터질 때 밖 수가 준다.
-- 격납물 쪽은 [Scarab/Interceptor - In Hangar](ref:cunit-cc)에 안(`0`)·밖(`1`)을 적는다.
+- 격납물 쪽은 [Scarab/Interceptor - Outside Hangar](ref:cunit-cc)에 안(`0`)·밖(`1`)을 적는다.
 - 두 칸은 공용 칸이다. 같은 자리가 건물에선 연구·업그레이드 종류, 일꾼에선 캐는 대상이라, 캐리어·리버가 아닌 유닛의 값은 격납 수가 아니다.
 
 ## 주의 사항

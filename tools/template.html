@@ -166,9 +166,11 @@ body:has(dialog[open]){overflow:hidden}
 .doc blockquote p{margin:0}
 .doc p{margin:8px 0}
 .doc ul{margin:6px 0;padding-left:20px}
+.doc ol,.cardview ol{margin:6px 0;padding-left:1.75em}
+.doc li>ul,.cardview li>ul{margin:3px 0;list-style-type:circle}
 .doc li{margin:3px 0}
 .doc hr{border:0;border-top:1px solid var(--border);margin:30px 0 14px}
-#doc>:is(h2,h3,p,ul,blockquote,pre,.codebox,.attach){content-visibility:auto;contain-intrinsic-block-size:auto 80px}
+#doc>:is(h2,h3,p,ul,ol,blockquote,pre,.codebox,.attach){content-visibility:auto;contain-intrinsic-block-size:auto 80px}
 #doc>:is(pre,.codebox){contain-intrinsic-block-size:auto 220px}
 .doc video.demo{display:block;aspect-ratio:auto 4/3;width:100%;border-radius:10px;border:1px solid var(--border);margin:6px 0 4px;background:#000}
 code{font-family:var(--mono);font-size:.9em;background:var(--code-bg);border:1px solid var(--code-border);border-radius:5px;padding:0 5px}
@@ -378,12 +380,14 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"
 const STR = {
   ko: { all: "전체", noBody: "본문이 없습니다.",
         index: "이 글에 나오는 것", sources: "소스 파일", concept: "개념 카드", refs: "사전 항목", noIndex: "관련 항목이 없습니다.",
+        conceptCard: "개념 카드", buildScript: "빌드 스크립트",
         missing: "개념 카드를 찾을 수 없습니다.", related: "관련", close: "닫기",
         loading: "불러오는 중…", loadFail: "파일을 불러오지 못했다: ", copy: "복사", copied: "복사됨",
         srcHint: { "tech.eps": "핵심 기법 코드", "main.eps": "진입점", "stage.eps": "시연 무대", "build.eds": "빌드 설정" },
         fileOnly: "zip은 웹 서버로 열었을 때만 만들 수 있다 (python -m http.server)", zipFail: "zip을 만들지 못했다: " },
   en: { all: "All", noBody: "Article unavailable.",
         index: "In this article", sources: "Source files", concept: "Concept cards", refs: "Reference entries", noIndex: "No entries.",
+        conceptCard: "Concept card", buildScript: "Build script",
         missing: "Concept card unavailable.", related: "Related", close: "Close",
         loading: "Loading…", loadFail: "Could not load file: ", copy: "Copy", copied: "Copied",
         srcHint: { "tech.eps": "Core technique code", "main.eps": "Entry point", "stage.eps": "Demo stage", "build.eds": "Build config" },
@@ -479,7 +483,7 @@ function scopeItems() {
 
 function renderChrome() {
   document.documentElement.lang = lang;
-  document.title = D.site.title + " · " + D.site.title_en;
+  document.title = lang === "en" ? D.site.title_en : D.site.title + " · " + D.site.title_en;
   $("siteTitle").textContent = local(D.site.title,D.site.title_en);
   $("q").setAttribute("aria-label",local("검색","Search"));
   $("conceptLabel").textContent = $("readerTitle").textContent = T().concept;
@@ -569,7 +573,7 @@ function render() {
   const topic = D[labels[kind]]?.find(x => x.id === id);
   const hall = kind === "shelf" ? D.halls.find(h => h.id === topic.hall) : topic;
   shown = scopeItems();
-  const count = ui("result_count",shown.length);
+  const count = lang === "en" && shown.length === 1 ? "1 result" : ui("result_count",shown.length);
   if (sort) shown.sort((a,b) => sort === "new" ? b.added - a.added : a.added - b.added);
   const sections = sort && shown.length
     ? `<div class="cards">${shown.map((it,i) => card(it,true,i < 8)).join("")}</div>`
@@ -958,11 +962,11 @@ function indexView() {
   if (!cur.full) return `<p class="empty">${T().noIndex}</p>`;
   const section = (title, links) => links.length ? `<h4>${title}</h4><ul>${links.join("")}</ul>` : "";
   const sources = article.sources.map((f) => {
-    const hint = T().srcHint[f] || (f.endsWith(".py") ? "Plugin" : "");
+    const hint = T().srcHint[f] || (f.endsWith(".py") ? T().buildScript : "");
     return `<li><a href="#" class="srcfile" data-file="${esc(f)}">${esc(f)}${hint ? `<small>${esc(hint)}</small>` : ""}</a></li>`;
   });
   const concepts = article.concepts.map((c) =>
-    `<li><a href="#" class="concept" data-concept="${c.name}">${esc(c.title)}<small>${T().concept}</small></a></li>`);
+    `<li><a href="#" class="concept" data-concept="${c.name}">${esc(c.title)}<small>${T().conceptCard}</small></a></li>`);
   const refs = article.refs.map((r) =>
     `<li><a href="#" class="ref" data-ref="${r.id}">${esc(r.name)}<small>${esc(r.sub)}</small></a></li>`);
   return `<div class="idx">${section(T().sources, sources)}${section(T().concept, concepts)}${section(T().refs, refs)}</div>`;

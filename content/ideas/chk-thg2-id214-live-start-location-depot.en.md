@@ -8,7 +8,7 @@
 Six Neutral Mineral Fields and six workers (2 SCVs, 2 Probes, 2 Drones) sit on the left, a red P1 [Start Location](ref:dat-units-214) (800 HP) from `THG2` stands in the center, and a teal P3 [Start Location](ref:dat-units-214) outpost set to 2% HP (16 HP nominal) stands on the right. The bottom HUD shows P1 minerals, per-race deposits and the red main HP.
 
 - **Mining and selection**: even with zero normal bases on stage, SCVs, Probes and Drones all deposit minerals directly into the red Start Location. Clicking it selects it alone with its stock sprite and 800/800 HP.
-- `[K]` **Enemy siege raid**: a red enemy force (3 Tanks, 4 Ultralisks, 4 Marines) enters from the right, destroys the 2% HP teal Start Location outpost first, and then focuses fire on the 800 HP red Start Location.
+- `[K]` **Enemy siege raid**: P2's blue raiding force (3 Tanks, 4 Ultralisks, 4 Marines) enters from the right, destroys the 2% HP teal Start Location outpost first, and then focuses fire on the 800 HP red Start Location.
 - **0.5 HP minimum-damage durability**: Start Location uses size class `0` (Independent), triggering the engine's `0.5 HP` minimum-damage floor on standard weapons so the 800 HP structure absorbs heavy fire slowly.
 
 ## Concepts

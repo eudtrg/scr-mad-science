@@ -65,7 +65,7 @@ function bindAirToGroundNav(u, ghostPassGroundUnits) {
 → 개념 카드: [현재 오더](../../concepts/current-order.md)
 
 [Reset Collision (Harvester&Mine)](ref:dat-orders-151)은 `0x200000`과 `0x800000`만 끄고 `0x100000`은 끄지 않는다. 그래서 `0x100000`을 먼저 지우고 [Main Order ID](ref:cunit-4d)에 `151`, [Main Order State](ref:cunit-4e)에 `0`을 쓴다.
-- 다음 오더 틱에 엔진이 내부 경로 구조를 반납하고 이동 상태를 `0`으로 돌린 뒤, 고도 12 이상을 보고 [Pathing Flags](ref:cunit-105) `0x01`을 스스로 다시 맞춘다.
+- 다음 오더 틱에 엔진이 내부 경로 구조를 반납하고 이동 상태를 `0`으로 돌린 뒤, 고도가 12 이상이면 [Pathing Flags](ref:cunit-105)의 `0x01` 비트를 자동으로 끈다.
 - 이어지는 이동 틱에 상태 `7`로 돌아오며 끝 칸 카운트를 빼고, 지금 위치 칸을 반발 격자에 다시 올린다.
 
 ```eps

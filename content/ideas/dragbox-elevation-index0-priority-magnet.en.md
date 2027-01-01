@@ -54,7 +54,7 @@ function lockSpriteIndexZero(u) {
 ```
 
 ### ② Sprite index zero-lock — tying peers so they stop evicting each other
-Raising elevation to `8` alone still fails to grab all 12 core units. Because the sprite's [Index](ref:csprite-10) occupies the lowest 9 bits of the sort key, core units with higher indices overwrite earlier core units sitting in slot 0.
+Raising elevation to `8` alone still fails to grab all 12 core units. Because the sprite's [Index](ref:csprite-10) (`0`–`8191`) occupies the lowest 13 bits of the sort key, core units with higher indices overwrite earlier core units sitting in slot 0.
 - Writing `0` at `+0x10` on each core unit's [Sprite](ref:cunit-0c)—provided they also share the same [Elevation Level](ref:csprite-0d) (`>= 5`) and the same `0x10` bit in [Draw Flags](ref:csprite-0e)—gives all 12 core units the exact same sort key.
 - Under strict greater-than comparison (`>`), equal keys never replace one another, so the 12 core units fill all 12 slots and cleanly displace the 48 elevation-4 grunts.
 

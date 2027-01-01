@@ -31,7 +31,7 @@ Two opening Scanner Sweeps explore the left and right Ashworld lanes and drop th
 Every tick, independent effect objects recompute their sprite's [Visibility Flags](ref:csprite-0c) based on its [Sprite ID](ref:csprite-08).
 - IDs **`0–129`** (the doodad range) test the tile's **explored-fog bit**, staying visible over gray fog even without live sight.
 - IDs **`130–385`** test the tile's **active-vision bit**, hiding completely whenever live sight is absent.
-- Both values sit under `228` and are writable without recreating attached images; the next effect tick immediately applies the new visibility mask.
+- Both `129` and `130` are below the write limit of `228`. Changing only the [Sprite ID](ref:csprite-08) leaves the attached images intact. The effect uses the new visibility mask on the next tick.
 
 ### ② Swapping the ping graphic and `tick % 3` phase separation
 Walking High Templars (`67`) emit independent effect sprite `320` every 3 frames.
@@ -63,5 +63,5 @@ Effects tagged `129` appear on screen over gray fog without opening tile vision.
 ## Caveats
 - **The area must already be explored gray fog.** Unexplored black fog hides ID `129` as well; the demo opens with two [Use Ability (Scanner Sweep)](ref:dat-orders-139) casts and snaps [Fog of War Update Counter](ref:eud-51ce98) to `1` to set up gray fog.
 - **The pool scan matches every slot whose low 16 bits equal `320`.** Keep unrelated `320` effects out of the scene or isolate them by spawn phase so they are not re-tagged together.
-- **Restore [Sprites.dat - Image](ref:eud-666160) if stock High Templar trails are needed elsewhere.** Call `restoreSourceEffectImage()` once the sonar scene ends.
+- **The image swap is global.** Setting the [Sprites.dat - Image](ref:eud-666160) entry for sprite `320` to image `546` changes every new High Templar trail on the map. Call `restoreSourceEffectImage()` after the scene to restore the original image (`449`).
 - **Run key handling and sprite re-tagging in synced code.** The demo relays `[J]` and `[L]` through a command packet on unused bits of [Player Alliances](ref:game-e544) so all clients stay aligned. → Concept card: [Local branches and multiplayer sync](../../concepts/local-vs-sync.md)

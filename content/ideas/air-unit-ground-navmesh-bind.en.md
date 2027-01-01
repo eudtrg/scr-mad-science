@@ -65,7 +65,7 @@ The air repulse grid ([repulseMap Pointer](ref:eud-6d5cd8)), which nudges flyers
 → Concept card: [Current order](../../concepts/current-order.md)
 
 [Reset Collision (Harvester&Mine)](ref:dat-orders-151) clears only `0x200000` and `0x800000`, not `0x100000`. So clear `0x100000` first, then write `151` to [Main Order ID](ref:cunit-4d) and `0` to [Main Order State](ref:cunit-4e).
-- On the next order tick the engine returns the internal path structure, resets the movement state to `0`, and, seeing altitude 12 or more, sets [Pathing Flags](ref:cunit-105) `0x01` back by itself.
+- On the next order tick, the engine releases the internal path structure and resets the movement state to `0`. At an elevation of 12 or higher, it clears bit `0x01` in [Pathing Flags](ref:cunit-105).
 - On the following movement tick it returns to state `7`, subtracts the corner cell count and registers its current cell in the repulse grid again.
 
 ```eps

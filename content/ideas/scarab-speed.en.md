@@ -1,6 +1,6 @@
 # Reaver Scarab Speed Control (0.25× to 2.5×, 360° Homing)
 
-> Controls the flight speed of Reaver Scarabs—which ignore `Flingy.dat` speed edits—from 0.25× crawl to 2.5× hyper-speed while keeping the stock iscript untouched. Scarabs keep their trail and detonation intact, track moving targets in 360°, and never blink or spawn broken rock sprites.
+> Controls the flight speed of Reaver Scarabs—which ignore Flingy.dat speed edits—from 0.25× crawl to 2.5× hyper-speed while keeping the stock iscript untouched. Scarabs keep their trail and detonation intact, track moving targets in 360°, and never blink or spawn broken rock sprites.
 
 ![Demo video](result/video.mp4)
 
@@ -13,11 +13,11 @@ Reavers and enemy targets line up across a 240-pixel range. The bottom HUD shows
 
 ## Concepts
 ```
- Stock Scarab (Flingy Movement Type = 2; iscript 160 runs `setflspeed 2048` + `move 16` every frame)
+ Stock Scarab (Flingy Movement Type = 2, iscript 160 runs setflspeed 2048 + move 16 every frame)
    │
    ├─ ① Status modifier path (0.5× / 1.5×)
    │     Ensnare Timer (+0x116) / Stim Timer (+0x115) or Status Flags (0x10000000)
-   │     → iscript `move 16`'s built-in modifier scales speed to 8 px/f or 24 px/f
+   │     → Status modifiers scale move 16 to 8 px/f or 24 px/f
    │
    ├─ ② Direct velocity vector (2× straight line)
    │     Keep Current Speed 1 (+0x38 == 4096) intact and double Move Speed On X/Y-Axis (+0x40/+0x44)

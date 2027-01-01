@@ -30,7 +30,7 @@ One friendly Battlecruiser is the mothership; the squadron is three Wraiths and 
 
 Carriers and Interceptors form a doubly linked list through their hangar fields. These are shared fields whose meaning depends on the unit type, and they act as hangar fields only while [Unit Type](ref:cunit-64) is Carrier (`72`) or Interceptor (`73`). So switch the type briefly within one tick, write, and switch it right back.
 - Mothership (Battlecruiser, while switched to `72`): the [Vulture - Spider Mines](ref:cunit-c0) slot is the docked list head `0`, the [Building - Addon Building Type](ref:cunit-c4) slot is the launched list head (first fighter), then [Carrier/Reaver - In Hangar Count](ref:cunit-c8) is the docked count `0` and [Carrier/Reaver - Out Hangar Count](ref:cunit-c9) the launched count `n`.
-- Fighters (while switched to `73`): the same three slots become parent (mothership), next fighter and previous fighter, and [Scarab/Interceptor - In Hangar](ref:cunit-cc) gets `1` (currently outside the mothership).
+- While each fighter is type `73`, use the same three slots for the mothership, the next fighter in the squadron array and the previous fighter in that array. All fighters start outside, so set [Scarab/Interceptor - Outside Hangar](ref:cunit-cc) to `1`. The engine sets it to `0` when the fighter docks.
 - Reading the mothership's hangar counts also needs a brief switch to `72` and back to get the real values.
 
 ```eps

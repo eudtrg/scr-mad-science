@@ -26,7 +26,7 @@
 ### ① Snapshot at creation — keep clickability per image
 → Concept card: [Images and iscript](../../concepts/iscript.md)
 
-When an image is created, the engine copies `([Images.dat - Clickable](ref:eud-66c150) & 1) << 5`, the `0x20` bit, into that image's [flags](ref:cimage-0c) once and keeps it.
+At image creation, the engine reads [Images.dat - Clickable](ref:eud-66c150) once and uses `(Clickable & 1) << 5` to copy its low bit into the click bit (`0x20`) of the image's [flags](ref:cimage-0c).
 - Change the value only for the 0 ticks before `CreateUnit` and restore it in the same tick, and existing units and later normally created units of the same type keep stock click behavior.
 - Click-through Battlecruiser (`12`): create it with both body `218` and shadow `219` at `0`.
 

@@ -32,8 +32,8 @@
 → 개념 카드: [유닛 상태와 특성 플래그](../../concepts/unit-flags.md)
 
 이미 완전히 사라진 유닛을 되살리는 것이 아니라, 아래쪽 길 유닛의 [Main Order ID](ref:cunit-4d)가 [Die](ref:dat-orders-0)로 떨어지고 [HP](ref:cunit-08)가 `0`이 된 틱에 즉시 가로챈다.
-- 원본의 체력을 `1`(`256`)로 살리고 [Status Flags](ref:cunit-dc)의 무적·경로 제외·잠복 비트(`0x04200010`)와 [Movement State](ref:cunit-97) 정지(`6`)를 건 뒤 보조 오더 [Cloak](ref:dat-orders-109)을 넣어 그 자리에 숨긴다. 잠복 비트를 함께 켜 일반 은폐 전환음을 건너뛰며, 매 틱 [Visibility Status](ref:cunit-e4)를 `0`으로 유지해 모든 플레이어 화면에서 가린다([Is Cloaked](ref:cunit-96) · [Secondary Order ID](ref:cunit-a6) · [Secondary Order Timer](ref:cunit-91)).
-- 원본이 외곽 대기소로 이동하지 않고 사망 좌표에 그대로 있으므로 [Sprite](ref:cunit-0c)와 부대지정 슬롯([Player 1 Selection Group](ref:eud-6284e8)), [Kill Count](ref:cunit-8f)가 끊기지 않는다.
+- 원본의 체력을 `1`(`256`)로 살리고 [Status Flags](ref:cunit-dc)의 무적·경로 제외·잠복 비트(`0x04200010`)와 [Movement State](ref:cunit-97) 정지(`6`)를 건 뒤 [Secondary Order ID](ref:cunit-a6)에 [Cloak](ref:dat-orders-109)을 넣어 그 자리에 숨긴다. 잠복 비트로 은폐 전환음을 건너뛰고 [Is Cloaked](ref:cunit-96)로 은폐 상태를 확인한다. 숨겨 둔 동안 매 틱 [Visibility Status](ref:cunit-e4)를 `0`으로 지우고 [Cloak Detection Timer](ref:cunit-91)를 `10`으로 다시 맞춰 탐지 판정이 갱신되지 않게 한다.
+- 원본이 외곽 대기소로 이동하지 않고 사망 좌표에 그대로 있으므로 [Sprite](ref:cunit-0c)와 [Kill Count](ref:cunit-8f), 기존 부대지정이 유지된다. 복귀 후 1번 부대를 선택하면 [Player 1 Selection Group](ref:eud-6284e8)에서 원래 드라군 12기를 확인할 수 있다.
 
 ```eps
 function hide(i) {
@@ -41,7 +41,7 @@ function hide(i) {
     maskwrite_epd(uE[i] + 55, 16, 16); // Status Flags: 잠복 비트(0x10)로 전환음 생략
     bwrite(u + 0xA6, 109);             // Secondary Order ID: Cloak
     dwwrite(u + 0xE4, 0);              // Visibility Status: 전 플레이어 비가시
-    bwrite(u + 0x91, 10);              // Secondary Order Timer 유지
+    bwrite(u + 0x91, 10);              // Cloak Detection Timer를 10으로 설정
 }
 ```
 
@@ -58,7 +58,7 @@ function hide(i) {
 시체 조립이 끝난 유닛은 기록해 둔 좌표·[HP](ref:cunit-08)·[Shield Points](ref:cunit-60)·방향([Current Direction 1](ref:cunit-21))을 매 틱 거꾸로 돌려받는다.
 - [Units.dat - Building Dimensions](ref:eud-662860)을 `1×1`(`0x00010001`)로 잠깐 줄인 상태에서 [Order Target X](ref:cunit-58)에 이전 틱 좌표를 넣고 [Unknown CTF COP 2](ref:dat-orders-155)를 걸면 겹침 검사에 걸리지 않고 매 틱 정확한 [Position X](ref:cunit-28)로 옮겨진다.
 - 이동하는 동안 원본은 숨긴 채 본체 이미지와 그림자 이미지(`img + 1`)를 짝지어 1틱씩 그려 낸다. 드라군 12기는 동쪽을 바라본 채 원판 8단계 보행 프레임(`136..255`, 17 간격)을 거꾸로 재생하며 두 보폭 `84`픽셀을 뒤로 걷고, 히드라리스크는 각자의 이동 기록을 거슬러 돌아간다(7단계 프레임 `85..187`). 쓰러진 원본에는 숨겨 둔 동안 [Use Ability (Dark Swarm)](ref:dat-orders-119)과 [Orders.dat - Animation](ref:eud-664d40)으로 정지 동작을 한 번 보내 출발선 안착 시 대기 자세로 매끄럽게 돌아오게 한다.
-- 되감기 막바지에 왼쪽에서 하이 템플러 4기가 걸어 합류한다. 출발선에 닿으면 [Decloak](ref:dat-orders-110)으로 원본을 드러내고, [Movement Flags](ref:cunit-20)와 충돌·경로 제외·무적·명령 잠금 상태를 정리한 뒤 대기 오더와 [Button Set](ref:cunit-94)·[Current Button Set](ref:eud-68c14c)을 복구해 기존 1번 부대지정 그대로 [Use Ability (Psionic Storm)](ref:dat-orders-142)과 일제 반격을 이어 간다.
+- 되감기 막바지에 왼쪽에서 하이 템플러 4기가 걸어 합류한다. 출발선에 닿으면 [Decloak](ref:dat-orders-110)으로 원본을 드러내고, [Movement Flags](ref:cunit-20)와 충돌·경로 제외·무적·명령 잠금 상태를 정리한 뒤 대기 오더와 [Button Set](ref:cunit-94)·[Current Button Set](ref:eud-68c14c)을 복구한다. 기존 1번 부대의 드라군 12기가 일제 사격하고, 합류한 하이 템플러 4기가 차례로 [Use Ability (Psionic Storm)](ref:dat-orders-142)을 한 번씩 쓴다.
 
 ```eps
 // 되감기 한 틱 이동: 1×1 건물 크기 동안 오더 155로 정확한 이전 좌표 배치

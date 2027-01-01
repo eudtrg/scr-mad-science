@@ -15,7 +15,7 @@ On flat Jungle terrain, an empty P1 Command Center natural and 4 standby harvest
 ```
  ① Order 97 write (0B DAT) ── change Mineral (178) Main Order ID from 23 to 97 ([Idle (Power-Up)])
         │                      (leaves Advanced Flags untouched, preserving all 1,500 minerals)
-        ▼ worker enters 24px pickup radius
+        ▼ worker's bounding box overlaps the mineral's ±24px search square
  ② Power-up pickup         ── hides mineral · binds to carrier · spawns overlay 355 (178+177 halo)
         │
         ▼ carrier dies on clear ground
@@ -30,7 +30,7 @@ On flat Jungle terrain, an empty P1 Command Center natural and 4 standby harvest
 
 The standard `Move Unit` trigger action rejects resource units, leaving stock Mineral Fields immovable. Writing `97` ([Idle (Power-Up)](ref:dat-orders-97)) into a Type 3 Mineral Field's (`178`) [Main Order ID](ref:cunit-4d) in place of stock `23` ([Nothing 2 (Normal)](ref:dat-orders-23)) activates the power-up pickup path instead.
 - Because the Powerup flag (`0x800`) in [Units.dat - Advanced Flags](ref:eud-664080) is never set, [Resource - Resource Count](ref:cunit-d0) (`1500`) and all mining properties stay intact.
-- When a worker enters within `24px`, order 97 hides the patch, binds it to the worker's power-up slot and sets bit `0x04` in [Resource Type](ref:cunit-e0). The spinning halo spawned overhead is image `178 + 177 = 355` (`zCirGlow`) from the stock power-up overlay formula.
+- When a worker's bounding box overlaps the square extending `±24px` along each axis from the mineral's center, order 97 hides the patch, binds it to the worker's power-up slot and sets bit `0x04` in [Resource Type](ref:cunit-e0). The spinning halo spawned overhead is image `178 + 177 = 355` (`zCirGlow`) from the stock power-up overlay formula.
 
 ```eps
 function armMineral(m) {

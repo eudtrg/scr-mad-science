@@ -27,7 +27,7 @@
 
 엔진의 기존 건물 전력 갱신 루틴은 착지 상태([Status Flags](ref:cunit-dc) `0x02`)와 **프로토스 종족 판정**을 먼저 확인한 뒤 전력 요구 비트를 검사한다. 그래서 `RequiresPsi` 한 비트만 켜서는 테란·저그 건물이 정전 루프에 들어가지 않는다.
 - [Terran Barracks](ref:dat-units-111), [Terran Starport](ref:dat-units-114), [Terran Bunker](ref:dat-units-125), [Zerg Hatchery](ref:dat-units-131)의 [Units.dat - Group Flags](ref:eud-6637a0) 하위 3비트(`0x07`)를 프로토스(`0x04`)로 바꾸고(건물 `0x10`·공장 `0x20` 비트는 유지), [Units.dat - Advanced Flags](ref:eud-664080)에 `0x00080000`(RequiresPsi)을 켠다.
-- 테란·저그 건물 스프라이트에는 프로토스용 정전·복전 애니메이션이 없으므로, 생성 전에 [Images.dat - Use Full Iscript](ref:eud-66d4d8)를 [Hatchery](ref:dat-images-70)·[Barracks](ref:dat-images-266)·[Bunker](ref:dat-images-304)만 `0`으로 꺼 두어 고인돌 없이 정전·복전을 넘긴다. [Starport](ref:dat-images-319)는 착륙 애니메이션이 필요하므로 `1`을 유지한다.
+- 배럭·벙커에는 복전 애니메이션이 없고 해처리에는 정전·복전 애니메이션이 모두 없다. 그래서 생성 전에 [Images.dat - Use Full Iscript](ref:eud-66d4d8)를 [Hatchery](ref:dat-images-70)·[Barracks](ref:dat-images-266)·[Bunker](ref:dat-images-304)만 `0`으로 꺼 두어 고인돌 없이 정전·복전을 넘긴다. [Starport](ref:dat-images-319)는 착륙 애니메이션이 필요하므로 `1`을 유지한다.
 
 ```eps
 function applyPowerGrid() {

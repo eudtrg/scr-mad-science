@@ -45,7 +45,7 @@ function refreshLocalUiForOwner(owner) {
 → Concept card: [Transport slots and subunits](../../concepts/transport-and-subunits.md)
 Every frame, read each bay's in-progress upgrade field ([Carrier/Reaver - Out Hangar Count](ref:cunit-c9), `61` when idle) to find bays the player has just started with the stock button. This is a shared field whose meaning depends on the unit type; on buildings it holds the upgrade number.
 - Write the highest level reserved so far + 1 to the new bay's [Building - Upgrade Level](ref:cunit-cd). The first bay gets 1, the second 2, the third 3.
-- [Building - Upgrade Level](ref:cunit-cd) sits right next to [Scarab/Interceptor - In Hangar](ref:cunit-cc), so always write it as a single byte (`bwrite`).
+- The byte immediately before [Building - Upgrade Level](ref:cunit-cd) holds the building’s creep timer. Scarabs and Interceptors use that same byte for [Scarab/Interceptor - Outside Hangar](ref:cunit-cc). Write just the target level with `bwrite` to leave the timer intact.
 - The observer production tab registers and removes entries by each unit's unique 32-bit handle rather than by upgrade number, so all three bays show together and only the finished one is removed.
 
 ```eps

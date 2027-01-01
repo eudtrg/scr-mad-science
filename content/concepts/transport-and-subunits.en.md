@@ -30,7 +30,7 @@ A unit whose [Units.dat - Subunit 1](ref:eud-6607c0) names a turret type takes t
 ### Hangar
 [Carrier/Reaver - In Hangar Count](ref:cunit-c8) is the number inside and [Carrier/Reaver - Out Hangar Count](ref:cunit-c9) the number outside. Each is 1 byte.
 - Launching one makes inside −1 and outside +1; returning does the reverse. Scarabs never return, and outside drops when they explode.
-- On the hangar unit's side, [Scarab/Interceptor - In Hangar](ref:cunit-cc) records inside (`0`) or outside (`1`).
+- On the hangar unit's side, [Scarab/Interceptor - Outside Hangar](ref:cunit-cc) records inside (`0`) or outside (`1`).
 - Both counts are union fields. The same spot holds the research or upgrade type for buildings and the harvest target for workers, so for units other than Carriers and Reavers the value is not a hangar count.
 
 ## Caveats

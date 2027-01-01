@@ -5,7 +5,7 @@
 ![Demo video](result/video.mp4)
 
 ## What the video shows
-Two Space Platform islands face each other across a canyon. On the left island hover a P1 Zerg Queen and a burning (`430 / 1500 HP`) lifted P2 Terran Command Center; each hotkey rebuilds the arena with a fresh Queen and Command Center to showcase a different morph. The bottom HUD shows the active class, shields, energy, hangar counts, kills and recalled count.
+Two Space Platform islands face each other across a canyon. A P1 Zerg Queen and a burning P2 Terran Command Center (`430 / 1500 HP`) hover over the left island. Each hotkey starts a new round with a fresh Queen and Command Center to show a different morph. The bottom HUD shows the selected morph and the Command Center's HP before infestation. Afterward, it shows shields, energy, Interceptor counts, kills or the number of troops recalled, depending on the round.
 
 - `[H]` **Carrier (`72`)**: after infesting the airborne Command Center and loading 8 Interceptors 12 frames later, up to 8 Interceptors launch across the canyon to strike 6 Marines and a Bunker.
 - `[J]` **Dark Archon (`63`)**: infesting a fresh airborne Command Center and topping up energy lets it cast Mind Control to hijack the enemy Battlecruiser across the canyon.

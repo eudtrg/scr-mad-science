@@ -8,8 +8,8 @@
 One P1 Overlord sits in the middle of the map. In the southwest and northeast corners, P1 Marines hold position next to P2's cloaked Dark Templar and burrowed Lurkers.
 
 - With the Overlord left in its normal list and only its sight raised to 255, none of the cloaked units in the corners are revealed.
-- After moving it to the revealer list, the Dark Templar and Lurkers in both the southwest and northeast corners are revealed at once and the Marines fire. Meanwhile the area around the Overlord in the middle stays black fog, and a Dark Templar in the fog just above the Overlord stays unseen.
-- Moving it back to the normal list hides the corner units again.
+- Once the Overlord moves to the revealer list, the Dark Templar and Lurkers in both corners become visible as each unit runs its next detection check. The Marines open fire. The center stays under fog, so the Dark Templar just above the Overlord remains hidden.
+- When the Overlord returns to the active list, each corner unit disappears on its next detection check.
 
 ## Concepts
 ```
@@ -29,16 +29,16 @@ One P1 Overlord sits in the middle of the map. In the southwest and northeast co
 ### ① Two steps of detection — an 11-tile box and the box-free revealer list
 → Concept card: [Shared vision, fog and detection](../../concepts/vision-fog.md)
 
-An active unit that is cloaked or burrowed recalculates detection each time [Secondary Order Timer](ref:cunit-91) goes from `30` to `0`, so every 31 frames.
+Each cloaked or burrowed unit on the active list has its own [Cloak Detection Timer](ref:cunit-91). It counts down by one each frame. At `0`, the engine recalculates that unit’s detection mask and resets the timer to `30`, giving a normal interval of 31 frames.
 - Step 1's area search only looks at normal units inside a 352-pixel (11-tile) box. So raising [Units.dat - Sight Range](ref:eud-663238) does not even call normal detectors beyond 11 tiles.
 - Step 2 walks the entire revealer list from [firstRevealer](ref:eud-628434) to the end with no distance box, running the detection check directly on every entry.
 
 ### ② Sight 255 — detects far but opens no fog
 The detection check confirms the detector is not a hallucination, that it is a valid detector (`0x8000` in [Units.dat - Advanced Flags](ref:eud-664080), completed, not disabled or blinded), and that the target is inside the detector owner's normal vision, then compares distance.
 - The owner vision check uses an 8-bit shift (`1 << owner`), so if the owner is `8` or higher (P9–P12) it is always `0` and detection fails.
-- Grounded buildings (`0x02` in [Status Flags](ref:cunit-dc)) are fixed at 224 pixels (7 tiles). Non-grounded units compare against sight × 32 (`255 × 32 = 8,160` pixels) with no cap, and on success write the owner and shared-vision bits into [Visibility Status](ref:cunit-e4).
+- Grounded buildings (`0x02` in [Status Flags](ref:cunit-dc)) are fixed at 224 pixels (7 tiles). Non-grounded units compare against sight × 32 (`255 × 32 = 8,160` pixels) with no cap, and on success add detection bits for the detector's owner and players sharing that vision to the target's [Visibility Status](ref:cunit-e4).
 - The tile vision painting every 100 frames also calls vision reveal for the whole revealer list, but if the sight value is `12` or more it returns without writing the fog array. So not one fog tile around the detector opens.
-- On the other hand, blindness ([Blind State](ref:cunit-123) not 0) returns sight `2`, and the four sight upgrades ignore the table and return `11`. Both are below `12`, so fog leaks and the detection radius shrinks.
+- A nonzero [Blind State](ref:cunit-123) disables detection and sets sight to `2`. The four sight upgrades override the table with `11`, reducing detection range. Both sight values fall below `12`, so the detector reveals nearby terrain.
 
 ```eps
 // Back up the sight of a non-building detector type and raise it to 255

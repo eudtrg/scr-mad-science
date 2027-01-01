@@ -41,7 +41,7 @@ function sprayCreepStep(u, active) {
     if (u == 0 || bread(u + 0x4D) == 0) return 0;   // Main Order ID 0 = dying
     if (active == 1) {
         bwrite(u + 0xA6, 102);  // Secondary Order ID = Spread Creep
-        bwrite(u + 0xCC, 0);    // timer field: only takes effect for buildings, hangar children and workers
+        bwrite(u + 0xCC, 0);    // Building creep timer slot. An Overlord keeps its normal interval.
     } else if (bread(u + 0xA6) == 102) {
         bwrite(u + 0xA6, 23);   // set back to idle when turning off
     }
@@ -49,7 +49,7 @@ function sprayCreepStep(u, active) {
 }
 ```
 
-The library also writes `0` to the timer field [Scarab/Interceptor - In Hangar](ref:cunit-cc), but that write only reaches the real timer for buildings, hangar children (Interceptors and Scarabs) and workers. It does not for an Overlord, so what keeps an Overlord's trail going is reapplying `102` every frame, and spreading happens on the default cycle above.
+The byte set to `0` here serves as a creep timer on buildings and a repair or gathering timer on workers. On Scarabs and Interceptors, [Scarab/Interceptor - Outside Hangar](ref:cunit-cc) reads `0` when docked and `1` when launched. Writing this byte on an Overlord leaves its spread interval unchanged. Reapplying order `102` every frame keeps the trail growing at the normal rate.
 
 ### ② Creep spreads from neighbors only — starting point and pace
 Terrain creep spread never seeds a new tile in the middle of fully bare ground. It only spreads into tiles that touch existing creep among their 8 neighbors, one tile per call.

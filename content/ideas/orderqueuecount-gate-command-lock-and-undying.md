@@ -16,7 +16,7 @@
  Order Queue Count ← 20
         │
         ▼ 새 오더를 넣으려 할 때마다
- ① 오더 넣기 문   ── 개수가 8 이상이면 지금 오더가 끊길 수 있는지만 본다
+ ① 오더 넣기 문   ── 개수가 8 이상이면 지금 오더가 0(Die) 또는 151(ResetCollision1)인지 본다
         │            일반 대기·이동·공격 오더는 "아니오" → 새 오더 전부 거부
         │            유저 명령도, 엔진의 사망 오더(Die)도 같은 문을 지난다
         ▼
@@ -28,7 +28,7 @@
 ### ① 오더 넣기 문 — 예약 개수 하나로 모든 오더를 막는다
 → 개념 카드: [현재 오더](../../concepts/current-order.md)
 
-[Order Queue Count](ref:cunit-84)는 Shift로 예약된 명령 중 [Orders.dat - Highlight Button](ref:eud-664ec0)이 `65535`가 아닌 것의 수다. 엔진의 오더 넣기 처리는 이 값이 `8` 이상이면 새 오더 대신 지금 [Main Order ID](ref:cunit-4d)가 끊길 수 있는지를 본다. 일반 대기·이동·공격 오더는 여기서 거짓이 나오므로, 값이 `8` 이상인 동안 새 오더는 하나도 들어가지 않는다.
+[Order Queue Count](ref:cunit-84)는 Shift로 예약된 명령 중 [Orders.dat - Highlight Button](ref:eud-664ec0)이 `65535`가 아닌 것의 수다. 이 값이 `8` 이상이면 일반 오더 삽입 검사에서는 현재 [Main Order ID](ref:cunit-4d)가 `0`([Die](ref:dat-orders-0)) 또는 `151`([ResetCollision1](ref:dat-orders-151))일 때만 새 오더를 허용한다. 일반 대기·이동·공격 오더는 여기서 거짓이 나오므로, 값이 `8` 이상인 동안 새 오더는 하나도 들어가지 않는다.
 - 우클릭 이동, 정지, 홀드, 어택땅이 모두 무시된다.
 - 전역 데이터는 건드리지 않고 유닛 하나의 1바이트만 쓴다. 다른 유닛과 다른 플레이어는 그대로다.
 

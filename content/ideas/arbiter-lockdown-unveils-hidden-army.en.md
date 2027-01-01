@@ -29,7 +29,7 @@ On the right of the snowfield sits a blue defense line without detectors (6 Sieg
 ### ① Stretching the cloaking radius through the air weapon range
 → Concept card: [Shared vision, fog and detection](../../concepts/vision-fog.md)
 
-The cloaking radius of a [Protoss Arbiter](ref:dat-units-71) is not a separate constant; it uses the maximum-range lookup of the Arbiter's air weapon. Stretching its stock [Phase Disruptor Cannon (Normal)](ref:dat-weapons-77) would also affect its normal attack behavior, so this setup borrows weapon 125 ([Unknown125](ref:dat-weapons-125)), which no stock unit references in either weapon slot.
+A [Protoss Arbiter](ref:dat-units-71) uses its air weapon's maximum range as its cloaking radius. Both weapon slots normally point to weapon 77, the [Phase Disruptor Cannon (Normal)](ref:dat-weapons-77). Extending its range to 4,096 pixels would let the Arbiter fire at ground and air targets across the map. Instead, the demo assigns weapon 125 ([Unknown125](ref:dat-weapons-125)) to the air slot alone and clears its target flags. No stock unit uses weapon 125, and the ground attack keeps its normal range.
 - Weapon 125 carries stock target flags, damage and range, so [Weapons.dat - Target Flags](ref:eud-657998) is set to `0` first to keep the Arbiter from firing across the map.
 - [Weapons.dat - Maximum Range](ref:eud-657470) is set to `4096` (covering a 64×64 map), and the Arbiter's [Units.dat - Air Weapon](ref:eud-6616e0) byte is pointed to `125`.
 - The core patch writes 7 bytes total (2B target flags, 4B range, 1B air weapon) once at startup. On a 128×128 map, raise the range to `6144`.
